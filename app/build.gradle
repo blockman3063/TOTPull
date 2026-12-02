@@ -76,4 +76,6 @@ dependencies {
     implementation 'androidx.activity:activity-compose:1.13.0'
     // miuix 0.9.4: Xiaomi HyperOS style Compose Multiplatform UI library.
     implementation 'top.yukonga.miuix.kmp:miuix-ui:0.9.4'
+
+    testImplementation 'junit:junit:4.13.2'
 }

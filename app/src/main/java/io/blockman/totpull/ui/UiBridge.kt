@@ -47,6 +47,15 @@ object UiBridge {
         /** Drag finished with at least one move: persist the vault order. */
         fun persistOrder()
 
+        /** Long-press on the drag handle while a sort other than custom is active. */
+        fun onReorderBlocked()
+
+        /** Bake the current sort and grouping into the vault order, then switch to custom. */
+        fun applyDisplayedOrder()
+
+        /** Folder-header long-press: rename that folder on every entry in it. */
+        fun onFolderEdit(folderName: String)
+
         // ---- InfoPage listener callbacks (re-exported by the Compose wrapper) ----
 
         fun onRedetect()
@@ -89,18 +98,33 @@ object UiBridge {
     val filterSources = mutableStateOf<Set<String>>(emptySet())
     val filterTypes = mutableStateOf<Set<String>>(emptySet())
 
-    /** Sort modes shared by the codes page and the transfer manager. */
+    /**
+     * Sort modes for the codes page. Custom is the vault order and the only one that
+     * can be drag-adjusted. The transfer manager keeps its own alphabetical order.
+     */
     const val SORT_CUSTOM = "custom"
     const val SORT_NAME = "name"
+    const val SORT_ACCOUNT = "account"
     const val SORT_RECENT = "recent"
+    const val SORT_GROUP = "group"
+
+    /** How the codes page is sectioned. Source is the original behaviour. */
+    const val GROUP_SOURCE = "source"
+    const val GROUP_FOLDER = "folder"
 
     /**
-     * How entries are ordered inside their group: vault order (drag-adjustable), by name,
-     * or by last use. Shared so the manager shows the same order the main list does.
+     * How entries are ordered inside their section: vault order (drag-adjustable), by
+     * issuer, by account, by last use, or by folder name.
      */
     val sortMode = mutableStateOf(SORT_CUSTOM)
 
-    /** Group keys (sourcePackage) the user folded; survives rebuilds and filters. */
+    /** Source-app sections, or the user folder stored on each entry. */
+    val groupMode = mutableStateOf(GROUP_SOURCE)
+
+    /** Id of the entry whose code was just copied; the card flashes until cleared. */
+    val copiedId = mutableStateOf<String?>(null)
+
+    /** Group keys the user folded; survives rebuilds and filters. Prefixed per mode. */
     val collapsed = mutableStateListOf<String>()
 
     /** Last known module readiness; null = not determined yet. Read by the info page. */
@@ -142,6 +166,22 @@ object UiBridge {
 
     fun setSortMode(value: String) {
         sortMode.value = value
+    }
+
+    fun readGroupMode(): String = groupMode.value
+
+    fun setGroupMode(value: String) {
+        groupMode.value = value
+    }
+
+    fun markCopied(id: String) {
+        copiedId.value = id
+    }
+
+    fun clearCopied(id: String) {
+        if (copiedId.value == id) {
+            copiedId.value = null
+        }
     }
 
     fun setModuleReady(value: Boolean?) {

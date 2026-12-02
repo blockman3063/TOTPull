@@ -45,7 +45,7 @@ public class EditEntryActivity extends AppCompatActivity {
 
     private TextInputEditText _name;
     private TextInputEditText _issuer;
-    private TextInputEditText _group;
+    private MaterialAutoCompleteTextView _group;
     private TextInputEditText _note;
     private TextInputEditText _secret;
     private MaterialAutoCompleteTextView _type;
@@ -90,6 +90,7 @@ public class EditEntryActivity extends AppCompatActivity {
 
         setupDropdown(_type, TYPES);
         setupDropdown(_algorithm, ALGORITHMS);
+        setupGroupField();
 
         populate();
 
@@ -129,10 +130,46 @@ public class EditEntryActivity extends AppCompatActivity {
         view.setAdapter(adapter);
     }
 
+    /** Suggests folders already used in the vault. A name that is not in the list is kept. */
+    private void setupGroupField() {
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        for (TotpEntry entry : _entries) {
+            if (entry.group == null) {
+                continue;
+            }
+            String name = entry.group.trim();
+            if (!name.isEmpty()) {
+                names.add(name);
+            }
+        }
+        java.util.List<String> items = new java.util.ArrayList<>(names);
+        items.sort(String.CASE_INSENSITIVE_ORDER);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_list_item_1, items);
+        _group.setAdapter(adapter);
+        _group.setThreshold(0);
+        View.OnFocusChangeListener previous = _group.getOnFocusChangeListener();
+        _group.setOnFocusChangeListener((v, hasFocus) -> {
+            if (previous != null) {
+                previous.onFocusChange(v, hasFocus);
+            }
+            if (hasFocus) {
+                showGroupSuggestions();
+            }
+        });
+        _group.setOnClickListener(v -> showGroupSuggestions());
+    }
+
+    private void showGroupSuggestions() {
+        if (_group.getAdapter() != null && _group.getAdapter().getCount() > 0) {
+            _group.showDropDown();
+        }
+    }
+
     private void populate() {
         _name.setText(_entry.name);
         _issuer.setText(_entry.issuer);
-        _group.setText(_entry.group);
+        _group.setText(_entry.group == null ? "" : _entry.group, false);
         _note.setText(_entry.note);
         _secret.setText(_entry.secret);
         _type.setText(typeLabel(_entry.type), false);

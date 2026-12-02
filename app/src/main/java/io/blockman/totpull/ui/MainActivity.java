@@ -19,6 +19,7 @@ import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.CheckBox;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -156,6 +157,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         // One-off repair of legacy Google Authenticator secrets, before the list is built.
         _store.migrateCanonicalSecrets();
 
+        // Restored before the first composition so the list does not flash the default order.
+        UiBridge.INSTANCE.setSortMode(ListPrefs.sortMode(this));
+        UiBridge.INSTANCE.setGroupMode(ListPrefs.groupMode(this));
+
         // Swaps the View layout for Compose and binds this activity as the UiBridge.Host.
         AppUiKt.installUi(this, this);
 
@@ -218,6 +223,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         LinearLayout sourceGroup = view.findViewById(R.id.filter_source_group);
         LinearLayout typeGroup = view.findViewById(R.id.filter_type_group);
         RadioGroup sortGroup = view.findViewById(R.id.filter_sort_group);
+        RadioGroup groupModeGroup = view.findViewById(R.id.filter_group_mode);
+        View applyOrder = view.findViewById(R.id.btn_apply_order);
+        View applyHint = view.findViewById(R.id.apply_order_hint);
 
         // Multi-select checkboxes: sources and types combine freely, which keeps the dialog
         // usable once many source apps have been imported. An empty selection means the
@@ -226,6 +234,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         Set<String> selectedSources = UiBridge.INSTANCE.readFilterSources();
         Set<String> selectedTypes = UiBridge.INSTANCE.readFilterTypes();
         String selectedSort = UiBridge.INSTANCE.readSortMode();
+        String selectedGroupMode = UiBridge.INSTANCE.readGroupMode();
 
         Set<String> sources = new LinkedHashSet<>();
         for (TotpEntry e : _entries) {
@@ -272,16 +281,32 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         addCheck(typeGroup, getString(R.string.filter_type_other), "other",
                 selectedTypes.contains("other"));
 
-        // Sort order shared with the transfer manager (UiBridge.sortMode).
+        addRadio(groupModeGroup, getString(R.string.group_by_source), UiBridge.GROUP_SOURCE,
+                UiBridge.GROUP_SOURCE.equals(selectedGroupMode));
+        addRadio(groupModeGroup, getString(R.string.group_by_folder), UiBridge.GROUP_FOLDER,
+                UiBridge.GROUP_FOLDER.equals(selectedGroupMode));
+
         addRadio(sortGroup, getString(R.string.sort_custom), UiBridge.SORT_CUSTOM,
                 UiBridge.SORT_CUSTOM.equals(selectedSort));
         addRadio(sortGroup, getString(R.string.sort_name), UiBridge.SORT_NAME,
                 UiBridge.SORT_NAME.equals(selectedSort));
+        addRadio(sortGroup, getString(R.string.sort_account), UiBridge.SORT_ACCOUNT,
+                UiBridge.SORT_ACCOUNT.equals(selectedSort));
         addRadio(sortGroup, getString(R.string.sort_recent), UiBridge.SORT_RECENT,
                 UiBridge.SORT_RECENT.equals(selectedSort));
+        addRadio(sortGroup, getString(R.string.sort_group), UiBridge.SORT_GROUP,
+                UiBridge.SORT_GROUP.equals(selectedSort));
+
+        Runnable syncApply = () -> {
+            boolean custom = UiBridge.SORT_CUSTOM.equals(UiBridge.INSTANCE.readSortMode());
+            int visibility = custom ? View.GONE : View.VISIBLE;
+            applyOrder.setVisibility(visibility);
+            applyHint.setVisibility(visibility);
+        };
+        syncApply.run();
 
         // Toggling a box writes straight into the live UiBridge set, so the list behind
-        // the dialog updates as choices are made.
+        // the dialog updates as choices are made. Sort and grouping are also remembered.
         hookMultiSelect(sourceGroup, value ->
                 UiBridge.INSTANCE.setFilterSources(toggle(UiBridge.INSTANCE.readFilterSources(), value)));
         hookMultiSelect(typeGroup, value ->
@@ -289,7 +314,20 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         sortGroup.setOnCheckedChangeListener((group, checkedId) -> {
             String value = tagOf(group, checkedId);
             if (value != null) {
-                UiBridge.INSTANCE.setSortMode(value);
+                commitSort(value);
+                syncApply.run();
+            }
+        });
+        groupModeGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            String value = tagOf(group, checkedId);
+            if (value != null) {
+                commitGroupMode(value);
+            }
+        });
+        applyOrder.setOnClickListener(v -> {
+            applyDisplayedOrder();
+            if (UiBridge.SORT_CUSTOM.equals(UiBridge.INSTANCE.readSortMode())) {
+                checkRadio(sortGroup, UiBridge.SORT_CUSTOM);
             }
         });
 
@@ -299,10 +337,32 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 .setNeutralButton(R.string.filter_reset, (d, w) -> {
                     UiBridge.INSTANCE.setFilterSources(java.util.Collections.emptySet());
                     UiBridge.INSTANCE.setFilterTypes(java.util.Collections.emptySet());
-                    UiBridge.INSTANCE.setSortMode(UiBridge.SORT_CUSTOM);
+                    commitSort(UiBridge.SORT_CUSTOM);
+                    commitGroupMode(UiBridge.GROUP_SOURCE);
                 })
                 .setPositiveButton(R.string.filter_done, null)
                 .show();
+    }
+
+    private void commitSort(String mode) {
+        UiBridge.INSTANCE.setSortMode(mode);
+        ListPrefs.setSortMode(this, mode);
+    }
+
+    private void commitGroupMode(String mode) {
+        UiBridge.INSTANCE.setGroupMode(mode);
+        ListPrefs.setGroupMode(this, mode);
+    }
+
+    /** Checks the radio whose tag equals {@code value}. Fires the group's change listener. */
+    private static void checkRadio(RadioGroup group, String value) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (value.equals(child.getTag())) {
+                group.check(child.getId());
+                return;
+            }
+        }
     }
 
     /** Adds or removes {@code value} from a live filter set. */
@@ -354,6 +414,113 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     @Override
     public void persistOrder() {
         _store.save(_entries);
+    }
+
+    @Override
+    public void onReorderBlocked() {
+        toast(getString(R.string.sort_drag_paused));
+    }
+
+    /**
+     * Rewrites the vault into the order the codes page would show with the current sort
+     * and grouping, ignoring search and filters, then switches to custom so the result
+     * can be drag-adjusted. Unsupported entries stay at the end, still in the vault.
+     */
+    @Override
+    public void applyDisplayedOrder() {
+        if (UiBridge.SORT_CUSTOM.equals(UiBridge.INSTANCE.readSortMode())) {
+            toast(getString(R.string.apply_order_already));
+            return;
+        }
+        List<TotpEntry> ordered = CodesOrder.displayOrder(
+                _entries, UiBridge.INSTANCE.readSortMode(), UiBridge.INSTANCE.readGroupMode());
+        List<TotpEntry> next = new ArrayList<>(ordered);
+        for (TotpEntry entry : _entries) {
+            if (!entry.isSupported()) {
+                next.add(entry);
+            }
+        }
+        if (!_store.save(next)) {
+            toast(getString(R.string.probe_save_failed));
+            return;
+        }
+        _entries.clear();
+        _entries.addAll(next);
+        commitSort(UiBridge.SORT_CUSTOM);
+        UiBridge.INSTANCE.notifyDataChanged();
+        toast(getString(R.string.apply_order_done));
+    }
+
+    @Override
+    public void onFolderEdit(String folderName) {
+        String current = folderName == null ? "" : folderName.trim();
+        int count = 0;
+        for (TotpEntry entry : _entries) {
+            if (folderOf(entry).equals(current)) {
+                count++;
+            }
+        }
+        if (count == 0) {
+            return;
+        }
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setText(current);
+        input.setSelection(input.getText().length());
+        input.setHint(R.string.field_group);
+        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        FrameLayout wrap = new FrameLayout(this);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = pad;
+        lp.rightMargin = pad;
+        lp.topMargin = pad / 2;
+        wrap.addView(input, lp);
+
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(current.isEmpty()
+                        ? R.string.folder_rename_ungrouped_title : R.string.folder_rename_title)
+                .setView(wrap)
+                .setPositiveButton(R.string.save, (d, w) -> {
+                    CharSequence raw = input.getText();
+                    renameFolder(current, raw == null ? "" : raw.toString().trim());
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
+
+    /** Moves every entry in {@code from} into {@code to}. An existing {@code to} absorbs them. */
+    private void renameFolder(String from, String to) {
+        if (from.equals(to)) {
+            return;
+        }
+        boolean merged = false;
+        if (!to.isEmpty()) {
+            for (TotpEntry entry : _entries) {
+                if (to.equals(folderOf(entry))) {
+                    merged = true;
+                    break;
+                }
+            }
+        }
+        for (TotpEntry entry : _entries) {
+            if (from.equals(folderOf(entry))) {
+                entry.group = to;
+            }
+        }
+        if (!_store.save(_entries)) {
+            reload();
+            toast(getString(R.string.probe_save_failed));
+            return;
+        }
+        UiBridge.INSTANCE.notifyDataChanged();
+        if (merged) {
+            toast(getString(R.string.folder_merged));
+        }
+    }
+
+    private static String folderOf(TotpEntry entry) {
+        return entry.group == null ? "" : entry.group.trim();
     }
 
     @Override
@@ -1068,6 +1235,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText("TOTP", code));
         }
+        UiBridge.INSTANCE.markCopied(entry.id);
         UiBridge.INSTANCE.notifyDataChanged();
         toast(getString(R.string.copied, TotpGenerator.format(code, entry.isSteam())));
     }
