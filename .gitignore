@@ -11,9 +11,10 @@ local.properties
 .vscode/
 .DS_Store
 
-# Development samples, device dumps and screenshots.
+# Development samples, device dumps and screenshots at the repo root.
 # Contains a pulled LSPosed config database and screenshots of a real account.
-test/
+# Unit tests live under app/src/test and stay tracked.
+/test/
 
 # UI automation debug leftovers (screenshots / view dumps)
 /*.png
