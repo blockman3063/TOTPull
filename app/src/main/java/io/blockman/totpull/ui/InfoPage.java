@@ -204,6 +204,7 @@ public class InfoPage {
     }
 
     private void addRow(LinearLayout parent, int iconRes, String label, String value, int valueColor) {
+        addDividerIfNeeded(parent);
         View row = LayoutInflater.from(_activity).inflate(R.layout.item_info_row, parent, false);
         ImageView icon = row.findViewById(R.id.row_icon);
         if (iconRes != 0) {
@@ -221,6 +222,7 @@ public class InfoPage {
     /** A whole-row tap target (keeps the built-in ripple); value is blank, chevron shown. */
     private void addClickableRow(LinearLayout parent, String label,
                                  View.OnClickListener onClick) {
+        addDividerIfNeeded(parent);
         View row = LayoutInflater.from(_activity).inflate(R.layout.item_info_row, parent, false);
         ((TextView) row.findViewById(R.id.row_label)).setText(label);
         row.findViewById(R.id.row_chevron).setVisibility(View.VISIBLE);
@@ -229,6 +231,7 @@ public class InfoPage {
     }
 
     private void addSwitchRow(LinearLayout parent) {
+        addDividerIfNeeded(parent);
         View row = LayoutInflater.from(_activity).inflate(R.layout.item_info_switch, parent, false);
         ((TextView) row.findViewById(R.id.row_label)).setText(str(R.string.row_fast));
         SwitchMaterial toggle = row.findViewById(R.id.row_switch);
@@ -240,6 +243,22 @@ public class InfoPage {
             _listener.onFastPathChanged(checked);
         });
         parent.addView(row);
+    }
+
+    /** Subtle inset hairline separating rows inside a card group. */
+    private void addDividerIfNeeded(LinearLayout parent) {
+        if (parent.getChildCount() == 0) {
+            return;
+        }
+        float density = _activity.getResources().getDisplayMetrics().density;
+        View divider = new View(_activity);
+        divider.setBackgroundColor(color(R.color.card_stroke));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(0.6f * density)));
+        int inset = Math.round(16 * density);
+        lp.leftMargin = inset;
+        lp.rightMargin = inset;
+        parent.addView(divider, lp);
     }
 
     private String versionName() {

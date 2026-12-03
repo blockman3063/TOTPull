@@ -21,42 +21,90 @@ class CodesOrderTest {
     }
 
     @Test
-    fun nameSortIsIssuerFirstAndAccountSortIsTheAccountField() {
-        val bank = entry("Bank", "aaa", "com.a")
-        val alpha = entry("Alpha", "zzz", "com.a")
-        val input = listOf(bank, alpha)
-
-        val byName = CodesOrder.displayOrder(input, UiBridge.SORT_NAME, UiBridge.GROUP_SOURCE)
-        val byAccount = CodesOrder.displayOrder(input, UiBridge.SORT_ACCOUNT, UiBridge.GROUP_SOURCE)
-
-        assertEquals(listOf(alpha, bank), byName)
-        assertEquals(listOf(bank, alpha), byAccount)
-    }
-
-    @Test
-    fun recentSortPutsNewestFirstAndKeepsTiesStable() {
-        val older = entry("A", "a", "com.a", lastUsed = 10)
-        val tied = entry("B", "b", "com.a", lastUsed = 10)
-        val newest = entry("C", "c", "com.a", lastUsed = 50)
+    fun sourceSectionsOrderByDisplayLabelRatherThanPackageName() {
+        val microsoft = entry("MS", "m", "com.azure.authenticator", sourceLabel = "Microsoft Authenticator")
+        val aegis = entry("AegisEntry", "a", "com.beemdevelopment.aegis", sourceLabel = "Aegis")
+        val local = entry("Local", "l", "")
         val order = CodesOrder.displayOrder(
-            listOf(older, tied, newest),
-            UiBridge.SORT_RECENT,
+            listOf(microsoft, local, aegis),
+            UiBridge.SORT_CUSTOM,
             UiBridge.GROUP_SOURCE
         )
-        assertEquals(listOf(newest, older, tied), order)
+        assertEquals(listOf(aegis, microsoft, local), order)
     }
 
     @Test
-    fun folderSortClustersFoldersThenFallsBackToName() {
+    fun nameSortIsIssuerFirstWithAccountFallbackAndSupportsDirection() {
+        val bank = entry("Bank", "aaa", "com.a")
+        val alpha = entry("Alpha", "zzz", "com.a")
+        val noIssuer = entry("", "Charlie", "com.a")
+        val input = listOf(bank, alpha, noIssuer)
+
+        val asc = CodesOrder.displayOrder(input, UiBridge.SORT_NAME, false, UiBridge.GROUP_SOURCE)
+        val desc = CodesOrder.displayOrder(input, UiBridge.SORT_NAME, true, UiBridge.GROUP_SOURCE)
+        val byAccount = CodesOrder.displayOrder(input, UiBridge.SORT_ACCOUNT, false, UiBridge.GROUP_SOURCE)
+
+        assertEquals(listOf(alpha, bank, noIssuer), asc)
+        assertEquals(listOf(noIssuer, bank, alpha), desc)
+        assertEquals(listOf(bank, noIssuer, alpha), byAccount)
+    }
+
+    @Test
+    fun recentSortPutsUsedEntriesBeforeNeverUsedAndRespectsDirection() {
+        val older = entry("A", "a", "com.a", lastUsed = 10)
+        val never = entry("B", "b", "com.a", lastUsed = 0)
+        val newest = entry("C", "c", "com.a", lastUsed = 50)
+        val input = listOf(older, never, newest)
+
+        val desc = CodesOrder.displayOrder(input, UiBridge.SORT_RECENT, true, UiBridge.GROUP_SOURCE)
+        val asc = CodesOrder.displayOrder(input, UiBridge.SORT_RECENT, false, UiBridge.GROUP_SOURCE)
+
+        assertEquals(listOf(newest, older, never), desc)
+        assertEquals(listOf(older, newest, never), asc)
+    }
+
+    @Test
+    fun usageSortOrdersByUsageCountWithRecentAndNameTieBreakers() {
+        val rare = entry("Rare", "r", "com.a", usageCount = 1, lastUsed = 100)
+        val frequentNew = entry("Beta", "b", "com.a", usageCount = 5, lastUsed = 200)
+        val frequentOld = entry("Alpha", "a", "com.a", usageCount = 5, lastUsed = 50)
+        val unused = entry("Zero", "z", "com.a", usageCount = 0, lastUsed = 0)
+        val input = listOf(rare, frequentOld, unused, frequentNew)
+
+        val mostUsed = CodesOrder.displayOrder(input, UiBridge.SORT_USAGE, true, UiBridge.GROUP_NONE)
+        val leastUsed = CodesOrder.displayOrder(input, UiBridge.SORT_USAGE, false, UiBridge.GROUP_NONE)
+
+        assertEquals(listOf(frequentNew, frequentOld, rare, unused), mostUsed)
+        assertEquals(listOf(unused, rare, frequentNew, frequentOld), leastUsed)
+    }
+
+    @Test
+    fun folderSortClustersFoldersPutsUngroupedLastAndFallsBackToName() {
+        val ungrouped = entry("Aardvark", "u", "com.a", group = "")
         val workZed = entry("Zed", "a", "com.a", group = "Work")
         val home = entry("Home", "h", "com.a", group = "Home")
         val workAmy = entry("Amy", "b", "com.a", group = "Work")
+        val input = listOf(ungrouped, workZed, home, workAmy)
+
+        val asc = CodesOrder.displayOrder(input, UiBridge.SORT_GROUP, false, UiBridge.GROUP_SOURCE)
+        val desc = CodesOrder.displayOrder(input, UiBridge.SORT_GROUP, true, UiBridge.GROUP_SOURCE)
+
+        assertEquals(listOf(home, workAmy, workZed, ungrouped), asc)
+        assertEquals(listOf(workAmy, workZed, home, ungrouped), desc)
+    }
+
+    @Test
+    fun flatGroupModeSortsGloballyAcrossSourcesAndFolders() {
+        val zed = entry("Zed", "z", "com.a", group = "Alpha")
+        val alpha = entry("Alpha", "a", "com.z", group = "Work")
+        val middle = entry("Middle", "m", "", group = "")
         val order = CodesOrder.displayOrder(
-            listOf(workZed, home, workAmy),
-            UiBridge.SORT_GROUP,
-            UiBridge.GROUP_SOURCE
+            listOf(zed, alpha, middle),
+            UiBridge.SORT_NAME,
+            false,
+            UiBridge.GROUP_NONE
         )
-        assertEquals(listOf(home, workAmy, workZed), order)
+        assertEquals(listOf(alpha, middle, zed), order)
     }
 
     @Test
@@ -92,24 +140,30 @@ class CodesOrderTest {
     fun collapseKeysDoNotCollideAcrossModes() {
         val source = CodesOrder.collapseKey(UiBridge.GROUP_SOURCE, "Work")
         val folder = CodesOrder.collapseKey(UiBridge.GROUP_FOLDER, "Work")
+        val flat = CodesOrder.collapseKey(UiBridge.GROUP_NONE, "Work")
         assertEquals("s:Work", source)
         assertEquals("f:Work", folder)
+        assertEquals("n:Work", flat)
     }
 
     private fun entry(
         issuer: String,
         name: String,
         source: String,
+        sourceLabel: String = "",
         group: String = "",
         lastUsed: Long = 0,
+        usageCount: Int = 0,
         type: String = TotpEntry.TYPE_TOTP
     ): TotpEntry {
         val entry = TotpEntry()
         entry.issuer = issuer
         entry.name = name
         entry.sourcePackage = source
+        entry.sourceLabel = sourceLabel
         entry.group = group
         entry.lastUsedAt = lastUsed
+        entry.usageCount = usageCount
         entry.type = type
         return entry
     }

@@ -3,72 +3,88 @@ package io.blockman.totpull.ui
 import android.app.Activity
 import android.content.Context
 import android.view.LayoutInflater
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.draw.alpha
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.unit.IntOffset
-import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -78,6 +94,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -88,24 +105,18 @@ import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.TotpGenerator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.platform.LocalDensity
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
 import java.util.Locale
+import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------
-// One row in the codes list: either a source-app group header or one entry card.
+// One row in the codes list: either a section header or one entry card.
 // ---------------------------------------------------------------------------
 
 private sealed class CodesRow
@@ -127,6 +138,15 @@ private class HeaderRow(
 /** One code card. */
 private class EntryRow(val entry: TotpEntry) : CodesRow()
 
+/** Result of computing the visible rows plus the total matched entry count. */
+private class BuiltList(
+    val rows: List<CodesRow>,
+    val matchedCount: Int,
+    val headerCollapseKeys: List<String>
+)
+
+private enum class CodesSheet { SORT, GROUP, FILTER }
+
 /**
  * One uniform card tone for every card: a neutral, slightly cool surface that exists
  * only to lift the cards off the page background - light theme reads as clean white
@@ -136,14 +156,12 @@ private fun cardTint(dark: Boolean): Color {
     return Color.hsl(215f, if (dark) 0.14f else 0.30f, if (dark) 0.16f else 0.98f)
 }
 
-/**
- * Visual state of an active drag, shared between the handle (writes, per pointer event) and
- * the dragged card (reads, per frame). The follow offset accumulates the finger's movement
- * relative to the handle itself: since the handle travels with the card, a slot change cancels
- * out of the delta automatically - no cross-generation coordinate conversion left to jitter.
- */
+private fun sheetSurface(dark: Boolean): Color {
+    return if (dark) Color(0xFF1A1D22) else Color(0xFFFCFDFF)
+}
+
 private fun rowKey(row: CodesRow): String = when (row) {
-    is HeaderRow -> "h:" + row.key
+    is HeaderRow -> "h:" + row.collapseKey
     is EntryRow -> "e:" + row.entry.id
 }
 
@@ -161,43 +179,51 @@ fun TOTPullTheme(content: @Composable () -> Unit) {
 }
 
 // ---------------------------------------------------------------------------
-// Root: one page at a time over a two-tab bottom bar.
+// Root: one page at a time over a two-tab bottom bar + modal sheets overlay.
 // ---------------------------------------------------------------------------
 
 @Composable
 fun MainScreen() {
     val tab = UiBridge.tab.intValue
-    // Java owns the side effects of a tab change (first-run setup accepted, info refresh).
+    var activeSheet by remember { mutableStateOf<CodesSheet?>(null) }
+    val activeSheetState = rememberUpdatedState(activeSheet)
+
     LaunchedEffect(tab) {
         UiBridge.host?.onTabChanged(tab)
+        if (tab != 0) {
+            activeSheet = null
+        }
     }
     val copiedId = UiBridge.copiedId.value
     LaunchedEffect(copiedId) {
         if (copiedId != null) {
-            delay(1100)
+            delay(1300)
             UiBridge.clearCopied(copiedId)
         }
     }
 
+    BackHandler(enabled = activeSheet != null) {
+        activeSheet = null
+    }
+
     // The long-press drag gesture lives on the ROOT, not on the LazyColumn: hit-testing
     // ends at the list's bounds, so a finger that wanders onto the bottom bar or past
-    // the viewport used to starve the gesture and drop the card mid-drag. From the root,
-    // every touch anywhere lands in the hit chain and the drag survives.
+    // the viewport used to starve the gesture and drop the card mid-drag.
     Box(
         Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { offset ->
-                        // The root gesture exists on every tab; only the codes page owns
-                        // a drag handle, so it must never start on the info page.
-                        if (UiBridge.tab.intValue == 0) {
+                        if (UiBridge.tab.intValue == 0 && activeSheetState.value == null) {
                             UiBridge.drag.probe(offset.x, offset.y)
                         }
                     },
                     onDrag = { change, dragAmount ->
-                        change.consume()
-                        UiBridge.drag.moved(dragAmount.y, change.position.y)
+                        if (UiBridge.drag.activeKey != null) {
+                            change.consume()
+                            UiBridge.drag.moved(dragAmount.y, change.position.y)
+                        }
                     },
                     onDragEnd = { UiBridge.drag.finish() },
                     onDragCancel = { UiBridge.drag.finish() }
@@ -211,7 +237,7 @@ fun MainScreen() {
         ) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (tab == 0) {
-                    CodesPage()
+                    CodesPage(onOpenSheet = { activeSheet = it })
                 } else {
                     InfoPageHost()
                 }
@@ -224,14 +250,19 @@ fun MainScreen() {
         DragOverlay()
 
         // Above the overlay on purpose: the floating card passes UNDER the + button.
-        // The bar is 1dp hairline + 68dp row, plus a 20dp gap, hence the 89dp inset.
         if (tab == 0) {
             AddFab(
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 20.dp, bottom = 89.dp)
+                    .padding(end = 20.dp, bottom = 85.dp)
             )
         }
+
+        // Native Compose bottom sheets for Sort, Group, and Filter.
+        CodesSheetOverlay(
+            sheet = activeSheet,
+            onDismiss = { activeSheet = null }
+        )
     }
 }
 
@@ -240,8 +271,6 @@ private fun DragOverlay() {
     val drag = UiBridge.drag
     val entry = drag.overlayEntry ?: return
 
-    // Own countdown clock: the overlay lives outside CodesPage's ticker and only
-    // exists for a few seconds per drag.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -250,13 +279,14 @@ private fun DragOverlay() {
         }
     }
 
-    // Fly-back: on release the card glides from its floating position into the final
-    // slot (the slot offset is already settled, since the data move happened during the
-    // drag); when it lands it hands over to the in-list twin via settled().
     val flyBack = remember { Animatable(0f) }
     LaunchedEffect(drag.settling) {
         if (drag.settling) {
-            val delta = drag.slotOffset() - (drag.baseOffset + drag.dy)
+            // Wait one layout frame so any swap triggered right before release has already
+            // updated LazyListState.layoutInfo before we compute the fly-back target.
+            withFrameNanos { }
+            val startY = drag.baseOffset + drag.dy
+            val delta = drag.slotOffset() - startY
             flyBack.snapTo(0f)
             drag.settleProgress = 0f
             flyBack.animateTo(
@@ -286,8 +316,6 @@ private fun DragOverlay() {
                         .roundToInt()
                 )
             }
-            // No pointer modifiers here on purpose: touch passes straight through to
-            // the gesture root underneath.
     ) {
         Box(
             Modifier
@@ -304,25 +332,26 @@ private fun DragOverlay() {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun CodesPage() {
+private fun CodesPage(onOpenSheet: (CodesSheet) -> Unit) {
     val context = LocalContext.current
 
-    // Subscribing to these makes the page rebuild whenever Java changes the vault,
-    // the user types, picks a filter, or folds a group.
     UiBridge.dataVersion.intValue
     val query = UiBridge.query.value.trim().lowercase(Locale.ROOT)
     val sources = UiBridge.filterSources.value
+    val folders = UiBridge.filterFolders.value
     val types = UiBridge.filterTypes.value
     val sortMode = UiBridge.sortMode.value
+    val sortDesc = UiBridge.sortDescending.value
     val groupMode = UiBridge.groupMode.value
     val collapsed = UiBridge.collapsed.toSet()
-    // mOTP / Yandex cannot produce codes and are disabled app-wide: never listed, never
-    // exported, never offered in the editor. They stay in the vault file untouched.
+
     val entries = (UiBridge.host?.entries() ?: emptyList()).filter { it.isSupported() }
-    val computed = buildRows(
-        context, entries, query, sources, types, sortMode, groupMode, collapsed
+    val built = buildRows(
+        context, entries, query, sources, folders, types, sortMode, sortDesc, groupMode, collapsed
     )
+    val computed = built.rows
     val rowsState = rememberUpdatedState(computed)
+    val rowsByKeyState = rememberUpdatedState(computed.associateBy { rowKey(it) })
 
     // Live countdown: codes and progress bars repaint twice a second.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -336,46 +365,81 @@ private fun CodesPage() {
     val listState = rememberLazyListState()
     val dragVisual = UiBridge.drag
     val density = LocalDensity.current
-    val handleZone = with(density) { 58.dp.toPx() }
+    val handleZone = with(density) { 54.dp.toPx() }
+
+    val allCollapsed = built.headerCollapseKeys.isNotEmpty() &&
+        built.headerCollapseKeys.all { it in collapsed }
 
     Column(Modifier.fillMaxSize()) {
-        Text(
-            text = stringResource(R.string.nav_codes),
-            fontSize = 27.sp,
-            fontWeight = FontWeight.Bold,
-            color = MiuixTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(start = 20.dp, top = 14.dp)
-        )
-        SearchBar()
-        Text(
-            text = subtitle(context, entries, computed, groupMode),
-            fontSize = 13.sp,
-            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 2.dp)
+        // Header row: title + subtitle grouped cleanly on the left; collapse-all toggle on the right.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.nav_codes),
+                    fontSize = 27.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MiuixTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle(context, entries, built.matchedCount, groupMode),
+                    fontSize = 13.sp,
+                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (groupMode != UiBridge.GROUP_NONE && built.headerCollapseKeys.size > 1) {
+                CollapseAllButton(
+                    allCollapsed = allCollapsed,
+                    onClick = {
+                        if (allCollapsed) {
+                            UiBridge.collapsed.removeAll(built.headerCollapseKeys)
+                        } else {
+                            for (key in built.headerCollapseKeys) {
+                                if (!UiBridge.collapsed.contains(key)) {
+                                    UiBridge.collapsed.add(key)
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+        }
+
+        // Integrated search capsule + single-row horizontal sort/group/filter strip.
+        SearchCapsule()
+        QuickControlStrip(
+            entries = entries,
+            onOpenSort = { onOpenSheet(CodesSheet.SORT) },
+            onOpenGroup = { onOpenSheet(CodesSheet.GROUP) },
+            onOpenFilter = { onOpenSheet(CodesSheet.FILTER) }
         )
 
         if (computed.isEmpty()) {
-            EmptyView(UiBridge.isFiltering())
+            EmptyView(
+                filtering = UiBridge.isFiltering(),
+                onResetFilters = { UiBridge.clearFilters() }
+            )
         } else {
             if (sortMode != UiBridge.SORT_CUSTOM) {
-                Text(
-                    text = stringResource(R.string.sort_drag_paused),
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.primary.copy(alpha = 0.9f),
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp)
+                SortStatusBanner(
+                    onSaveOrder = { UiBridge.host?.applyDisplayedOrder() },
+                    onSwitchCustom = {
+                        UiBridge.setSortMode(UiBridge.SORT_CUSTOM)
+                        ListPrefs.setSortMode(context, UiBridge.SORT_CUSTOM)
+                    }
                 )
             }
+
             val haptics = LocalHapticFeedback.current
 
-            // Swap detection shared by the drag handler and the auto-scroll loop: both
-            // feed it a finger Y in container coordinates. Finger Y outside the viewport
-            // (on the bottom bar, in the header area) is clamped to the nearest edge, so
-            // the drag behaves as if the finger pressed at the edge and never breaks.
-            // Hysteresis: swap only once the finger crossed the target's center, so
-            // hovering a row boundary cannot flicker back and forth.
             val checkSwap: (Float) -> Unit = checkSwap@{ rawY ->
-                // Only the custom (vault-order) mode is drag-adjustable; a sorted view
-                // would revert every swap on the next rebuild anyway.
                 if (sortMode != UiBridge.SORT_CUSTOM) {
                     return@checkSwap
                 }
@@ -394,10 +458,10 @@ private fun CodesPage() {
                     return@checkSwap
                 }
                 val target =
-                    (rowsState.value.getOrNull(targetInfo.index) as? EntryRow)
+                    (rowsByKeyState.value[targetInfo.key] as? EntryRow)
                         ?.entry ?: return@checkSwap
                 val draggedEntry =
-                    (rowsState.value.getOrNull(draggedInfo.index) as? EntryRow)
+                    (rowsByKeyState.value[draggedInfo.key] as? EntryRow)
                         ?.entry ?: return@checkSwap
                 val draggedCenter = draggedInfo.offset + draggedInfo.size / 2f
                 val targetCenter = targetInfo.offset + targetInfo.size / 2f
@@ -410,26 +474,15 @@ private fun CodesPage() {
                     CodesOrder.sectionKey(target, groupMode) ==
                     CodesOrder.sectionKey(draggedEntry, groupMode)
                 ) {
-                    // No anchor compensation here on purpose: the visual position is
-                    // anchored to the finger (baseOffset + dy) and the overlay draws at
-                    // that absolute spot, so a slot jump cancels out. Adding compensation
-                    // on top would double-correct, and reading the target's offset
-                    // mid-spring would drift.
                     UiBridge.host?.moveEntry(draggedEntry, target)
                 }
             }
 
-            // While a drag is active, holding the finger inside an edge band scrolls
-            // the list - faster the deeper into the band the finger is - and keeps
-            // running swap detection, so the card re-orders while the finger rests.
             LaunchedEffect(dragVisual.activeKey) {
                 val edge = with(density) { 56.dp.toPx() }
                 val maxSpeed = with(density) { 16.dp.toPx() }
                 while (dragVisual.activeKey != null && isActive) {
                     val y = dragVisual.lastFingerY
-                    // Sentinel is exactly -1f (no finger); a NEGATIVE y is a real finger
-                    // position above the viewport top and must scroll the list upward -
-                    // the old "y >= 0f" guard silently killed top-edge auto-scroll.
                     if (y != -1f) {
                         val layout = listState.layoutInfo
                         val top = layout.viewportStartOffset.toFloat()
@@ -454,17 +507,10 @@ private fun CodesPage() {
                 }
             }
 
-            // Hand the drag lifecycle to the root-level gesture (MainScreen): it sees
-            // events even when the finger leaves the list bounds, which is what keeps
-            // the drag alive while the finger rides the bottom bar or screen edges.
             dragVisual.probe = probe@{ x, y ->
-                // A fly-back is in progress: ignore new grabs until it lands (a few
-                // hundred ms), otherwise two drags would fight over the overlay.
                 if (dragVisual.settling) {
                     return@probe false
                 }
-                // Double guard against a stale closure: this lambda outlives the codes
-                // page's composition, so an info-page long-press could still reach it.
                 if (UiBridge.tab.intValue != 0) {
                     return@probe false
                 }
@@ -473,10 +519,8 @@ private fun CodesPage() {
                 val info = layout.visibleItemsInfo.firstOrNull {
                     listY >= it.offset && listY < it.offset + it.size
                 }
-                val row = rowsState.value.getOrNull(info?.index ?: -1) as? EntryRow
+                val row = info?.let { rowsByKeyState.value[it.key] as? EntryRow }
                 val ok = row != null && x >= layout.viewportSize.width - handleZone
-                // Sorted views cannot reorder: a swap would be reverted on the next
-                // rebuild. Say so when the long-press actually landed on a handle.
                 if (ok && sortMode != UiBridge.SORT_CUSTOM) {
                     UiBridge.host?.onReorderBlocked()
                     return@probe false
@@ -489,10 +533,9 @@ private fun CodesPage() {
                     dragVisual.lastFingerY = listY
                     dragVisual.overlayEntry = row.entry
                     dragVisual.fabGone = true
-                    // Mirror the wrapper's top padding so the fly-back lands exactly
-                    // where the in-list card sits (first row gets 4dp, the rest 0).
-                    dragVisual.overlayTopPad =
-                        if (info.index == 0) 4.dp else 0.dp
+                    // Every EntryRow has 0dp top wrapper padding (the static top anchor provides
+                    // the list's 4dp top inset), so the overlay never mismatches on index-0 swaps.
+                    dragVisual.overlayTopPad = 0.dp
                 }
                 ok
             }
@@ -505,10 +548,6 @@ private fun CodesPage() {
             }
             dragVisual.finish = {
                 if (dragVisual.activeKey != null) {
-                    // Keep the floating card on screen and let it fly back into the slot
-                    // (settling); only then does it hand over to the in-list twin, which
-                    // sits in the final slot already (releaseOffset 0 = no jump). The FAB
-                    // pop-back starts right here at finger-up, not at the handover.
                     dragVisual.releaseOffset = 0f
                     dragVisual.settling = true
                     dragVisual.lastFingerY = -1f
@@ -517,17 +556,25 @@ private fun CodesPage() {
                 }
             }
             dragVisual.slotOffset = {
-                val info = listState.layoutInfo.visibleItemsInfo
+                val layout = listState.layoutInfo
+                val info = layout.visibleItemsInfo
                     .firstOrNull { it.key == dragVisual.activeKey }
-                if (info != null) info.offset.toFloat() else dragVisual.baseOffset
+                if (info != null) {
+                    info.offset.toFloat()
+                } else {
+                    val idx = rowsState.value.indexOfFirst { rowKey(it) == dragVisual.activeKey }
+                    val listIdx = if (idx >= 0) idx + 1 else -1
+                    when {
+                        listIdx < 0 -> dragVisual.baseOffset
+                        listIdx <= listState.firstVisibleItemIndex ->
+                            layout.viewportStartOffset.toFloat()
+                        else -> layout.viewportEndOffset.toFloat()
+                    }
+                }
             }
 
             LazyColumn(
                 state = listState,
-                // User scrolling is off while a card is dragged or flying back: the
-                // fly-back target was computed at release time, so a second finger
-                // scrolling the list meanwhile would land the card somewhere else
-                // than its slot. Programmatic edge auto-scroll is unaffected.
                 userScrollEnabled = dragVisual.activeKey == null && !dragVisual.settling,
                 modifier = Modifier
                     .fillMaxSize()
@@ -535,14 +582,19 @@ private fun CodesPage() {
                         dragVisual.containerTopInRoot = coords.positionInRoot().y
                     }
             ) {
+                // Static non-moving anchor at index 0: keeps LazyColumn from auto-scrolling
+                // when the first real card swaps positions in flat mode, and provides uniform
+                // top spacing so every EntryRow has 0dp top padding.
+                item(key = "__top_anchor__") {
+                    Spacer(Modifier.height(4.dp))
+                }
                 itemsIndexed(computed, key = { _, row -> rowKey(row) }) { index, row ->
                     val itemKey = rowKey(row)
                     val dragging = dragVisual.activeKey == itemKey
+                    val topPad = if (row is HeaderRow && index > 0) 10.dp else 0.dp
                     Box(
                         Modifier
                             .animateItem(
-                                // The dragged card floats in the root-level overlay; its
-                                // in-list twin is invisible but must keep its slot.
                                 placementSpec = if (dragging) {
                                     null
                                 } else {
@@ -556,7 +608,7 @@ private fun CodesPage() {
                             .padding(
                                 start = 14.dp,
                                 end = 14.dp,
-                                top = if (index == 0) 4.dp else 0.dp,
+                                top = topPad,
                                 bottom = if (index == computed.lastIndex) 112.dp else 0.dp
                             )
                     ) {
@@ -577,30 +629,53 @@ private fun buildRows(
     entries: List<TotpEntry>,
     query: String,
     sources: Set<String>,
+    folders: Set<String>,
     types: Set<String>,
     sortMode: String,
+    sortDescending: Boolean,
     groupMode: String,
     collapsed: Set<String>
-): List<CodesRow> {
-    val groups = LinkedHashMap<String, MutableList<TotpEntry>>()
+): BuiltList {
+    val matched = ArrayList<TotpEntry>()
     for (entry in entries) {
-        if (!matches(entry, query, sources, types)) {
-            continue
+        if (matches(entry, query, sources, folders, types)) {
+            matched.add(entry)
         }
+    }
+
+    if (groupMode == UiBridge.GROUP_NONE) {
+        CodesOrder.sortBucket(matched, sortMode, sortDescending)
+        val rows = ArrayList<CodesRow>(matched.size)
+        for (entry in matched) {
+            rows.add(EntryRow(entry))
+        }
+        return BuiltList(rows, matched.size, emptyList())
+    }
+
+    val groups = LinkedHashMap<String, MutableList<TotpEntry>>()
+    for (entry in matched) {
         val key = CodesOrder.sectionKey(entry, groupMode)
         groups.getOrPut(key) { mutableListOf() }.add(entry)
     }
 
     val keys = groups.keys.toMutableList()
-    keys.sortWith(CodesOrder.sectionComparator())
+    if (groupMode == UiBridge.GROUP_SOURCE) {
+        keys.sortWith(CodesOrder.sectionComparatorByLabel { key ->
+            CodesOrder.sourceLabelOf(groups.getValue(key), key)
+        })
+    } else {
+        keys.sortWith(CodesOrder.sectionComparator())
+    }
 
     val folder = groupMode == UiBridge.GROUP_FOLDER
     val rows = ArrayList<CodesRow>()
+    val collapseKeys = ArrayList<String>(keys.size)
     for (key in keys) {
         val bucket = groups.getValue(key)
-        CodesOrder.sortBucket(bucket, sortMode)
+        CodesOrder.sortBucket(bucket, sortMode, sortDescending)
         val title = sectionTitle(context, key, folder, bucket)
         val collapseKey = CodesOrder.collapseKey(groupMode, key)
+        collapseKeys.add(collapseKey)
         val isCollapsed = collapseKey in collapsed
         rows.add(HeaderRow(key, collapseKey, title, bucket.size, isCollapsed, folder))
         if (!isCollapsed) {
@@ -609,7 +684,7 @@ private fun buildRows(
             }
         }
     }
-    return rows
+    return BuiltList(rows, matched.size, collapseKeys)
 }
 
 private fun sectionTitle(
@@ -624,12 +699,20 @@ private fun sectionTitle(
     if (key.isEmpty()) {
         return context.getString(R.string.local_source)
     }
-    return bucket[0].displaySource()
+    return CodesOrder.sourceLabelOf(bucket, key)
 }
 
-private fun matches(entry: TotpEntry, query: String, sources: Set<String>, types: Set<String>): Boolean {
-    // Multi-select: every non-empty dimension admits the entry if it hits any choice.
+private fun matches(
+    entry: TotpEntry,
+    query: String,
+    sources: Set<String>,
+    folders: Set<String>,
+    types: Set<String>
+): Boolean {
     if (sources.isNotEmpty() && (entry.sourcePackage ?: "") !in sources) {
+        return false
+    }
+    if (folders.isNotEmpty() && (entry.group?.trim().orEmpty()) !in folders) {
         return false
     }
     if (types.isNotEmpty() && types.none { typeMatches(entry, it) }) {
@@ -638,8 +721,6 @@ private fun matches(entry: TotpEntry, query: String, sources: Set<String>, types
     if (query.isEmpty()) {
         return true
     }
-    // Space-separated tokens must all hit somewhere, so "github work" narrows faster
-    // than a single blob of text.
     return query.split(Regex("\\s+")).all { token ->
         token.isNotEmpty() && (contains(entry.issuer, token) || contains(entry.name, token) ||
                 contains(entry.group, token) || contains(entry.note, token) ||
@@ -656,22 +737,23 @@ private fun typeMatches(entry: TotpEntry, type: String): Boolean = when (type) {
     TotpEntry.TYPE_TOTP -> !entry.isHotp() && !entry.isSteam() && entry.isSupported()
     TotpEntry.TYPE_HOTP -> entry.isHotp()
     TotpEntry.TYPE_STEAM -> entry.isSteam()
-    // "other" - unsupported types such as Yandex / MOTP.
     else -> !entry.isSupported()
 }
 
 private fun subtitle(
     context: Context,
     entries: List<TotpEntry>,
-    rows: List<CodesRow>,
+    matchedCount: Int,
     groupMode: String
 ): String {
     if (entries.isEmpty()) {
         return context.getString(R.string.codes_subtitle_empty)
     }
     if (UiBridge.isFiltering()) {
-        val visible = rows.count { it is EntryRow }
-        return context.getString(R.string.codes_subtitle_filtered, visible, entries.size)
+        return context.getString(R.string.codes_subtitle_filtered, matchedCount, entries.size)
+    }
+    if (groupMode == UiBridge.GROUP_NONE) {
+        return context.getString(R.string.codes_subtitle_flat, entries.size)
     }
     if (groupMode == UiBridge.GROUP_FOLDER) {
         val folders = HashSet<String>()
@@ -687,125 +769,1012 @@ private fun subtitle(
     return context.getString(R.string.codes_subtitle, entries.size, sources.size)
 }
 
-@Composable
-private fun SearchBar() {
-    val query = UiBridge.query.value
-    val activeCount = UiBridge.filterSources.value.size +
-            UiBridge.filterTypes.value.size +
-            if (query.isNotBlank()) 1 else 0
-    val sortLabel = when (UiBridge.sortMode.value) {
-        UiBridge.SORT_NAME -> stringResource(R.string.sort_short_name)
-        UiBridge.SORT_ACCOUNT -> stringResource(R.string.sort_short_account)
-        UiBridge.SORT_RECENT -> stringResource(R.string.sort_short_recent)
-        UiBridge.SORT_GROUP -> stringResource(R.string.sort_short_group)
-        else -> stringResource(R.string.sort_short_custom)
-    }
-    val groupLabel = if (UiBridge.groupMode.value == UiBridge.GROUP_FOLDER) {
-        stringResource(R.string.group_short_folder)
-    } else {
-        stringResource(R.string.group_short_source)
-    }
-    val organized = UiBridge.sortMode.value != UiBridge.SORT_CUSTOM ||
-            UiBridge.groupMode.value != UiBridge.GROUP_SOURCE
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextField(
-                value = query,
-                onValueChange = { UiBridge.query.value = it },
-                label = stringResource(R.string.search_hint),
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            if (query.isNotBlank()) {
-                Spacer(Modifier.width(6.dp))
-                ClearSearchButton()
-            }
-            Spacer(Modifier.width(8.dp))
-            ActionChip(
-                text = if (activeCount > 0) {
-                    stringResource(R.string.filter_chip_active, activeCount)
-                } else {
-                    stringResource(R.string.filter_chip_idle)
-                },
-                iconRes = R.drawable.ic_filter,
-                active = activeCount > 0,
-                onClick = { UiBridge.host?.showFilterDialog() }
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        ActionChip(
-            text = stringResource(R.string.organize_chip, sortLabel, groupLabel),
-            iconRes = R.drawable.ic_sort,
-            active = organized,
-            description = stringResource(R.string.organize_chip_cd),
-            onClick = { UiBridge.host?.showFilterDialog() }
-        )
-    }
-}
+// ---------------------------------------------------------------------------
+// Header controls: Collapse-all button, integrated search capsule, quick strip
+// ---------------------------------------------------------------------------
 
 @Composable
-private fun ClearSearchButton() {
-    val description = stringResource(R.string.search_clear)
+private fun CollapseAllButton(allCollapsed: Boolean, onClick: () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val desc = stringResource(if (allCollapsed) R.string.expand_all else R.string.collapse_all)
     Box(
-        Modifier
+        modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
-            .clickable { UiBridge.query.value = "" }
-            .semantics { contentDescription = description },
+            .background(cardTint(dark))
+            .border(
+                width = 0.5.dp,
+                color = MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.12f else 0.08f),
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = desc },
         contentAlignment = Alignment.Center
     ) {
         Image(
-            painter = painterResource(R.drawable.ic_close),
+            painter = painterResource(
+                if (allCollapsed) R.drawable.ic_unfold_more else R.drawable.ic_unfold_less
+            ),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f)),
+            colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.65f)),
             modifier = Modifier.size(18.dp)
         )
     }
 }
 
 @Composable
-private fun ActionChip(
+private fun SearchCapsule() {
+    val query = UiBridge.query.value
+    val dark = isSystemInDarkTheme()
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
+    val borderColor = if (focused) {
+        MiuixTheme.colorScheme.primary.copy(alpha = 0.55f)
+    } else {
+        MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.11f else 0.08f)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .height(44.dp)
+            .clip(shape)
+            .background(cardTint(dark))
+            .border(if (focused) 1.2.dp else 0.8.dp, borderColor, shape)
+            .padding(start = 13.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_search),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(
+                if (focused) {
+                    MiuixTheme.colorScheme.primary
+                } else {
+                    MiuixTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                }
+            ),
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(9.dp))
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (query.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.search_hint),
+                    fontSize = 14.sp,
+                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.42f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = { UiBridge.query.value = it },
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontSize = 14.sp,
+                    color = MiuixTheme.colorScheme.onSurface
+                ),
+                cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused }
+            )
+        }
+        if (query.isNotEmpty()) {
+            val clearDesc = stringResource(R.string.search_clear)
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .clickable { UiBridge.query.value = "" }
+                    .semantics { contentDescription = clearDesc },
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_close),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(
+                        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        } else {
+            Spacer(Modifier.width(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun QuickControlStrip(
+    entries: List<TotpEntry>,
+    onOpenSort: () -> Unit,
+    onOpenGroup: () -> Unit,
+    onOpenFilter: () -> Unit
+) {
+    val context = LocalContext.current
+    val sortMode = UiBridge.sortMode.value
+    val sortDesc = UiBridge.sortDescending.value
+    val groupMode = UiBridge.groupMode.value
+    val activeSources = UiBridge.filterSources.value
+    val activeFolders = UiBridge.filterFolders.value
+    val activeTypes = UiBridge.filterTypes.value
+    val structuredCount = activeSources.size + activeFolders.size + activeTypes.size
+
+    val sortBase = sortShortLabel(sortMode)
+    val sortText = if (sortMode == UiBridge.SORT_CUSTOM) {
+        sortBase
+    } else {
+        sortBase + if (sortDesc) " ↓" else " ↑"
+    }
+    val groupText = groupShortLabel(groupMode)
+
+    // Pre-build source label lookup for removable active filter chips.
+    val sourceLabels = remember(entries) {
+        val map = HashMap<String, String>()
+        for (e in entries) {
+            val pkg = e.sourcePackage ?: ""
+            if (pkg.isNotEmpty() && !map.containsKey(pkg)) {
+                val label = e.sourceLabel?.trim().orEmpty()
+                if (label.isNotEmpty()) {
+                    map[pkg] = label
+                }
+            }
+        }
+        map
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ControlChip(
+            text = sortText,
+            iconRes = R.drawable.ic_sort,
+            active = sortMode != UiBridge.SORT_CUSTOM,
+            description = stringResource(R.string.sort_sheet_title),
+            onClick = onOpenSort
+        )
+        ControlChip(
+            text = groupText,
+            iconRes = R.drawable.ic_group,
+            active = groupMode != UiBridge.GROUP_SOURCE,
+            description = stringResource(R.string.group_by),
+            onClick = onOpenGroup
+        )
+        ControlChip(
+            text = if (structuredCount > 0) {
+                stringResource(R.string.filter_chip_active, structuredCount)
+            } else {
+                stringResource(R.string.filter_chip_idle)
+            },
+            iconRes = R.drawable.ic_filter,
+            active = structuredCount > 0,
+            description = stringResource(R.string.filter_title),
+            onClick = onOpenFilter
+        )
+
+        // Inline dismissible pills for every active filter so users can clear one in a tap.
+        if (structuredCount > 0) {
+            for (pkg in activeSources) {
+                val label = if (pkg.isEmpty()) {
+                    context.getString(R.string.local_source)
+                } else {
+                    sourceLabels[pkg] ?: pkg
+                }
+                ActiveFilterPill(label = label) {
+                    UiBridge.setFilterSources(activeSources - pkg)
+                }
+            }
+            for (folder in activeFolders) {
+                val label = if (folder.isEmpty()) {
+                    context.getString(R.string.ungrouped)
+                } else {
+                    folder
+                }
+                ActiveFilterPill(label = label) {
+                    UiBridge.setFilterFolders(activeFolders - folder)
+                }
+            }
+            for (type in activeTypes) {
+                ActiveFilterPill(label = typeFilterLabel(context, type)) {
+                    UiBridge.setFilterTypes(activeTypes - type)
+                }
+            }
+            Text(
+                text = stringResource(R.string.filter_reset),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { UiBridge.clearFilters() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ControlChip(
     text: String,
     iconRes: Int,
     active: Boolean,
     onClick: () -> Unit,
     description: String? = null
 ) {
-    val shape = RoundedCornerShape(18.dp)
-    val tint = if (active) {
+    val dark = isSystemInDarkTheme()
+    val shape = RoundedCornerShape(16.dp)
+    val bgColor = if (active) {
+        MiuixTheme.colorScheme.primary.copy(alpha = if (dark) 0.22f else 0.12f)
+    } else {
+        cardTint(dark)
+    }
+    val borderColor = if (active) {
+        MiuixTheme.colorScheme.primary.copy(alpha = 0.45f)
+    } else {
+        MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.12f else 0.09f)
+    }
+    val fgColor = if (active) {
         MiuixTheme.colorScheme.primary
     } else {
-        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f)
     }
     Row(
         Modifier
             .clip(shape)
-            .border(1.dp, tint.copy(alpha = 0.5f), shape)
+            .background(bgColor)
+            .border(0.8.dp, borderColor, shape)
             .clickable(onClick = onClick)
             .semantics { if (description != null) contentDescription = description }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Image(
             painter = painterResource(iconRes),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(tint),
-            modifier = Modifier.size(16.dp)
+            colorFilter = ColorFilter.tint(fgColor),
+            modifier = Modifier.size(15.dp)
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(5.dp))
         Text(
             text = text,
-            fontSize = 14.sp,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-            color = tint,
+            fontSize = 13.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = fgColor,
             maxLines = 1
         )
     }
 }
+
+@Composable
+private fun ActiveFilterPill(label: String, onRemove: () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val shape = RoundedCornerShape(16.dp)
+    val primary = MiuixTheme.colorScheme.primary
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(primary.copy(alpha = if (dark) 0.20f else 0.10f))
+            .clickable(onClick = onRemove)
+            .padding(start = 10.dp, end = 7.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = primary,
+            maxLines = 1
+        )
+        Spacer(Modifier.width(4.dp))
+        Image(
+            painter = painterResource(R.drawable.ic_close),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(primary.copy(alpha = 0.8f)),
+            modifier = Modifier.size(13.dp)
+        )
+    }
+}
+
+@Composable
+private fun SortStatusBanner(
+    onSaveOrder: () -> Unit,
+    onSwitchCustom: () -> Unit
+) {
+    val dark = isSystemInDarkTheme()
+    val primary = MiuixTheme.colorScheme.primary
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(primary.copy(alpha = if (dark) 0.16f else 0.08f))
+            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.sort_banner_text),
+            fontSize = 12.sp,
+            color = primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = stringResource(R.string.sort_banner_save),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = primary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(primary.copy(alpha = if (dark) 0.22f else 0.12f))
+                .clickable(onClick = onSaveOrder)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = stringResource(R.string.sort_banner_custom),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onSwitchCustom)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun sortShortLabel(mode: String): String = when (mode) {
+    UiBridge.SORT_NAME -> stringResource(R.string.sort_short_name)
+    UiBridge.SORT_ACCOUNT -> stringResource(R.string.sort_short_account)
+    UiBridge.SORT_RECENT -> stringResource(R.string.sort_short_recent)
+    UiBridge.SORT_USAGE -> stringResource(R.string.sort_short_usage)
+    UiBridge.SORT_GROUP -> stringResource(R.string.sort_short_group)
+    else -> stringResource(R.string.sort_short_custom)
+}
+
+@Composable
+private fun groupShortLabel(mode: String): String = when (mode) {
+    UiBridge.GROUP_FOLDER -> stringResource(R.string.group_short_folder)
+    UiBridge.GROUP_NONE -> stringResource(R.string.group_short_none)
+    else -> stringResource(R.string.group_short_source)
+}
+
+private fun typeFilterLabel(context: Context, type: String): String = when (type) {
+    TotpEntry.TYPE_TOTP -> context.getString(R.string.filter_type_totp)
+    TotpEntry.TYPE_HOTP -> context.getString(R.string.filter_type_hotp)
+    TotpEntry.TYPE_STEAM -> context.getString(R.string.filter_type_steam)
+    else -> context.getString(R.string.filter_type_other)
+}
+
+// ---------------------------------------------------------------------------
+// Native Compose bottom sheets: Sort, Group, Filter
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun CodesSheetOverlay(
+    sheet: CodesSheet?,
+    onDismiss: () -> Unit
+) {
+    val visible = sheet != null
+    // Remember last non-null sheet so exit slide animation keeps its content while sliding out.
+    var lastSheet by remember { mutableStateOf(sheet) }
+    if (sheet != null) {
+        lastSheet = sheet
+    }
+    val dark = isSystemInDarkTheme()
+
+    Box(Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (dark) 0.58f else 0.36f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ),
+            exit = slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = tween(160)
+            ),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            val shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(sheetSurface(dark))
+                    .border(
+                        width = 0.5.dp,
+                        color = MiuixTheme.colorScheme.onSurface.copy(
+                            alpha = if (dark) 0.14f else 0.08f
+                        ),
+                        shape = shape
+                    )
+                    // Consume background taps so touching inside the sheet never dismisses it.
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .padding(top = 10.dp, bottom = 22.dp)
+            ) {
+                // Drag indicator pill
+                Box(
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.18f))
+                )
+                Spacer(Modifier.height(12.dp))
+                when (lastSheet) {
+                    CodesSheet.SORT -> SortSheetContent(onDismiss)
+                    CodesSheet.GROUP -> GroupSheetContent(onDismiss)
+                    CodesSheet.FILTER -> FilterSheetContent(onDismiss)
+                    null -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SortSheetContent(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val dark = isSystemInDarkTheme()
+    val currentMode = UiBridge.sortMode.value
+    val descending = UiBridge.sortDescending.value
+    val primary = MiuixTheme.colorScheme.primary
+
+    fun pickSort(mode: String) {
+        if (mode == currentMode && mode != UiBridge.SORT_CUSTOM) {
+            val flipped = !descending
+            UiBridge.setSortDescending(flipped)
+            ListPrefs.setSortDescending(context, flipped)
+        } else {
+            val defDesc = CodesOrder.defaultDescending(mode)
+            UiBridge.setSortMode(mode)
+            UiBridge.setSortDescending(defDesc)
+            ListPrefs.setSortMode(context, mode)
+            ListPrefs.setSortDescending(context, defDesc)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.sort_sheet_title),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            color = MiuixTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        if (currentMode != UiBridge.SORT_CUSTOM) {
+            val dirText = if (descending) {
+                "↓ " + stringResource(R.string.sort_desc)
+            } else {
+                "↑ " + stringResource(R.string.sort_asc)
+            }
+            Text(
+                text = dirText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(primary.copy(alpha = if (dark) 0.22f else 0.12f))
+                    .clickable {
+                        val flipped = !descending
+                        UiBridge.setSortDescending(flipped)
+                        ListPrefs.setSortDescending(context, flipped)
+                    }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+    }
+
+    Spacer(Modifier.height(10.dp))
+
+    val options = listOf(
+        UiBridge.SORT_CUSTOM to stringResource(R.string.sort_custom),
+        UiBridge.SORT_NAME to stringResource(R.string.sort_name),
+        UiBridge.SORT_ACCOUNT to stringResource(R.string.sort_account),
+        UiBridge.SORT_RECENT to stringResource(R.string.sort_recent),
+        UiBridge.SORT_USAGE to stringResource(R.string.sort_usage),
+        UiBridge.SORT_GROUP to stringResource(R.string.sort_group)
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 420.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        for ((mode, label) in options) {
+            val selected = mode == currentMode
+            val trailing = if (selected && mode != UiBridge.SORT_CUSTOM) {
+                if (descending) "↓" else "↑"
+            } else {
+                null
+            }
+            SheetOptionRow(
+                label = label,
+                selected = selected,
+                trailingText = trailing,
+                onClick = { pickSort(mode) }
+            )
+        }
+
+        if (currentMode != UiBridge.SORT_CUSTOM) {
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(primary.copy(alpha = if (dark) 0.18f else 0.09f))
+                    .clickable {
+                        UiBridge.host?.applyDisplayedOrder()
+                        onDismiss()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.apply_order),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = primary
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.apply_order_hint),
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.58f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupSheetContent(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val currentGroup = UiBridge.groupMode.value
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.group_by),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            color = MiuixTheme.colorScheme.onSurface
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = stringResource(R.string.group_by_hint),
+            fontSize = 12.5.sp,
+            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+        )
+    }
+
+    Spacer(Modifier.height(10.dp))
+
+    val options = listOf(
+        UiBridge.GROUP_SOURCE to stringResource(R.string.group_by_source),
+        UiBridge.GROUP_FOLDER to stringResource(R.string.group_by_folder),
+        UiBridge.GROUP_NONE to stringResource(R.string.group_by_none)
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        for ((mode, label) in options) {
+            SheetOptionRow(
+                label = label,
+                selected = mode == currentGroup,
+                onClick = {
+                    UiBridge.setGroupMode(mode)
+                    ListPrefs.setGroupMode(context, mode)
+                    onDismiss()
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilterSheetContent(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    UiBridge.dataVersion.intValue
+    val entries = (UiBridge.host?.entries() ?: emptyList()).filter { it.isSupported() }
+    val selectedSources = UiBridge.filterSources.value
+    val selectedFolders = UiBridge.filterFolders.value
+    val selectedTypes = UiBridge.filterTypes.value
+    val hasAnyFilter = selectedSources.isNotEmpty() || selectedFolders.isNotEmpty() ||
+        selectedTypes.isNotEmpty()
+
+    // Count sources with display labels, sorted alphabetically (Local last).
+    val sourceCounts = LinkedHashMap<String, Int>()
+    val sourceLabels = HashMap<String, String>()
+    for (entry in entries) {
+        val pkg = entry.sourcePackage ?: ""
+        sourceCounts[pkg] = (sourceCounts[pkg] ?: 0) + 1
+        if (pkg.isNotEmpty() && !sourceLabels.containsKey(pkg)) {
+            val label = entry.sourceLabel?.trim().orEmpty()
+            if (label.isNotEmpty()) {
+                sourceLabels[pkg] = label
+            }
+        }
+    }
+    for (pkg in selectedSources) {
+        if (!sourceCounts.containsKey(pkg)) {
+            sourceCounts[pkg] = 0
+        }
+    }
+    val sourceItems = sourceCounts.entries.map { (pkg, count) ->
+        val label = if (pkg.isEmpty()) {
+            context.getString(R.string.local_source)
+        } else {
+            sourceLabels[pkg] ?: pkg
+        }
+        Triple(pkg, label, count)
+    }.sortedWith { a, b ->
+        val aLocal = a.first.isEmpty()
+        val bLocal = b.first.isEmpty()
+        if (aLocal != bLocal) {
+            if (aLocal) 1 else -1
+        } else {
+            a.second.compareTo(b.second, ignoreCase = true)
+        }
+    }
+
+    // Count folders (only show the Folder filter section when at least one folder exists or is selected).
+    val folderCounts = LinkedHashMap<String, Int>()
+    var hasNamedFolder = false
+    for (entry in entries) {
+        val folder = entry.group?.trim().orEmpty()
+        if (folder.isNotEmpty()) {
+            hasNamedFolder = true
+        }
+        folderCounts[folder] = (folderCounts[folder] ?: 0) + 1
+    }
+    for (folder in selectedFolders) {
+        if (!folderCounts.containsKey(folder)) {
+            folderCounts[folder] = 0
+        }
+    }
+    val showFolders = hasNamedFolder || selectedFolders.isNotEmpty()
+    val folderItems = if (showFolders) {
+        folderCounts.entries.map { (folder, count) ->
+            val label = if (folder.isEmpty()) context.getString(R.string.ungrouped) else folder
+            Triple(folder, label, count)
+        }.sortedWith { a, b ->
+            val aEmpty = a.first.isEmpty()
+            val bEmpty = b.first.isEmpty()
+            if (aEmpty != bEmpty) {
+                if (aEmpty) 1 else -1
+            } else {
+                a.second.compareTo(b.second, ignoreCase = true)
+            }
+        }
+    } else {
+        emptyList()
+    }
+
+    // Count supported OTP types only (dead "other" type removed).
+    val typeCandidates = listOf(
+        TotpEntry.TYPE_TOTP to stringResource(R.string.filter_type_totp),
+        TotpEntry.TYPE_HOTP to stringResource(R.string.filter_type_hotp),
+        TotpEntry.TYPE_STEAM to stringResource(R.string.filter_type_steam)
+    )
+    val typeItems = typeCandidates.mapNotNull { (type, label) ->
+        val count = entries.count { typeMatches(it, type) }
+        if (count > 0 || type in selectedTypes) Triple(type, label, count) else null
+    }
+
+    // Header row
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.filter_title),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = MiuixTheme.colorScheme.onSurface
+            )
+            Text(
+                text = stringResource(R.string.filter_multi_hint),
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.52f)
+            )
+        }
+        if (hasAnyFilter) {
+            Text(
+                text = stringResource(R.string.filter_reset),
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        UiBridge.setFilterSources(emptySet())
+                        UiBridge.setFilterFolders(emptySet())
+                        UiBridge.setFilterTypes(emptySet())
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+        }
+        Text(
+            text = stringResource(R.string.filter_done),
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(MiuixTheme.colorScheme.primary)
+                .clickable(onClick = onDismiss)
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+        )
+    }
+
+    Spacer(Modifier.height(14.dp))
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 420.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        if (sourceItems.isNotEmpty()) {
+            FilterSection(title = stringResource(R.string.filter_source)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for ((pkg, label, count) in sourceItems) {
+                        val selected = pkg in selectedSources
+                        SelectableFilterChip(
+                            label = label,
+                            count = count,
+                            selected = selected,
+                            onClick = {
+                                val next = if (selected) {
+                                    selectedSources - pkg
+                                } else {
+                                    selectedSources + pkg
+                                }
+                                UiBridge.setFilterSources(next)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (folderItems.isNotEmpty()) {
+            FilterSection(title = stringResource(R.string.filter_folder)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for ((folder, label, count) in folderItems) {
+                        val selected = folder in selectedFolders
+                        SelectableFilterChip(
+                            label = label,
+                            count = count,
+                            selected = selected,
+                            onClick = {
+                                val next = if (selected) {
+                                    selectedFolders - folder
+                                } else {
+                                    selectedFolders + folder
+                                }
+                                UiBridge.setFilterFolders(next)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (typeItems.isNotEmpty()) {
+            FilterSection(title = stringResource(R.string.filter_type)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for ((type, label, count) in typeItems) {
+                        val selected = type in selectedTypes
+                        SelectableFilterChip(
+                            label = label,
+                            count = count,
+                            selected = selected,
+                            onClick = {
+                                val next = if (selected) {
+                                    selectedTypes - type
+                                } else {
+                                    selectedTypes + type
+                                }
+                                UiBridge.setFilterTypes(next)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterSection(title: String, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+        )
+        Spacer(Modifier.height(8.dp))
+        content()
+    }
+}
+
+@Composable
+private fun SelectableFilterChip(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val dark = isSystemInDarkTheme()
+    val primary = MiuixTheme.colorScheme.primary
+    val shape = RoundedCornerShape(12.dp)
+    val bg = if (selected) {
+        primary.copy(alpha = if (dark) 0.24f else 0.13f)
+    } else {
+        MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.08f else 0.05f)
+    }
+    val border = if (selected) {
+        primary.copy(alpha = 0.55f)
+    } else {
+        Color.Transparent
+    }
+    val fg = if (selected) primary else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.82f)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, border, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = fg,
+            maxLines = 1
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = count.toString(),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = fg.copy(alpha = 0.65f)
+        )
+    }
+}
+
+@Composable
+private fun SheetOptionRow(
+    label: String,
+    selected: Boolean,
+    trailingText: String? = null,
+    onClick: () -> Unit
+) {
+    val dark = isSystemInDarkTheme()
+    val primary = MiuixTheme.colorScheme.primary
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                if (selected) {
+                    primary.copy(alpha = if (dark) 0.18f else 0.10f)
+                } else {
+                    Color.Transparent
+                }
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) primary else MiuixTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        if (trailingText != null) {
+            Text(
+                text = trailingText,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = primary,
+                modifier = Modifier.padding(end = 6.dp)
+            )
+        }
+        if (selected) {
+            Image(
+                painter = painterResource(R.drawable.ic_check),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(primary),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Group header & Entry card
+// ---------------------------------------------------------------------------
 
 @Composable
 private fun GroupHeader(row: HeaderRow) {
@@ -821,8 +1790,6 @@ private fun GroupHeader(row: HeaderRow) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .combinedClickable(
-                // Fold/expand and group editing are dead while a card is dragged or
-                // flying back - the drag finger must never trigger a header action.
                 enabled = UiBridge.drag.activeKey == null && !UiBridge.drag.settling,
                 onClick = { toggleCollapse(row.collapseKey) },
                 onLongClick = {
@@ -834,22 +1801,22 @@ private fun GroupHeader(row: HeaderRow) {
                 }
             )
             .semantics { contentDescription = row.title + ", " + countText }
-            .padding(start = 6.dp, end = 6.dp, top = 10.dp, bottom = 6.dp),
+            .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Image(
             painter = painterResource(R.drawable.ic_chevron_right),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f)),
+            colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.48f)),
             modifier = Modifier
-                .size(18.dp)
+                .size(17.dp)
                 .graphicsLayer { rotationZ = rotation }
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(7.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = row.title,
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MiuixTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -859,20 +1826,21 @@ private fun GroupHeader(row: HeaderRow) {
                 Text(
                     text = detail,
                     fontSize = 11.sp,
-                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
+        Spacer(Modifier.width(8.dp))
         Text(
             text = row.count.toString(),
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
-            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.07f))
                 .padding(horizontal = 8.dp, vertical = 2.dp)
         )
     }
@@ -887,9 +1855,9 @@ private fun toggleCollapse(key: String) {
 }
 
 /**
- * The card body: left column issuer/account/meta, middle column code/countdown, and the
- * three-bar handle as a sibling so body taps never bleed into the handle (and vice versa).
- * Progress bar spans the full card width at the bottom.
+ * The card body: issuer badge + flexible issuer/account/meta column on the left, compact
+ * wrap-content code/countdown column on the right so long accounts are not prematurely cut off,
+ * and the action/drag handle as a sibling so body taps never bleed into the handle.
  */
 @Composable
 private fun EntryCard(
@@ -901,31 +1869,16 @@ private fun EntryCard(
     val itemKey = "e:" + entry.id
     val dragging = dragVisual.activeKey == itemKey
 
-    // The floating overlay twin renders the card wherever the finger is; the in-list
-    // twin goes invisible but keeps its slot. On release the overlay vanishes and the
-    // in-list card reappears at releaseOffset (where the overlay was), springing back
-    // into its slot - one continuous motion across both layers.
     val settle = remember { Animatable(Float.NaN) }
-    // Press feedback: shrink while the finger is down, then over-spring past rest
-    // and settle on release. Driven by the interaction source, so it tracks the
-    // finger instead of firing after the fact.
     val pressInteraction = remember { MutableInteractionSource() }
     val pressScale = remember { Animatable(1f) }
-    // Collect the interaction stream directly: collectIsPressedAsState misses
-    // one-frame taps entirely (down and up land in the same compose frame, so the
-    // pressed=true recomposition never happens). Per-event collection guarantees
-    // every Press runs its shrink and every Release its over-spring; a fast tap
-    // simply queues the Release behind the shrink instead of skipping both.
     LaunchedEffect(pressInteraction) {
         pressInteraction.interactions.collect { interaction ->
             when (interaction) {
                 is PressInteraction.Press ->
-                    pressScale.animateTo(0.96f, tween(100))
+                    pressScale.animateTo(0.965f, tween(95))
                 is PressInteraction.Release -> {
-                    // The natural spring overshoot over such a short travel is
-                    // invisible (~0.3%), so the over-swing is explicit: shoot past
-                    // rest to 1.03 - bigger than the resting size - then settle.
-                    pressScale.animateTo(1.03f, tween(130))
+                    pressScale.animateTo(1.025f, tween(120))
                     pressScale.animateTo(
                         1f,
                         spring(
@@ -960,30 +1913,50 @@ private fun EntryCard(
         }
         wasDragging = dragging
     }
+
+    val copied = UiBridge.copiedId.value == entry.id
+    val cardBorderColor by animateColorAsState(
+        targetValue = if (copied) {
+            MiuixTheme.colorScheme.primary.copy(alpha = 0.50f)
+        } else {
+            MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.10f else 0.07f)
+        },
+        animationSpec = tween(240),
+        label = "cardBorder"
+    )
+    val codeColor by animateColorAsState(
+        targetValue = if (copied) {
+            MiuixTheme.colorScheme.primary
+        } else {
+            MiuixTheme.colorScheme.onSurface
+        },
+        animationSpec = tween(240),
+        label = "codeColor"
+    )
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 5.dp)
+            .padding(vertical = 4.5.dp)
             .alpha(if (dragging && !isFloating) 0f else 1f)
             .graphicsLayer {
                 shape = RoundedCornerShape(16.dp)
                 if (dragging && isFloating) {
-                    // Fly-back progress blends the "lifted" look back to resting.
                     val rest = dragVisual.settleProgress
-                    shadowElevation = 24f - 16f * rest
+                    shadowElevation = 22f - 18f * rest
                     val base = 1.03f - 0.03f * rest
                     scaleX = base * pressScale.value
                     scaleY = base * pressScale.value
                 } else {
-                    shadowElevation = if (dragging) 24f else 8f
+                    shadowElevation = if (dragging) 22f else if (dark) 0f else 3f
                     translationY = if (settle.value.isNaN()) 0f else settle.value
                     scaleX = pressScale.value
                     scaleY = pressScale.value
                 }
             }
             .border(
-                width = 1.dp,
-                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                width = if (copied) 1.dp else 0.6.dp,
+                color = cardBorderColor,
                 shape = RoundedCornerShape(16.dp)
             ),
         cornerRadius = 16.dp,
@@ -998,9 +1971,6 @@ private fun EntryCard(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    // Disabled while this card is dragged (or flying back): the finger
-                    // holding the handle must never fire tap/long-press on the body -
-                    // a stray tap would copy a code or advance a HOTP counter.
                     .combinedClickable(
                         interactionSource = pressInteraction,
                         enabled = !dragging,
@@ -1010,15 +1980,16 @@ private fun EntryCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IssuerBadge(
-                    entry,
-                    Modifier
+                    entry = entry,
+                    dark = dark,
+                    modifier = Modifier
                         .padding(start = 12.dp)
                         .align(Alignment.CenterVertically)
                 )
                 Column(
                     Modifier
                         .weight(1f)
-                        .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 12.dp)
+                        .padding(start = 11.dp, end = 8.dp, top = 11.dp, bottom = 10.dp)
                 ) {
                     Text(
                         text = entry.displayName(),
@@ -1030,33 +2001,36 @@ private fun EntryCard(
                     )
                     val account = entry.displayAccount()
                     if (account.isNotEmpty() && account != entry.displayName()) {
+                        Spacer(Modifier.height(1.dp))
                         Text(
                             text = account,
-                            fontSize = 13.sp,
-                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            fontSize = 12.5.sp,
+                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = metaLine(entry, UiBridge.groupMode.value),
                         fontSize = 11.sp,
-                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.44f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Column(
-                    Modifier.weight(1.15f),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    modifier = Modifier
+                        .widthIn(min = 92.dp)
+                        .padding(end = 2.dp, top = 10.dp, bottom = 10.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     val raw = if (entry.isSupported()) TotpGenerator.generate(entry) else ""
-                    val display = if (raw.isEmpty()) "----" else TotpGenerator.format(raw, entry.isSteam())
-                    val copied = UiBridge.copiedId.value == entry.id
-                    val codeColor = if (copied) {
-                        MiuixTheme.colorScheme.primary
+                    val display = if (raw.isEmpty()) {
+                        "----"
                     } else {
-                        MiuixTheme.colorScheme.onSurface
+                        TotpGenerator.format(raw, entry.isSteam())
                     }
                     BasicText(
                         text = display,
@@ -1064,75 +2038,113 @@ private fun EntryCard(
                             fontSize = codeFontSize(display.length),
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
-                            letterSpacing = if (display.length <= 7) 0.8.sp else 0.3.sp,
+                            letterSpacing = if (display.length <= 7) 0.6.sp else 0.2.sp,
                             color = codeColor,
-                            textAlign = TextAlign.Center
+                            textAlign = TextAlign.End
                         ),
                         maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.fillMaxWidth()
+                        softWrap = false
                     )
-                    if (entry.isSupported() && !entry.isHotp()) {
-                        val seconds = TotpGenerator.secondsLeft(entry.period, now)
-                        val urgent = seconds <= 5 && entry.period > 5
-                        val danger = Color(ContextCompat.getColor(LocalContext.current, R.color.danger))
-                        Text(
-                            text = seconds.toString(),
-                            fontSize = 12.sp,
-                            fontWeight = if (urgent) FontWeight.Bold else FontWeight.Normal,
-                            color = if (urgent) {
-                                danger
-                            } else {
-                                MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                            },
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                    Spacer(Modifier.height(3.dp))
+                    Crossfade(
+                        targetState = copied,
+                        animationSpec = tween(220),
+                        label = "copiedBadge"
+                    ) { isCopied ->
+                        if (isCopied) {
+                            Text(
+                                text = stringResource(R.string.copied_badge),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        MiuixTheme.colorScheme.primary.copy(
+                                            alpha = if (dark) 0.22f else 0.12f
+                                        )
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        } else if (entry.isSupported() && !entry.isHotp()) {
+                            val seconds = TotpGenerator.secondsLeft(entry.period, now)
+                            val urgent = seconds <= 5 && entry.period > 5
+                            val danger = Color(
+                                ContextCompat.getColor(LocalContext.current, R.color.danger)
+                            )
+                            Text(
+                                text = "${seconds}s",
+                                fontSize = 11.5.sp,
+                                fontWeight = if (urgent) FontWeight.Bold else FontWeight.Medium,
+                                color = if (urgent) {
+                                    danger
+                                } else {
+                                    MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                }
+                            )
+                        }
                     }
                 }
             }
             DragHandle(
                 entry = entry,
                 reorderEnabled = UiBridge.sortMode.value == UiBridge.SORT_CUSTOM,
-                modifier = Modifier.width(44.dp).fillMaxHeight()
+                modifier = Modifier.width(40.dp).fillMaxHeight()
             )
         }
         if (entry.isSupported() && !entry.isHotp()) {
-            val seconds = TotpGenerator.secondsLeft(entry.period, now)
-            val urgent = seconds <= 5 && entry.period > 5
-            val progress = TotpGenerator.progressLeft(entry.period, now) / 1000f
-            val danger = Color(ContextCompat.getColor(LocalContext.current, R.color.danger))
-            val fillColor = if (urgent) danger else MiuixTheme.colorScheme.primary
-            val trackColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-            Canvas(
-                Modifier
-                    .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
-                    .fillMaxWidth()
-                    .height(4.dp)
-            ) {
-                val radius = CornerRadius(size.height / 2f, size.height / 2f)
-                drawRoundRect(trackColor, cornerRadius = radius)
-                drawRoundRect(
-                    fillColor,
-                    size = Size(size.width * progress.coerceIn(0f, 1f), size.height),
-                    cornerRadius = radius
-                )
-            }
+            SmoothCountdownBar(entry = entry, now = now)
         }
     }
 }
 
-/** Bigger codes get smaller type; mirrors the old autosize 16..30sp behaviour. */
+@Composable
+private fun SmoothCountdownBar(entry: TotpEntry, now: Long) {
+    val seconds = TotpGenerator.secondsLeft(entry.period, now)
+    val urgent = seconds <= 5 && entry.period > 5
+    val targetProgress = (TotpGenerator.progressLeft(entry.period, now) / 1000f).coerceIn(0f, 1f)
+    val animated = remember(entry.id) { Animatable(targetProgress) }
+    LaunchedEffect(targetProgress) {
+        if (targetProgress > animated.value + 0.05f) {
+            // Period rolled over: snap immediately to full without rewinding across the bar.
+            animated.snapTo(targetProgress)
+        } else {
+            animated.animateTo(
+                targetValue = targetProgress,
+                animationSpec = tween(durationMillis = 480, easing = LinearEasing)
+            )
+        }
+    }
+    val danger = Color(ContextCompat.getColor(LocalContext.current, R.color.danger))
+    val fillColor = if (urgent) danger else MiuixTheme.colorScheme.primary
+    val trackColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+    Canvas(
+        Modifier
+            .padding(start = 12.dp, end = 12.dp, bottom = 9.dp)
+            .fillMaxWidth()
+            .height(3.dp)
+    ) {
+        val radius = CornerRadius(size.height / 2f, size.height / 2f)
+        drawRoundRect(trackColor, cornerRadius = radius)
+        drawRoundRect(
+            fillColor,
+            size = Size(size.width * animated.value.coerceIn(0f, 1f), size.height),
+            cornerRadius = radius
+        )
+    }
+}
+
+/** Balanced monospace code sizes that stay crisp without crowding the account column. */
 private fun codeFontSize(length: Int): androidx.compose.ui.unit.TextUnit = when {
-    length <= 6 -> 30.sp
-    length == 7 -> 26.sp
-    length == 8 -> 23.sp
-    else -> 19.sp
+    length <= 6 -> 24.sp
+    length == 7 -> 21.sp
+    length == 8 -> 19.sp
+    else -> 17.sp
 }
 
 /**
- * What the header does not already say: the folder when sections are source apps,
- * the source app when sections are folders.
+ * Secondary metadata line: keeps technical parameters concise and appends whichever
+ * grouping dimension is not already shown in the section header.
  */
 private fun metaLine(entry: TotpEntry, groupMode: String): String {
     val sb = StringBuilder(entry.type ?: "")
@@ -1143,32 +2155,57 @@ private fun metaLine(entry: TotpEntry, groupMode: String): String {
     if (entry.isHotp()) {
         sb.append(" · #").append(entry.counter)
     }
-    if (groupMode == UiBridge.GROUP_FOLDER) {
-        val source = entry.displaySource()
-        if (source.isNotEmpty()) {
-            sb.append(" · ").append(source)
+    val folder = entry.group?.trim().orEmpty()
+    val source = entry.displaySource()
+    when (groupMode) {
+        UiBridge.GROUP_FOLDER -> {
+            if (source.isNotEmpty()) {
+                sb.append(" · ").append(source)
+            }
         }
-    } else if (!entry.group.isNullOrEmpty()) {
-        sb.append(" · ").append(entry.group)
+        UiBridge.GROUP_NONE -> {
+            if (folder.isNotEmpty()) {
+                sb.append(" · ").append(folder)
+            } else if (source.isNotEmpty()) {
+                sb.append(" · ").append(source)
+            }
+        }
+        else -> {
+            if (folder.isNotEmpty()) {
+                sb.append(" · ").append(folder)
+            }
+        }
     }
     return sb.toString()
 }
 
 @Composable
-private fun IssuerBadge(entry: TotpEntry, modifier: Modifier = Modifier) {
+private fun IssuerBadge(entry: TotpEntry, dark: Boolean, modifier: Modifier = Modifier) {
     val label = entry.displayName()
+    val seed = entry.issuer?.ifEmpty { entry.name } ?: label
+    val hue = badgeHue(seed)
+    val bgColor = if (dark) {
+        Color.hsl(hue, 0.40f, 0.24f)
+    } else {
+        Color.hsl(hue, 0.62f, 0.91f)
+    }
+    val fgColor = if (dark) {
+        Color.hsl(hue, 0.78f, 0.76f)
+    } else {
+        Color.hsl(hue, 0.62f, 0.34f)
+    }
     Box(
         modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .background(badgeColor(entry.issuer?.ifEmpty { entry.name } ?: label)),
+            .size(38.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(bgColor),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = badgeLetter(label),
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = fgColor,
             maxLines = 1
         )
     }
@@ -1183,23 +2220,21 @@ private fun badgeLetter(label: String): String {
     return trimmed.substring(0, count).uppercase(Locale.ROOT)
 }
 
-/** Same issuer keeps the same color, so a long list can be scanned by hue. */
-private fun badgeColor(seed: String?): Color {
+/** Same issuer keeps the same hue, so a long list can be scanned by color. */
+private fun badgeHue(seed: String?): Float {
     val key = seed?.lowercase(Locale.ROOT).orEmpty().ifEmpty { "?" }
-    val hue = ((key.hashCode().toLong() and 0x7fffffffL) % 360L).toFloat()
-    return Color.hsl(hue, 0.45f, 0.36f)
+    return ((key.hashCode().toLong() and 0x7fffffffL) % 360L).toFloat()
 }
 
 // ---------------------------------------------------------------------------
-// Three-bar handle: tap = share menu. The long-press drag lives on the LIST
-// CONTAINER (see CodesPage) because a container never changes coordinates,
-// while a handle node moves with every slot swap.
+// Handle: tap = share menu; long-press drag lives on the root gesture.
+// Shows drag bars in custom order and a crisp 3-dot icon while auto-sorted.
 // ---------------------------------------------------------------------------
 
 @Composable
 private fun DragHandle(entry: TotpEntry, reorderEnabled: Boolean, modifier: Modifier) {
     val description = stringResource(
-        if (reorderEnabled) R.string.entry_menu_desc else R.string.sort_drag_paused
+        if (reorderEnabled) R.string.entry_menu_desc else R.string.entry_menu_share
     )
     Box(
         modifier = modifier
@@ -1208,15 +2243,9 @@ private fun DragHandle(entry: TotpEntry, reorderEnabled: Boolean, modifier: Modi
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        // While a drag is in flight anywhere in the list, handle taps
-                        // are dead: the active pointer belongs to the drag, and events
-                        // surfacing here are stale echoes, not real taps.
                         if (UiBridge.drag.activeKey != null) {
                             continue
                         }
-                        // Quick tap -> share menu. A long press ends the wait with null and is
-                        // owned by the list-level drag handler, so nothing happens here; a
-                        // scroll stealing the pointer also ends with null (consumed).
                         val tapped = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                             var up = false
                             while (true) {
@@ -1241,12 +2270,14 @@ private fun DragHandle(entry: TotpEntry, reorderEnabled: Boolean, modifier: Modi
         contentAlignment = Alignment.Center
     ) {
         Image(
-            painter = painterResource(R.drawable.ic_menu),
+            painter = painterResource(
+                if (reorderEnabled) R.drawable.ic_menu else R.drawable.ic_more_vert
+            ),
             contentDescription = null,
             colorFilter = ColorFilter.tint(
-                MiuixTheme.colorScheme.onSurface.copy(alpha = if (reorderEnabled) 0.45f else 0.2f)
+                MiuixTheme.colorScheme.onSurface.copy(alpha = 0.42f)
             ),
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(19.dp)
         )
     }
 }
@@ -1256,7 +2287,7 @@ private fun DragHandle(entry: TotpEntry, reorderEnabled: Boolean, modifier: Modi
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun EmptyView(filtering: Boolean) {
+private fun EmptyView(filtering: Boolean, onResetFilters: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
@@ -1265,19 +2296,21 @@ private fun EmptyView(filtering: Boolean) {
         verticalArrangement = Arrangement.Center
     ) {
         Image(
-            painter = painterResource(R.drawable.ic_nav_codes),
+            painter = painterResource(
+                if (filtering) R.drawable.ic_search else R.drawable.ic_nav_codes
+            ),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.35f)),
-            modifier = Modifier.size(42.dp)
+            colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.30f)),
+            modifier = Modifier.size(44.dp)
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
             text = stringResource(
                 if (filtering) R.string.empty_filtered_title else R.string.empty_title
             ),
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
-            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f)
         )
         Spacer(Modifier.height(6.dp))
         Text(
@@ -1285,22 +2318,32 @@ private fun EmptyView(filtering: Boolean) {
                 if (filtering) R.string.empty_filtered_hint else R.string.empty_hint
             ),
             fontSize = 14.sp,
-            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.50f),
             textAlign = TextAlign.Center
         )
+        if (filtering) {
+            Spacer(Modifier.height(18.dp))
+            Text(
+                text = stringResource(R.string.filter_reset_all),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MiuixTheme.colorScheme.primary)
+                    .clickable(onClick = onResetFilters)
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            )
+        }
     }
 }
 
 @Composable
 private fun AddFab(modifier: Modifier) {
     val drag = UiBridge.drag
-    // Shrinks into nothing the moment a drag starts, pops back with a little
-    // overshoot the moment the finger LIFTS (not when the fly-back lands).
-    // Center-anchored scale; the tap stays dead until the handover is done.
     val gone = drag.fabGone
     val locked = drag.activeKey != null || drag.settling
     val scale = remember { Animatable(1f) }
-    // Same press feedback as the cards: shrink on hold, shoot past rest on release.
     val fabInteraction = remember { MutableInteractionSource() }
     val pressScale = remember { Animatable(1f) }
     LaunchedEffect(fabInteraction) {
@@ -1351,6 +2394,8 @@ private fun AddFab(modifier: Modifier) {
                 scaleX = s
                 scaleY = s
                 alpha = if (s < 0.05f) 0f else 1f
+                shape = CircleShape
+                shadowElevation = 14f * s
             }
             .clip(CircleShape)
             .background(MiuixTheme.colorScheme.primary)
@@ -1372,21 +2417,25 @@ private fun AddFab(modifier: Modifier) {
 
 @Composable
 private fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val navBg = Color(ContextCompat.getColor(LocalContext.current, R.color.nav_bg))
     Column {
-        // Hairline above the bar separates it from the page background.
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(1.dp)
-                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                .height(0.6.dp)
+                .background(
+                    MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.10f else 0.08f)
+                )
         )
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(68.dp)
-                .background(MiuixTheme.colorScheme.surface)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .height(64.dp)
+                .background(navBg)
+                .padding(horizontal = 20.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             NavTab(
                 stringResource(R.string.nav_codes),
@@ -1412,22 +2461,42 @@ private fun NavTab(
     modifier: Modifier,
     onClick: () -> Unit
 ) {
-    val tint = if (active) {
-        MiuixTheme.colorScheme.onSurface
-    } else {
-        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-    }
+    val dark = isSystemInDarkTheme()
+    val primary = MiuixTheme.colorScheme.primary
+    val tint by animateColorAsState(
+        targetValue = if (active) {
+            primary
+        } else {
+            MiuixTheme.colorScheme.onSurface.copy(alpha = 0.50f)
+        },
+        animationSpec = tween(200),
+        label = "navTint"
+    )
+    val pillBg by animateColorAsState(
+        targetValue = if (active) {
+            primary.copy(alpha = if (dark) 0.18f else 0.11f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(200),
+        label = "navPill"
+    )
+    val pillBorder by animateColorAsState(
+        targetValue = if (active) {
+            primary.copy(alpha = if (dark) 0.32f else 0.20f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(200),
+        label = "navBorder"
+    )
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .clip(RoundedCornerShape(50))
-            .background(
-                if (active) {
-                    MiuixTheme.colorScheme.secondaryContainer
-                } else {
-                    Color.Transparent
-                }
-            )
+            .clip(shape)
+            .background(pillBg)
+            .border(0.6.dp, pillBorder, shape)
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -1441,8 +2510,8 @@ private fun NavTab(
         Spacer(Modifier.height(2.dp))
         Text(
             text = label,
-            fontSize = 12.sp,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+            fontSize = 11.5.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             color = tint
         )
     }
@@ -1454,7 +2523,6 @@ private fun NavTab(
 
 @Composable
 private fun InfoPageHost() {
-    val context = LocalContext.current
     var infoPage by remember { mutableStateOf<InfoPage?>(null) }
     AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -1491,8 +2559,7 @@ private fun InfoPageHost() {
             )
             view
         },
-        update = { page ->
-            // Reading infoVersion keeps the legacy page in sync with Java-side re-detection.
+        update = { _ ->
             UiBridge.infoVersion.intValue
             infoPage?.bind(UiBridge.moduleReady.value, UiBridge.setupDone.value)
         }

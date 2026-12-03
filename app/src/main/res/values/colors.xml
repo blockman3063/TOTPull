@@ -10,6 +10,9 @@
     <color name="text_tertiary">#B4B4BA</color>
     <color name="accent">#2F6FED</color>
     <color name="divider">#EBEBEF</color>
+    <color name="card_stroke">#14111114</color>
+    <color name="input_stroke_default">#2E111114</color>
+    <color name="input_stroke_disabled">#1A111114</color>
 
     <!-- 状态卡：成功 -->
     <color name="status_ok_bg">#D8F5DE</color>

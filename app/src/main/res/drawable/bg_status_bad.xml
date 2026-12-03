@@ -4,5 +4,8 @@
         android:angle="315"
         android:endColor="@color/status_bad_bg2"
         android:startColor="@color/status_bad_bg" />
-    <corners android:radius="20dp" />
+    <stroke
+        android:width="0.6dp"
+        android:color="@color/card_stroke" />
+    <corners android:radius="16dp" />
 </shape>

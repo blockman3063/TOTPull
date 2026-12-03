@@ -18,12 +18,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
-import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -41,7 +37,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -159,6 +154,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
         // Restored before the first composition so the list does not flash the default order.
         UiBridge.INSTANCE.setSortMode(ListPrefs.sortMode(this));
+        UiBridge.INSTANCE.setSortDescending(ListPrefs.sortDescending(this));
         UiBridge.INSTANCE.setGroupMode(ListPrefs.groupMode(this));
 
         // Swaps the View layout for Compose and binds this activity as the UiBridge.Host.
@@ -217,173 +213,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         _tab = tab;
     }
 
-    @Override
-    public void showFilterDialog() {
-        View view = getLayoutInflater().inflate(R.layout.dialog_filter, null);
-        LinearLayout sourceGroup = view.findViewById(R.id.filter_source_group);
-        LinearLayout typeGroup = view.findViewById(R.id.filter_type_group);
-        RadioGroup sortGroup = view.findViewById(R.id.filter_sort_group);
-        RadioGroup groupModeGroup = view.findViewById(R.id.filter_group_mode);
-        View applyOrder = view.findViewById(R.id.btn_apply_order);
-        View applyHint = view.findViewById(R.id.apply_order_hint);
-
-        // Multi-select checkboxes: sources and types combine freely, which keeps the dialog
-        // usable once many source apps have been imported. An empty selection means the
-        // dimension is unrestricted ("不勾选 = 全部"), so no separate "all" row is needed
-        // and checkbox state always mirrors the live filter set.
-        Set<String> selectedSources = UiBridge.INSTANCE.readFilterSources();
-        Set<String> selectedTypes = UiBridge.INSTANCE.readFilterTypes();
-        String selectedSort = UiBridge.INSTANCE.readSortMode();
-        String selectedGroupMode = UiBridge.INSTANCE.readGroupMode();
-
-        Set<String> sources = new LinkedHashSet<>();
-        for (TotpEntry e : _entries) {
-            sources.add(e.sourcePackage == null ? "" : e.sourcePackage);
-        }
-        // Resolve each package to its display label first, then offer them alphabetically
-        // (hand-added entries last), instead of whatever order the vault happens to hold.
-        List<String[]> sourceOptions = new ArrayList<>();
-        for (String pkg : sources) {
-            String label;
-            if (pkg.isEmpty()) {
-                label = getString(R.string.local_source);
-            } else {
-                String found = "";
-                for (TotpEntry e : _entries) {
-                    if (pkg.equals(e.sourcePackage == null ? "" : e.sourcePackage)
-                            && e.sourceLabel != null && !e.sourceLabel.isEmpty()) {
-                        found = e.sourceLabel;
-                        break;
-                    }
-                }
-                label = found.isEmpty() ? pkg : found;
-            }
-            sourceOptions.add(new String[]{pkg, label});
-        }
-        sourceOptions.sort((a, b) -> {
-            boolean aLocal = a[0].isEmpty();
-            boolean bLocal = b[0].isEmpty();
-            if (aLocal != bLocal) {
-                return aLocal ? 1 : -1;
-            }
-            return a[1].compareToIgnoreCase(b[1]);
-        });
-        for (String[] option : sourceOptions) {
-            addCheck(sourceGroup, option[1], option[0], selectedSources.contains(option[0]));
-        }
-
-        addCheck(typeGroup, getString(R.string.filter_type_totp), TotpEntry.TYPE_TOTP,
-                selectedTypes.contains(TotpEntry.TYPE_TOTP));
-        addCheck(typeGroup, getString(R.string.filter_type_hotp), TotpEntry.TYPE_HOTP,
-                selectedTypes.contains(TotpEntry.TYPE_HOTP));
-        addCheck(typeGroup, getString(R.string.filter_type_steam), TotpEntry.TYPE_STEAM,
-                selectedTypes.contains(TotpEntry.TYPE_STEAM));
-        addCheck(typeGroup, getString(R.string.filter_type_other), "other",
-                selectedTypes.contains("other"));
-
-        addRadio(groupModeGroup, getString(R.string.group_by_source), UiBridge.GROUP_SOURCE,
-                UiBridge.GROUP_SOURCE.equals(selectedGroupMode));
-        addRadio(groupModeGroup, getString(R.string.group_by_folder), UiBridge.GROUP_FOLDER,
-                UiBridge.GROUP_FOLDER.equals(selectedGroupMode));
-
-        addRadio(sortGroup, getString(R.string.sort_custom), UiBridge.SORT_CUSTOM,
-                UiBridge.SORT_CUSTOM.equals(selectedSort));
-        addRadio(sortGroup, getString(R.string.sort_name), UiBridge.SORT_NAME,
-                UiBridge.SORT_NAME.equals(selectedSort));
-        addRadio(sortGroup, getString(R.string.sort_account), UiBridge.SORT_ACCOUNT,
-                UiBridge.SORT_ACCOUNT.equals(selectedSort));
-        addRadio(sortGroup, getString(R.string.sort_recent), UiBridge.SORT_RECENT,
-                UiBridge.SORT_RECENT.equals(selectedSort));
-        addRadio(sortGroup, getString(R.string.sort_group), UiBridge.SORT_GROUP,
-                UiBridge.SORT_GROUP.equals(selectedSort));
-
-        Runnable syncApply = () -> {
-            boolean custom = UiBridge.SORT_CUSTOM.equals(UiBridge.INSTANCE.readSortMode());
-            int visibility = custom ? View.GONE : View.VISIBLE;
-            applyOrder.setVisibility(visibility);
-            applyHint.setVisibility(visibility);
-        };
-        syncApply.run();
-
-        // Toggling a box writes straight into the live UiBridge set, so the list behind
-        // the dialog updates as choices are made. Sort and grouping are also remembered.
-        hookMultiSelect(sourceGroup, value ->
-                UiBridge.INSTANCE.setFilterSources(toggle(UiBridge.INSTANCE.readFilterSources(), value)));
-        hookMultiSelect(typeGroup, value ->
-                UiBridge.INSTANCE.setFilterTypes(toggle(UiBridge.INSTANCE.readFilterTypes(), value)));
-        sortGroup.setOnCheckedChangeListener((group, checkedId) -> {
-            String value = tagOf(group, checkedId);
-            if (value != null) {
-                commitSort(value);
-                syncApply.run();
-            }
-        });
-        groupModeGroup.setOnCheckedChangeListener((group, checkedId) -> {
-            String value = tagOf(group, checkedId);
-            if (value != null) {
-                commitGroupMode(value);
-            }
-        });
-        applyOrder.setOnClickListener(v -> {
-            applyDisplayedOrder();
-            if (UiBridge.SORT_CUSTOM.equals(UiBridge.INSTANCE.readSortMode())) {
-                checkRadio(sortGroup, UiBridge.SORT_CUSTOM);
-            }
-        });
-
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.filter_title)
-                .setView(view)
-                .setNeutralButton(R.string.filter_reset, (d, w) -> {
-                    UiBridge.INSTANCE.setFilterSources(java.util.Collections.emptySet());
-                    UiBridge.INSTANCE.setFilterTypes(java.util.Collections.emptySet());
-                    commitSort(UiBridge.SORT_CUSTOM);
-                    commitGroupMode(UiBridge.GROUP_SOURCE);
-                })
-                .setPositiveButton(R.string.filter_done, null)
-                .show();
-    }
-
-    private void commitSort(String mode) {
+    private void commitSort(String mode, boolean descending) {
         UiBridge.INSTANCE.setSortMode(mode);
+        UiBridge.INSTANCE.setSortDescending(descending);
         ListPrefs.setSortMode(this, mode);
-    }
-
-    private void commitGroupMode(String mode) {
-        UiBridge.INSTANCE.setGroupMode(mode);
-        ListPrefs.setGroupMode(this, mode);
-    }
-
-    /** Checks the radio whose tag equals {@code value}. Fires the group's change listener. */
-    private static void checkRadio(RadioGroup group, String value) {
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (value.equals(child.getTag())) {
-                group.check(child.getId());
-                return;
-            }
-        }
-    }
-
-    /** Adds or removes {@code value} from a live filter set. */
-    private static Set<String> toggle(Set<String> current, String value) {
-        Set<String> next = new LinkedHashSet<>(current);
-        if (!next.remove(value)) {
-            next.add(value);
-        }
-        return next;
-    }
-
-    /** Wires a multi-select checkbox group: each tap toggles its tag in the live set. */
-    private void hookMultiSelect(LinearLayout group, java.util.function.Consumer<String> onChange) {
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (child instanceof CheckBox) {
-                CheckBox box = (CheckBox) child;
-                box.setOnCheckedChangeListener((button, isChecked) ->
-                        onChange.accept((String) button.getTag()));
-            }
-        }
+        ListPrefs.setSortDescending(this, descending);
     }
 
     @Override
@@ -433,7 +267,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             return;
         }
         List<TotpEntry> ordered = CodesOrder.displayOrder(
-                _entries, UiBridge.INSTANCE.readSortMode(), UiBridge.INSTANCE.readGroupMode());
+                _entries,
+                UiBridge.INSTANCE.readSortMode(),
+                UiBridge.INSTANCE.readSortDescending(),
+                UiBridge.INSTANCE.readGroupMode());
         List<TotpEntry> next = new ArrayList<>(ordered);
         for (TotpEntry entry : _entries) {
             if (!entry.isSupported()) {
@@ -446,7 +283,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         }
         _entries.clear();
         _entries.addAll(next);
-        commitSort(UiBridge.SORT_CUSTOM);
+        commitSort(UiBridge.SORT_CUSTOM, false);
         UiBridge.INSTANCE.notifyDataChanged();
         toast(getString(R.string.apply_order_done));
     }
@@ -575,39 +412,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     }
                 })
                 .show();
-    }
-
-    /** A radio's tag is its filter value; the "all" option carries no tag. */
-    private static void addRadio(RadioGroup group, String label, String value, boolean checked) {
-        RadioButton radio = new RadioButton(group.getContext());
-        // RadioGroup.addView records a pre-checked child's id BEFORE its hierarchy listener
-        // generates one, so a radio that is checked prior to addView leaves the group's
-        // bookkeeping pointing at NO_ID: the next tap then clears nothing and two radios
-        // end up checked at once. Assign the id up front and route the initial selection
-        // through group.check(), which maintains the exclusivity properly.
-        radio.setId(View.generateViewId());
-        radio.setText(label);
-        radio.setTag(value); // null is fine: it marks "all"
-        group.addView(radio);
-        if (checked) {
-            group.check(radio.getId());
-        }
-    }
-
-    private static void addCheck(LinearLayout group, String label, String value, boolean checked) {
-        CheckBox box = new CheckBox(group.getContext());
-        box.setText(label);
-        box.setTag(value);
-        box.setChecked(checked);
-        group.addView(box);
-    }
-
-    private static String tagOf(RadioGroup group, int checkedId) {
-        if (checkedId == View.NO_ID) {
-            return null;
-        }
-        View checked = group.findViewById(checkedId);
-        return checked == null ? null : (String) checked.getTag();
     }
 
     // ------------------------------------------------------------------ lifecycle

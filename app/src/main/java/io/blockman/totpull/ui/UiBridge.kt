@@ -38,9 +38,6 @@ object UiBridge {
         /** Bottom navigation tab change; keeps first-run / setup-done side effects on Java. */
         fun onTabChanged(tab: Int)
 
-        /** Filter chip tap: Java shows the radio filter dialog. */
-        fun showFilterDialog()
-
         /** Drag reorder: move {@code entry} to where {@code target} currently sits. */
         fun moveEntry(entry: TotpEntry, target: TotpEntry)
 
@@ -92,10 +89,13 @@ object UiBridge {
     val query = mutableStateOf("")
 
     /**
-     * Filter dimensions, multi-select: empty = unrestricted. Source values are package
-     * names ("" = hand-added entries); type values are TotpEntry types plus "other".
+     * Filter dimensions, multi-select: empty = unrestricted.
+     * - [filterSources]: source package names ("" = hand-added entries).
+     * - [filterFolders]: trimmed folder names ("" = ungrouped entries).
+     * - [filterTypes]: supported TotpEntry types (TOTP / HOTP / STEAM).
      */
     val filterSources = mutableStateOf<Set<String>>(emptySet())
+    val filterFolders = mutableStateOf<Set<String>>(emptySet())
     val filterTypes = mutableStateOf<Set<String>>(emptySet())
 
     /**
@@ -106,19 +106,24 @@ object UiBridge {
     const val SORT_NAME = "name"
     const val SORT_ACCOUNT = "account"
     const val SORT_RECENT = "recent"
+    const val SORT_USAGE = "usage"
     const val SORT_GROUP = "group"
 
-    /** How the codes page is sectioned. Source is the original behaviour. */
+    /** How the codes page is sectioned. */
     const val GROUP_SOURCE = "source"
     const val GROUP_FOLDER = "folder"
+    const val GROUP_NONE = "none"
 
     /**
-     * How entries are ordered inside their section: vault order (drag-adjustable), by
-     * issuer, by account, by last use, or by folder name.
+     * How entries are ordered inside their section (or globally in [GROUP_NONE]):
+     * vault order, issuer/name, account, last use, usage frequency, or folder name.
      */
     val sortMode = mutableStateOf(SORT_CUSTOM)
 
-    /** Source-app sections, or the user folder stored on each entry. */
+    /** Direction for non-custom sorts: false = ascending, true = descending. */
+    val sortDescending = mutableStateOf(false)
+
+    /** Source-app sections, user folder sections, or a single flat list. */
     val groupMode = mutableStateOf(GROUP_SOURCE)
 
     /** Id of the entry whose code was just copied; the card flashes until cleared. */
@@ -156,6 +161,12 @@ object UiBridge {
         filterSources.value = value
     }
 
+    fun readFilterFolders(): Set<String> = filterFolders.value
+
+    fun setFilterFolders(value: Set<String>) {
+        filterFolders.value = value
+    }
+
     fun readFilterTypes(): Set<String> = filterTypes.value
 
     fun setFilterTypes(value: Set<String>) {
@@ -168,10 +179,23 @@ object UiBridge {
         sortMode.value = value
     }
 
+    fun readSortDescending(): Boolean = sortDescending.value
+
+    fun setSortDescending(value: Boolean) {
+        sortDescending.value = value
+    }
+
     fun readGroupMode(): String = groupMode.value
 
     fun setGroupMode(value: String) {
         groupMode.value = value
+    }
+
+    fun clearFilters() {
+        query.value = ""
+        filterSources.value = emptySet()
+        filterFolders.value = emptySet()
+        filterTypes.value = emptySet()
     }
 
     fun markCopied(id: String) {
@@ -197,10 +221,14 @@ object UiBridge {
         infoVersion.intValue++
     }
 
+    /** Count of active structured filter selections (excluding search text). */
+    fun activeFilterCount(): Int {
+        return filterSources.value.size + filterFolders.value.size + filterTypes.value.size
+    }
+
     /** True when any filter dimension or a non-blank query is set. */
     fun isFiltering(): Boolean {
-        return query.value.isNotBlank()
-                || filterSources.value.isNotEmpty() || filterTypes.value.isNotEmpty()
+        return query.value.isNotBlank() || activeFilterCount() > 0
     }
 }
 
