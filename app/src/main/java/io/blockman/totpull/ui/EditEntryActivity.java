@@ -1,17 +1,27 @@
 package io.blockman.totpull.ui;
 
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
+import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AlertDialog;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.textfield.MaterialAutoCompleteTextView;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
@@ -28,7 +38,7 @@ import io.blockman.totpull.TotpStore;
 
 /** Editor modelled on Aegis' entry dialog: same fields, same order. */
 public class EditEntryActivity extends AppCompatActivity {
-@Override
+    @Override
     protected void attachBaseContext(android.content.Context base) {
         super.attachBaseContext(io.blockman.totpull.LocaleHelper.wrap(base));
     }
@@ -43,20 +53,36 @@ public class EditEntryActivity extends AppCompatActivity {
     private TotpEntry _entry;
     private boolean _isNew;
 
+    private TextView _previewCode;
+    private TextView _previewCountdown;
     private TextInputEditText _name;
     private TextInputEditText _issuer;
     private MaterialAutoCompleteTextView _group;
     private TextInputEditText _note;
+    private TextInputLayout _secretLayout;
     private TextInputEditText _secret;
+    private View _copySecret;
     private MaterialAutoCompleteTextView _type;
     private MaterialAutoCompleteTextView _algorithm;
+    private TextInputLayout _periodLayout;
     private TextInputEditText _period;
+    private TextInputLayout _digitsLayout;
     private TextInputEditText _digits;
     private TextInputEditText _counter;
     private TextInputLayout _counterLayout;
     private TextInputEditText _source;
     private TextView _stats;
     private TextView _delete;
+
+    private String _initialSnapshot = "";
+    private final Handler _previewHandler = new Handler(Looper.getMainLooper());
+    private final Runnable _previewTicker = new Runnable() {
+        @Override
+        public void run() {
+            updateLivePreview();
+            _previewHandler.postDelayed(this, 1000L);
+        }
+    };
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -67,6 +93,7 @@ public class EditEntryActivity extends AppCompatActivity {
         _entries = _store.load();
 
         bindViews();
+        _secret.setTypeface(Typeface.MONOSPACE);
 
         String id = getIntent().getStringExtra(EXTRA_ID);
         _isNew = id == null;
@@ -93,25 +120,59 @@ public class EditEntryActivity extends AppCompatActivity {
         setupGroupField();
 
         populate();
+        _initialSnapshot = currentSnapshot();
+        installFieldWatchers();
+        updateLivePreview();
 
-        findViewById(R.id.btn_close).setOnClickListener(v -> finish());
+        findViewById(R.id.btn_close).setOnClickListener(v -> handleExit());
         findViewById(R.id.btn_save).setOnClickListener(v -> save());
+        _copySecret.setOnClickListener(v -> copySecret());
 
         _delete.setVisibility(_isNew ? View.GONE : View.VISIBLE);
         _delete.setOnClickListener(v -> confirmDelete());
 
-        _type.setOnItemClickListener((parent, view, position, rowId) -> onTypeChanged(TYPES[position]));
+        _type.setOnItemClickListener((parent, view, position, rowId) -> {
+            onTypeChanged(TYPES[position]);
+            updateLivePreview();
+        });
+        _algorithm.setOnItemClickListener((parent, view, position, rowId) -> updateLivePreview());
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                handleExit();
+            }
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        _previewHandler.removeCallbacks(_previewTicker);
+        _previewHandler.post(_previewTicker);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        _previewHandler.removeCallbacks(_previewTicker);
     }
 
     private void bindViews() {
+        _previewCode = findViewById(R.id.preview_code);
+        _previewCountdown = findViewById(R.id.preview_countdown);
         _name = findViewById(R.id.input_name);
         _issuer = findViewById(R.id.input_issuer);
         _group = findViewById(R.id.input_group);
         _note = findViewById(R.id.input_note);
+        _secretLayout = findViewById(R.id.layout_secret);
         _secret = findViewById(R.id.input_secret);
+        _copySecret = findViewById(R.id.btn_copy_secret);
         _type = findViewById(R.id.input_type);
         _algorithm = findViewById(R.id.input_algorithm);
+        _periodLayout = findViewById(R.id.layout_period);
         _period = findViewById(R.id.input_period);
+        _digitsLayout = findViewById(R.id.layout_digits);
         _digits = findViewById(R.id.input_digits);
         _counter = findViewById(R.id.input_counter);
         _counterLayout = findViewById(R.id.layout_counter);
@@ -122,6 +183,139 @@ public class EditEntryActivity extends AppCompatActivity {
         _period.setInputType(InputType.TYPE_CLASS_NUMBER);
         _digits.setInputType(InputType.TYPE_CLASS_NUMBER);
         _counter.setInputType(InputType.TYPE_CLASS_NUMBER);
+    }
+
+    private void installFieldWatchers() {
+        TextWatcher previewWatcher = new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                _secretLayout.setError(null);
+                _periodLayout.setError(null);
+                _digitsLayout.setError(null);
+                updateLivePreview();
+            }
+        };
+        _secret.addTextChangedListener(previewWatcher);
+        _period.addTextChangedListener(previewWatcher);
+        _digits.addTextChangedListener(previewWatcher);
+        _counter.addTextChangedListener(previewWatcher);
+    }
+
+    private void updateLivePreview() {
+        String secret = TotpGenerator.normalizeSecret(text(_secret));
+        if (secret.isEmpty() || !TotpGenerator.isValidBase32(secret)) {
+            _previewCode.setText("— —");
+            _previewCountdown.setText("");
+            return;
+        }
+
+        String type = normalizeType(text(_type));
+        TotpEntry temp = new TotpEntry();
+        temp.secret = secret;
+        temp.type = type;
+        temp.algorithm = text(_algorithm).isEmpty() ? "SHA1" : text(_algorithm);
+
+        int period = parseInt(text(_period), 30);
+        int digits = parseInt(text(_digits), TotpEntry.TYPE_STEAM.equals(type) ? 5 : 6);
+        if (TotpEntry.TYPE_STEAM.equals(type)) {
+            period = 30;
+            digits = 5;
+        } else {
+            if (period < 10 || period > 300 || digits < 5 || digits > 8) {
+                _previewCode.setText("— —");
+                _previewCountdown.setText("");
+                return;
+            }
+        }
+        temp.period = period;
+        temp.digits = digits;
+        temp.counter = parseLong(text(_counter), 0);
+
+        String code = TotpGenerator.generate(temp);
+        if (code == null || code.isEmpty()) {
+            _previewCode.setText("— —");
+            _previewCountdown.setText("");
+            return;
+        }
+
+        _previewCode.setText(formatPreviewCode(code, type));
+        if (TotpEntry.TYPE_HOTP.equals(type)) {
+            _previewCountdown.setText("HOTP #" + temp.counter);
+        } else {
+            long remaining = period - ((System.currentTimeMillis() / 1000L) % period);
+            _previewCountdown.setText(remaining + "s");
+        }
+    }
+
+    private static String formatPreviewCode(String code, String type) {
+        if (TotpEntry.TYPE_STEAM.equals(type)) {
+            return code;
+        }
+        int len = code.length();
+        if (len == 6) {
+            return code.substring(0, 3) + " " + code.substring(3);
+        }
+        if (len == 8) {
+            return code.substring(0, 4) + " " + code.substring(4);
+        }
+        return code;
+    }
+
+    private void copySecret() {
+        String secret = TotpGenerator.normalizeSecret(text(_secret));
+        if (secret.isEmpty()) {
+            _secretLayout.setError(getString(R.string.secret_required));
+            return;
+        }
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            ClipData clip = ClipData.newPlainText("secret", secret);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                clip.getDescription().setExtras(extras);
+            }
+            cm.setPrimaryClip(clip);
+            toast(getString(R.string.edit_secret_copied));
+        }
+    }
+
+    private String currentSnapshot() {
+        return text(_name) + "\u0000"
+                + text(_issuer) + "\u0000"
+                + text(_group) + "\u0000"
+                + text(_note) + "\u0000"
+                + text(_secret) + "\u0000"
+                + text(_type) + "\u0000"
+                + text(_algorithm) + "\u0000"
+                + text(_period) + "\u0000"
+                + text(_digits) + "\u0000"
+                + text(_counter);
+    }
+
+    private boolean hasUnsavedChanges() {
+        return !_initialSnapshot.equals(currentSnapshot());
+    }
+
+    private void handleExit() {
+        if (!hasUnsavedChanges()) {
+            finish();
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.edit_discard_title)
+                .setMessage(R.string.edit_discard_message)
+                .setPositiveButton(R.string.edit_discard, (d, w) -> finish())
+                .setNegativeButton(R.string.cancel, null)
+                .show();
     }
 
     private void setupDropdown(MaterialAutoCompleteTextView view, String[] items) {
@@ -195,6 +389,7 @@ public class EditEntryActivity extends AppCompatActivity {
 
         onTypeChanged(_entry.type);
     }
+
     private String typeLabel(String type) {
         if (TotpEntry.TYPE_HOTP.equals(type)) {
             return "HOTP";
@@ -202,8 +397,6 @@ public class EditEntryActivity extends AppCompatActivity {
         if (TotpEntry.TYPE_STEAM.equals(type)) {
             return "Steam";
         }
-        // Disabled types (Yandex / MOTP) fall back to TOTP in the editor; their data is
-        // preserved in the vault, they are just not offered as choices.
         return "TOTP";
     }
 
@@ -234,20 +427,49 @@ public class EditEntryActivity extends AppCompatActivity {
             _period.setText("30");
             _digits.setText("5");
         }
+        _periodLayout.setError(null);
+        _digitsLayout.setError(null);
     }
 
     private void save() {
+        _secretLayout.setError(null);
+        _periodLayout.setError(null);
+        _digitsLayout.setError(null);
+
         String secret = TotpGenerator.normalizeSecret(text(_secret));
         if (secret.isEmpty()) {
-            toast(getString(R.string.secret_required));
+            _secretLayout.setError(getString(R.string.secret_required));
+            _secret.requestFocus();
             return;
         }
         if (!TotpGenerator.isValidBase32(secret)) {
-            toast(getString(R.string.manual_invalid));
+            _secretLayout.setError(getString(R.string.manual_invalid));
+            _secret.requestFocus();
             return;
         }
 
         String type = normalizeType(text(_type));
+
+        int period = 30;
+        int digits = TotpEntry.TYPE_STEAM.equals(type) ? 5 : 6;
+        if (_period.isEnabled()) {
+            Integer parsedPeriod = parseStrictInt(text(_period));
+            if (parsedPeriod == null || parsedPeriod < 10 || parsedPeriod > 300) {
+                _periodLayout.setError(getString(R.string.edit_invalid_period));
+                _period.requestFocus();
+                return;
+            }
+            period = parsedPeriod;
+        }
+        if (_digits.isEnabled()) {
+            Integer parsedDigits = parseStrictInt(text(_digits));
+            if (parsedDigits == null || parsedDigits < 5 || parsedDigits > 8) {
+                _digitsLayout.setError(getString(R.string.edit_invalid_digits));
+                _digits.requestFocus();
+                return;
+            }
+            digits = parsedDigits;
+        }
 
         _entry.secret = secret;
         _entry.type = type;
@@ -256,15 +478,6 @@ public class EditEntryActivity extends AppCompatActivity {
         _entry.group = text(_group);
         _entry.note = text(_note);
         _entry.algorithm = text(_algorithm).isEmpty() ? "SHA1" : text(_algorithm);
-
-        int period = parseInt(text(_period), 30);
-        int digits = parseInt(text(_digits), TotpEntry.TYPE_STEAM.equals(type) ? 5 : 6);
-        if (period < 10 || period > 300) {
-            period = 30;
-        }
-        if (digits < 5 || digits > 8) {
-            digits = 6;
-        }
         _entry.period = period;
         _entry.digits = digits;
         _entry.counter = parseLong(text(_counter), 0);
@@ -308,6 +521,18 @@ public class EditEntryActivity extends AppCompatActivity {
     private static String text(TextView view) {
         CharSequence value = view.getText();
         return value == null ? "" : value.toString().trim();
+    }
+
+    @Nullable
+    private static Integer parseStrictInt(String value) {
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static int parseInt(String value, int fallback) {

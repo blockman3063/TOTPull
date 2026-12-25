@@ -1,0 +1,708 @@
+package io.blockman.totpull.ui
+
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.blockman.totpull.Capabilities
+import io.blockman.totpull.HookStatus
+import io.blockman.totpull.LocaleHelper
+import io.blockman.totpull.R
+
+/**
+ * Pure Compose FlClash-style Settings & status page replacing the legacy XML InfoPage.
+ */
+@Composable
+fun SettingsScreen(
+    onOpenFolderManager: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val context = LocalContext.current
+
+    // Read infoVersion so capability updates trigger recomposition.
+    val infoVersion = UiBridge.infoVersion.intValue
+    val moduleReady = UiBridge.moduleReady.value
+    val setupDone = UiBridge.setupDone.value
+
+    val hasRoot = remember(infoVersion) { Capabilities.hasRoot(context) }
+    val rootState = remember(infoVersion) { Capabilities.cachedRootState(context) }
+    val rootDecided = remember(infoVersion) { Capabilities.isRootDecided(context) }
+    val moduleOk = (moduleReady == true) || HookStatus.isActive()
+    var fastPath by remember(infoVersion) { mutableStateOf(Capabilities.fastPathEnabled(context)) }
+
+    val themeMode = UiBridge.themeMode.value
+    val dynamicColor = UiBridge.dynamicColor.value
+    val amoledDark = UiBridge.amoledDark.value
+    val secureScreen = UiBridge.secureScreen.value
+    val hideCodes = UiBridge.hideCodes.value
+    val nextCodePreview = UiBridge.nextCodePreview.value
+    val hapticFeedback = UiBridge.hapticFeedback.value
+
+    val scrollState = rememberScrollState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.page)
+            .verticalScroll(scrollState)
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp)
+    ) {
+        // Page title
+        BasicText(
+            text = stringResource(R.string.nav_settings),
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 27.sp,
+                lineHeight = 34.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.sp
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 12.dp, bottom = 14.dp, start = 4.dp)
+        )
+
+        // 1. Status Card (6 modes matching InfoPage.java)
+        StatusModeCard(
+            hasRoot = hasRoot,
+            rootState = rootState,
+            rootDecided = rootDecided,
+            moduleOk = moduleOk,
+            setupDone = setupDone,
+            onSetupStart = { UiBridge.host?.onSetupStart() }
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        // 2. Appearance
+        FlSectionGroup(title = stringResource(R.string.settings_appearance)) {
+            ThemeModeRow(
+                selectedMode = themeMode,
+                onSelectMode = { mode -> UiBridge.host?.onThemeModeChanged(mode) }
+            )
+            if (AppPrefs.supportsDynamicColor()) {
+                FlSectionDivider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.settings_dynamic_color),
+                    checked = dynamicColor,
+                    onCheckedChange = { UiBridge.host?.onDynamicColorChanged(it) }
+                )
+            }
+            FlSectionDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_amoled_dark),
+                checked = amoledDark,
+                onCheckedChange = { UiBridge.host?.onAmoledDarkChanged(it) }
+            )
+            FlSectionDivider()
+            val langTag = LocaleHelper.current(context)
+            val langLabel = when (langTag) {
+                "zh-CN" -> stringResource(R.string.language_zh)
+                "en" -> stringResource(R.string.language_en)
+                else -> stringResource(R.string.language_system)
+            }
+            SettingsClickableRow(
+                title = stringResource(R.string.language),
+                value = langLabel,
+                onClick = { UiBridge.host?.onPickLanguage() }
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // 3. Privacy & display
+        FlSectionGroup(title = stringResource(R.string.settings_privacy)) {
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_secure_screen),
+                checked = secureScreen,
+                onCheckedChange = { UiBridge.host?.onSecureScreenChanged(it) }
+            )
+            FlSectionDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_hide_codes),
+                checked = hideCodes,
+                onCheckedChange = { UiBridge.host?.onHideCodesChanged(it) }
+            )
+            FlSectionDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_next_code),
+                checked = nextCodePreview,
+                onCheckedChange = { UiBridge.host?.onNextCodePreviewChanged(it) }
+            )
+            FlSectionDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_haptic),
+                checked = hapticFeedback,
+                onCheckedChange = { UiBridge.host?.onHapticFeedbackChanged(it) }
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // 4. Permissions (no Re-detect button)
+        FlSectionGroup(title = stringResource(R.string.info_section_perm)) {
+            val rootValueText: String
+            val rootValueColor: Color
+            when {
+                rootState == Capabilities.ROOT_GRANTED -> {
+                    rootValueText = stringResource(R.string.row_root_granted)
+                    rootValueColor = colors.success
+                }
+                rootState == Capabilities.ROOT_TIMEOUT -> {
+                    rootValueText = stringResource(R.string.row_root_timeout)
+                    rootValueColor = colors.danger
+                }
+                rootDecided -> {
+                    rootValueText = stringResource(R.string.row_root_denied)
+                    rootValueColor = colors.onSurfaceSecondary
+                }
+                else -> {
+                    rootValueText = stringResource(R.string.row_root_unknown)
+                    rootValueColor = colors.onSurfaceSecondary
+                }
+            }
+            SettingsValueRow(
+                iconRes = R.drawable.ic_root_hash,
+                title = stringResource(R.string.row_root),
+                value = rootValueText,
+                valueColor = rootValueColor
+            )
+            FlSectionDivider()
+            SettingsValueRow(
+                iconRes = R.drawable.ic_lsposed,
+                title = stringResource(R.string.row_lsposed),
+                value = stringResource(if (moduleOk) R.string.row_lsposed_on else R.string.row_lsposed_off),
+                valueColor = if (moduleOk) colors.success else colors.onSurfaceSecondary
+            )
+            if (hasRoot) {
+                FlSectionDivider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.row_fast),
+                    checked = fastPath,
+                    onCheckedChange = { enabled ->
+                        fastPath = enabled
+                        UiBridge.host?.onFastPathChanged(enabled)
+                    }
+                )
+            } else {
+                FlSectionDivider()
+                SettingsClickableRow(
+                    title = stringResource(R.string.cap_open_manager),
+                    onClick = { UiBridge.host?.onOpenRootManager() }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // 5. Data & backup
+        FlSectionGroup(title = stringResource(R.string.settings_data_backup)) {
+            SettingsClickableRow(
+                iconRes = R.drawable.ic_export,
+                title = stringResource(R.string.row_export),
+                onClick = { UiBridge.host?.onExportAll() }
+            )
+            FlSectionDivider()
+            SettingsClickableRow(
+                iconRes = R.drawable.ic_tools,
+                title = stringResource(R.string.tool_deduplicate),
+                onClick = { UiBridge.host?.onDeduplicateVault() }
+            )
+            FlSectionDivider()
+            SettingsClickableRow(
+                iconRes = R.drawable.ic_folder,
+                title = stringResource(R.string.tool_manage_folders),
+                onClick = onOpenFolderManager
+            )
+            FlSectionDivider()
+            SettingsClickableRow(
+                iconRes = R.drawable.ic_delete,
+                title = stringResource(R.string.row_clear_vault),
+                titleColor = colors.danger,
+                iconTint = colors.danger,
+                onClick = { UiBridge.host?.onClearVault() }
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // 6. About
+        FlSectionGroup(title = stringResource(R.string.info_section_about)) {
+            val version = remember { UiBridge.host?.appVersionName() ?: "1.0" }
+            val targets = remember(infoVersion) {
+                (UiBridge.host?.supportedAppLabels() ?: emptyList()).joinToString(" · ")
+            }
+            SettingsValueRow(
+                title = stringResource(R.string.row_version),
+                value = version,
+                valueColor = colors.onSurfaceSecondary
+            )
+            FlSectionDivider()
+            SettingsStackedRow(
+                title = stringResource(R.string.row_target),
+                value = targets
+            )
+        }
+
+        // Scroll clearance for floating FlFloatingDock
+        Spacer(Modifier.height(116.dp))
+        Spacer(Modifier.navigationBarsPadding())
+    }
+}
+
+@Composable
+private fun StatusModeCard(
+    hasRoot: Boolean,
+    rootState: Int,
+    rootDecided: Boolean,
+    moduleOk: Boolean,
+    setupDone: Boolean,
+    onSetupStart: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val titleRes: Int
+    val containerColor: Color
+    val accentColor: Color
+
+    when {
+        hasRoot && moduleOk -> {
+            titleRes = R.string.info_level_full
+            containerColor = colors.successContainer
+            accentColor = colors.success
+        }
+        hasRoot -> {
+            titleRes = R.string.info_level_partial
+            containerColor = colors.warningContainer
+            accentColor = colors.warning
+        }
+        moduleOk -> {
+            titleRes = R.string.info_level_module
+            containerColor = colors.warningContainer
+            accentColor = colors.warning
+        }
+        rootState == Capabilities.ROOT_TIMEOUT -> {
+            titleRes = R.string.info_level_busy
+            containerColor = colors.dangerContainer
+            accentColor = colors.danger
+        }
+        rootDecided -> {
+            titleRes = R.string.info_level_standard
+            containerColor = colors.warningContainer
+            accentColor = colors.warning
+        }
+        else -> {
+            titleRes = R.string.info_level_undetected
+            containerColor = colors.warningContainer
+            accentColor = colors.warning
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(FlCorners.Section))
+            .background(containerColor)
+            .padding(horizontal = 20.dp, vertical = 18.dp)
+    ) {
+        BasicText(
+            text = stringResource(R.string.info_badge),
+            style = TextStyle(
+                color = accentColor.copy(alpha = 0.85f),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            text = stringResource(titleRes),
+            style = TextStyle(
+                color = accentColor,
+                fontSize = 22.sp,
+                lineHeight = 28.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.sp
+            )
+        )
+        if (!setupDone) {
+            Spacer(Modifier.height(14.dp))
+            val startInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .flJellyPress(interactionSource = startInteraction, pressedScale = 0.92f)
+                    .clip(CircleShape)
+                    .background(colors.primary)
+                    .clickable(
+                        interactionSource = startInteraction,
+                        indication = null,
+                        onClick = onSetupStart
+                    )
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = stringResource(R.string.cap_start),
+                    style = TextStyle(
+                        color = colors.onPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeModeRow(
+    selectedMode: String,
+    onSelectMode: (String) -> Unit
+) {
+    val colors = FlTheme.colors
+    val selectedIndex = when (selectedMode) {
+        AppPrefs.THEME_LIGHT -> 1
+        AppPrefs.THEME_DARK -> 2
+        else -> 0
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        BasicText(
+            text = stringResource(R.string.settings_theme),
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(10.dp))
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .clip(RoundedCornerShape(FlCorners.Pill))
+                .background(colors.block)
+                .padding(4.dp)
+        ) {
+            val slotWidth = maxWidth / 3f
+            val indicatorOffset by animateDpAsState(
+                targetValue = slotWidth * selectedIndex,
+                animationSpec = spring(
+                    dampingRatio = 0.62f,
+                    stiffness = 360f
+                ),
+                label = "themeSegmentIndicator"
+            )
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(slotWidth)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(FlCorners.Pill))
+                    .background(colors.primary)
+            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                ThemeSegment(
+                    label = stringResource(R.string.settings_theme_system),
+                    selected = selectedMode == AppPrefs.THEME_SYSTEM,
+                    onClick = { onSelectMode(AppPrefs.THEME_SYSTEM) },
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+                ThemeSegment(
+                    label = stringResource(R.string.settings_theme_light),
+                    selected = selectedMode == AppPrefs.THEME_LIGHT,
+                    onClick = { onSelectMode(AppPrefs.THEME_LIGHT) },
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+                ThemeSegment(
+                    label = stringResource(R.string.settings_theme_dark),
+                    selected = selectedMode == AppPrefs.THEME_DARK,
+                    onClick = { onSelectMode(AppPrefs.THEME_DARK) },
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeSegment(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val textColor by animateColorAsState(
+        targetValue = if (selected) colors.onPrimary else colors.onSurfaceSecondary,
+        animationSpec = tween(durationMillis = 200),
+        label = "themeSegmentText"
+    )
+    Box(
+        modifier = modifier
+            .flJellyPress(interactionSource = interactionSource, pressedScale = 0.92f)
+            .clip(RoundedCornerShape(FlCorners.Pill))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        BasicText(
+            text = label,
+            style = TextStyle(
+                color = textColor,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                letterSpacing = 0.sp
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = FlTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicText(
+            text = title,
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            ),
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(12.dp))
+        FlSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SettingsValueRow(
+    title: String,
+    value: String,
+    valueColor: Color,
+    @DrawableRes iconRes: Int? = null
+) {
+    val colors = FlTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (iconRes != null) {
+            Image(
+                painter = painterResource(id = iconRes),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.onSurfaceSecondary),
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+        }
+        BasicText(
+            text = title,
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            ),
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(12.dp))
+        BasicText(
+            text = value,
+            style = TextStyle(
+                color = valueColor,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SettingsClickableRow(
+    title: String,
+    onClick: () -> Unit,
+    value: String? = null,
+    @DrawableRes iconRes: Int? = null,
+    titleColor: Color? = null,
+    iconTint: Color? = null
+) {
+    val colors = FlTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (iconRes != null) {
+            Image(
+                painter = painterResource(id = iconRes),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(iconTint ?: colors.onSurfaceSecondary),
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+        }
+        BasicText(
+            text = title,
+            style = TextStyle(
+                color = titleColor ?: colors.onSurface,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            ),
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!value.isNullOrEmpty()) {
+            Spacer(Modifier.width(8.dp))
+            BasicText(
+                text = value,
+                style = TextStyle(
+                    color = colors.onSurfaceSecondary,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Image(
+            painter = painterResource(id = R.drawable.ic_chevron_right),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsStackedRow(
+    title: String,
+    value: String
+) {
+    val colors = FlTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 13.dp)
+    ) {
+        BasicText(
+            text = title,
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            )
+        )
+        if (value.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            BasicText(
+                text = value,
+                style = TextStyle(
+                    color = colors.onSurfaceSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.sp
+                )
+            )
+        }
+    }
+}

@@ -95,7 +95,7 @@
     <string name="probe_not_running">The module can only read data while the target app is running, and Android postpones broadcasts to background apps, so the app needs to be brought to the foreground once.\n\nTap the button below to open it, then switch right back to this app; the import continues automatically.\n\nIf the app has a clone, open the one you actually log in with.</string>
     <string name="probe_wake_open">Open it</string>
     <string name="probe_parse_failed">The data read could not be recognized</string>
-    <string name="probe_vault_unreadable">The vault is unreadable and its content cannot be recovered. Writing was stopped to avoid overwriting; clear this app\'s data in system settings to start over.</string>
+    <string name="probe_vault_unreadable">The vault cannot be decrypted and its content cannot be recovered. Writing was stopped to avoid overwriting; clear the vault to start over.</string>
     <string name="probe_save_failed">Failed to write the vault</string>
     <string name="probe_go_hint">Open the codes once in %1$s; this app returns automatically after reading</string>
 
@@ -211,7 +211,7 @@
     <string name="row_root_denied">Not granted</string>
     <string name="row_root_timeout">No response</string>
     <string name="row_root_unknown">Undetected</string>
-    <string name="row_lsposed">Lsposed</string>
+    <string name="row_lsposed">LSPosed</string>
     <string name="row_lsposed_on">Ready</string>
     <string name="row_lsposed_off">Not ready</string>
 
@@ -224,6 +224,15 @@
     <string name="row_fast">Fast path</string>
 
     <string name="row_export">Export all</string>
+    <string name="row_clear_vault">Clear vault</string>
+    <string name="clear_vault_title">Clear vault</string>
+    <string name="clear_vault_message">Permanently delete all saved codes in TOTPull? This cannot be undone.</string>
+    <string name="clear_vault_message_corrupted">The current vault file cannot be decrypted and cannot be recovered. Clearing it will reset the vault so you can import codes again.</string>
+    <string name="clear_vault_confirm">Clear</string>
+    <string name="clear_vault_done">Vault cleared</string>
+    <string name="clear_vault_failed">Failed to clear the vault</string>
+    <string name="vault_unreadable_title">Vault unreadable</string>
+    <string name="vault_unreadable_action">Clear &amp; reset vault</string>
     <string name="export_title">Export all</string>
     <string name="export_otpauth">otpauth links</string>
     <string name="export_aegis">Aegis JSON</string>
@@ -328,4 +337,69 @@
     <string name="scan_page_pending">Page %1$d ·</string>
     <string name="scan_batch_status">%1$d codes · %2$d/%3$d pages</string>
     <string name="scan_import_direct">Import now</string>
+
+    <!-- navigation & settings -->
+    <string name="nav_settings">Settings</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_dynamic_color">Dynamic color</string>
+    <string name="settings_amoled_dark">AMOLED black</string>
+    <string name="settings_privacy">Privacy &amp; display</string>
+    <string name="settings_secure_screen">Block screenshots</string>
+    <string name="settings_hide_codes">Hide codes until tapped</string>
+    <string name="settings_next_code">Preview next code</string>
+    <string name="settings_haptic">Haptic feedback</string>
+    <string name="settings_data_backup">Data &amp; backup</string>
+
+    <!-- multi-select & card actions -->
+    <string name="multiselect_count">%1$d selected</string>
+    <string name="action_pin">Pin to top</string>
+    <string name="action_unpin">Unpin</string>
+    <string name="action_move_folder">Move to folder</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_copy_code">Copy code</string>
+    <string name="action_delete_selected">Delete selected</string>
+    <string name="delete_selected_message">Delete %1$d selected entries?</string>
+    <string name="next_code_label">Next %1$s</string>
+    <string name="tap_to_reveal">Tap to reveal</string>
+
+    <!-- vault tools & transfer -->
+    <string name="vault_tools_title">Vault tools</string>
+    <string name="tool_deduplicate">Find &amp; remove duplicates</string>
+    <string name="tool_manage_folders">Manage folders</string>
+    <string name="dedup_none">No duplicate entries found</string>
+    <string name="dedup_confirm_title">Remove duplicates</string>
+    <string name="dedup_confirm_message">Found %1$d duplicate entries (same issuer, account, and secret). Remove them?</string>
+    <string name="dedup_done">Removed %1$d duplicate entries</string>
+    <string name="transfer_already_in_vault">Already in vault</string>
+    <string name="transfer_new_only">New only</string>
+    <string name="transfer_warnings">%1$d skipped or warned</string>
+    <string name="export_aegis_encrypted">Aegis encrypted JSON</string>
+    <string name="export_save_file">Save to file</string>
+    <string name="export_share">Share</string>
+    <string name="export_password_title">Encrypt backup</string>
+    <string name="export_password_hint">Set backup password</string>
+    <string name="export_password_empty">Password cannot be empty</string>
+    <string name="export_saved">Backup saved</string>
+    <string name="probe_waiting_banner">Waiting for %1$s…</string>
+    <string name="probe_cancel">Cancel</string>
+    <string name="app_not_installed">Not installed</string>
+    <string name="folders_empty">No folders yet</string>
+    <string name="folder_new">New folder</string>
+    <string name="folder_dissolve">Dissolve folder</string>
+
+    <!-- scanner & editor -->
+    <string name="scan_torch">Flashlight</string>
+    <string name="scan_open_settings">Open settings</string>
+    <string name="edit_live_preview">Live code preview</string>
+    <string name="edit_copy_secret">Copy secret</string>
+    <string name="edit_secret_copied">Secret copied</string>
+    <string name="edit_invalid_period">Period must be 10–300s</string>
+    <string name="edit_invalid_digits">Digits must be 5–8</string>
+    <string name="edit_discard_title">Discard changes?</string>
+    <string name="edit_discard_message">You have unsaved edits.</string>
+    <string name="edit_discard">Discard</string>
 </resources>

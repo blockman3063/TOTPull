@@ -32,6 +32,7 @@ public class EditGroupActivity extends AppCompatActivity {
     }
 
     public static final String EXTRA_PACKAGE = "group_package";
+    public static final String EXTRA_EXPORT_GROUP = "export_group";
 
     private TotpStore _store;
     private List<TotpEntry> _entries;
@@ -145,25 +146,24 @@ public class EditGroupActivity extends AppCompatActivity {
         finish();
     }
 
-    /** Shares the group's entries as otpauth lines other authenticator apps can import. */
+    /** Routes group export back through MainActivity's unified export format picker. */
     private void exportGroup() {
-        StringBuilder text = new StringBuilder();
+        boolean hasAny = false;
         for (TotpEntry e : _entries) {
             String rowKey = e.sourcePackage == null ? "" : e.sourcePackage;
             if (rowKey.equals(_pkg)) {
-                text.append(e.toOtpauthUri()).append('\n');
+                hasAny = true;
+                break;
             }
         }
-        if (text.length() == 0) {
+        if (!hasAny) {
             toast(getString(R.string.group_export_empty));
             return;
         }
-        Intent share = new Intent(Intent.ACTION_SEND);
-        share.setType("text/plain");
-        share.putExtra(Intent.EXTRA_SUBJECT, getString(R.string.group_export_title, _currentTitle));
-        share.putExtra(Intent.EXTRA_TEXT, text.toString().trim());
-        startActivity(Intent.createChooser(share,
-                getString(R.string.group_export_title, _currentTitle)));
+        setResult(RESULT_OK, new Intent()
+                .putExtra(EXTRA_PACKAGE, _pkg)
+                .putExtra(EXTRA_EXPORT_GROUP, true));
+        finish();
     }
 
     private void confirmDeleteGroup() {

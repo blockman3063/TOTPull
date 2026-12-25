@@ -24,17 +24,41 @@ public final class TotpGenerator {
 
     /** Dispatches on entry type. Returns "" for types we cannot generate yet. */
     public static String generate(TotpEntry entry) {
-        long now = System.currentTimeMillis();
+        return generateAt(entry, System.currentTimeMillis());
+    }
+
+    /** Generates the code for {@code entry} at the given epoch timestamp in milliseconds. */
+    public static String generateAt(TotpEntry entry, long timeMillis) {
+        if (entry == null) {
+            return "";
+        }
         if (entry.isHotp()) {
             return generateHotp(entry, entry.counter);
         }
         if (entry.isSteam()) {
-            return generateSteam(entry, now);
+            return generateSteam(entry, timeMillis);
         }
         if (!entry.isSupported()) {
             return "";
         }
-        return generateTotp(entry, now);
+        return generateTotp(entry, timeMillis);
+    }
+
+    /**
+     * Generates the upcoming TOTP/Steam code for the next period after {@code nowMillis}.
+     * Returns "" for HOTP or unsupported entries.
+     */
+    public static String generateNext(TotpEntry entry, long nowMillis) {
+        if (entry == null || entry.isHotp() || !entry.isSupported()) {
+            return "";
+        }
+        if (entry.isSteam()) {
+            long nextCounter = (nowMillis / 1000L) / 30L + 1L;
+            return generateSteamForCounter(entry, nextCounter);
+        }
+        long period = Math.max(1, entry.period);
+        long nextCounter = (nowMillis / 1000L) / period + 1L;
+        return generateCode(decodeSecret(entry.secret), nextCounter, entry.getAlgorithmForMac(), entry.digits);
     }
 
     public static String generateTotp(TotpEntry entry, long timeMillis) {
@@ -48,6 +72,10 @@ public final class TotpGenerator {
 
     public static String generateSteam(TotpEntry entry, long timeMillis) {
         long counter = (timeMillis / 1000L) / 30L;
+        return generateSteamForCounter(entry, counter);
+    }
+
+    private static String generateSteamForCounter(TotpEntry entry, long counter) {
         byte[] hash = hmac(decodeSecret(entry.secret), counter, "SHA1");
         if (hash == null || hash.length < 20) {
             return "";

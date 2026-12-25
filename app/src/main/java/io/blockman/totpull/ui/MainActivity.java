@@ -2,6 +2,7 @@ package io.blockman.totpull.ui;
 
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.database.Cursor;
@@ -12,10 +13,12 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -27,16 +30,20 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.AppCompatDelegate;
 
 import org.json.JSONObject;
 
 import java.io.File;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -70,6 +77,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private static final int REQ_EDIT_GROUP = 1003;
 
     private static final int REQ_SCAN = 1004;
+    private static final int REQ_SAVE_FILE = 1005;
 
     /** Broadcast exchanged with the Xposed module running inside the source app. */
     static final String ACTION_PROBE = "io.blockman.totpull.action.PROBE";
@@ -141,11 +149,15 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     private final Handler _handler = new Handler(Looper.getMainLooper());
 
+    /** Pending file body for SAF ACTION_CREATE_DOCUMENT export save. */
+    private String _pendingSaveContent;
+
     /** scrypt can take seconds; never run it on the main thread. */
     private final ExecutorService _importIo = Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        AppCompatDelegate.setDefaultNightMode(AppPrefs.nightMode(this));
         super.onCreate(savedInstanceState);
 
         _store = new TotpStore(this);
@@ -156,6 +168,15 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         UiBridge.INSTANCE.setSortMode(ListPrefs.sortMode(this));
         UiBridge.INSTANCE.setSortDescending(ListPrefs.sortDescending(this));
         UiBridge.INSTANCE.setGroupMode(ListPrefs.groupMode(this));
+
+        UiBridge.INSTANCE.setThemeMode(AppPrefs.themeMode(this));
+        UiBridge.INSTANCE.setDynamicColor(AppPrefs.dynamicColor(this));
+        UiBridge.INSTANCE.setAmoledDark(AppPrefs.amoledDark(this));
+        UiBridge.INSTANCE.setHideCodes(AppPrefs.hideCodes(this));
+        UiBridge.INSTANCE.setNextCodePreview(AppPrefs.nextCodePreview(this));
+        UiBridge.INSTANCE.setSecureScreen(AppPrefs.secureScreen(this));
+        UiBridge.INSTANCE.setHapticFeedback(AppPrefs.hapticFeedback(this));
+        applySecureScreen(AppPrefs.secureScreen(this));
 
         // Swaps the View layout for Compose and binds this activity as the UiBridge.Host.
         AppUiKt.installUi(this, this);
@@ -361,11 +382,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     @Override
-    public void onRedetect() {
-        detectRoot(false);
-    }
-
-    @Override
     public void onOpenRootManager() {
         launchRootManager();
     }
@@ -387,8 +403,391 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     @Override
+    public void onClearVault() {
+        confirmClearVault();
+    }
+
+    @Override
     public void onPickLanguage() {
         showLanguageDialog();
+    }
+
+    // ---- Entry actions & batch operations ----
+
+    @Override
+    public void onTogglePin(TotpEntry entry) {
+        if (entry == null) {
+            return;
+        }
+        entry.pinned = !entry.pinned;
+        for (TotpEntry e : _entries) {
+            if (e.id.equals(entry.id)) {
+                e.pinned = entry.pinned;
+                break;
+            }
+        }
+        saveEntriesAsync();
+        UiBridge.INSTANCE.notifyDataChanged();
+    }
+
+    @Override
+    public void onEntryShareUri(TotpEntry entry) {
+        if (entry != null) {
+            shareText(entry.displayName(), entry.toOtpauthUri());
+        }
+    }
+
+    @Override
+    public void onEntryShareQr(TotpEntry entry) {
+        if (entry != null) {
+            shareQrImage(entry);
+        }
+    }
+
+    @Override
+    public void onEntryDeeplink(TotpEntry entry) {
+        if (entry != null) {
+            sendDeeplink(entry.toOtpauthUri());
+        }
+    }
+
+    @Override
+    public void onEntryCopySteamSecret(TotpEntry entry) {
+        if (entry != null) {
+            copySteamSecret(entry);
+        }
+    }
+
+    @Override
+    public void onEntryDelete(TotpEntry entry) {
+        if (entry == null) {
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.delete)
+                .setMessage(getString(R.string.delete_selected_message, 1))
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.delete, (d, w) -> {
+                    for (int i = _entries.size() - 1; i >= 0; i--) {
+                        if (_entries.get(i).id.equals(entry.id)) {
+                            _entries.remove(i);
+                            break;
+                        }
+                    }
+                    if (!_store.save(_entries)) {
+                        reload();
+                        toast(getString(R.string.probe_save_failed));
+                        return;
+                    }
+                    UiBridge.INSTANCE.notifyDataChanged();
+                })
+                .show();
+    }
+
+    @Override
+    public void onEntryMoveToFolder(TotpEntry entry, String folder) {
+        if (entry == null) {
+            return;
+        }
+        String target = folder == null ? "" : folder.trim();
+        entry.group = target;
+        for (TotpEntry e : _entries) {
+            if (e.id.equals(entry.id)) {
+                e.group = target;
+                break;
+            }
+        }
+        if (!_store.save(_entries)) {
+            reload();
+            toast(getString(R.string.probe_save_failed));
+            return;
+        }
+        UiBridge.INSTANCE.notifyDataChanged();
+    }
+
+    @Override
+    public void onBatchMoveToFolder(List<? extends TotpEntry> entries, String folder) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        String target = folder == null ? "" : folder.trim();
+        Set<String> ids = new HashSet<>();
+        for (TotpEntry e : entries) {
+            if (e != null && e.id != null) {
+                ids.add(e.id);
+            }
+        }
+        for (TotpEntry e : _entries) {
+            if (ids.contains(e.id)) {
+                e.group = target;
+            }
+        }
+        if (!_store.save(_entries)) {
+            reload();
+            toast(getString(R.string.probe_save_failed));
+            return;
+        }
+        UiBridge.INSTANCE.notifyDataChanged();
+    }
+
+    @Override
+    public void onBatchExport(List<? extends TotpEntry> entries) {
+        if (entries == null || entries.isEmpty()) {
+            toast(getString(R.string.export_empty));
+            return;
+        }
+        showExportFormatDialog(new ArrayList<>(entries));
+    }
+
+    @Override
+    public void onBatchDelete(List<? extends TotpEntry> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        Set<String> ids = new HashSet<>();
+        for (TotpEntry e : entries) {
+            if (e != null && e.id != null) {
+                ids.add(e.id);
+            }
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.action_delete_selected)
+                .setMessage(getString(R.string.delete_selected_message, ids.size()))
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.delete, (d, w) -> {
+                    for (int i = _entries.size() - 1; i >= 0; i--) {
+                        if (ids.contains(_entries.get(i).id)) {
+                            _entries.remove(i);
+                        }
+                    }
+                    if (!_store.save(_entries)) {
+                        reload();
+                        toast(getString(R.string.probe_save_failed));
+                        return;
+                    }
+                    UiBridge.INSTANCE.notifyDataChanged();
+                })
+                .show();
+    }
+
+    // ---- Vault maintenance & import hubs ----
+
+    @Override
+    public void onDeduplicateVault() {
+        Set<String> dupIds = CodesOrder.findDuplicateIds(_entries);
+        if (dupIds.isEmpty()) {
+            toast(getString(R.string.dedup_none));
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.dedup_confirm_title)
+                .setMessage(getString(R.string.dedup_confirm_message, dupIds.size()))
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.delete, (d, w) -> {
+                    int removed = 0;
+                    for (int i = _entries.size() - 1; i >= 0; i--) {
+                        if (dupIds.contains(_entries.get(i).id)) {
+                            _entries.remove(i);
+                            removed++;
+                        }
+                    }
+                    if (!_store.save(_entries)) {
+                        reload();
+                        toast(getString(R.string.probe_save_failed));
+                        return;
+                    }
+                    UiBridge.INSTANCE.notifyDataChanged();
+                    toast(getString(R.string.dedup_done, removed));
+                })
+                .show();
+    }
+
+    @Override
+    public void onDissolveFolder(String folderName) {
+        String target = folderName == null ? "" : folderName.trim();
+        if (target.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (TotpEntry entry : _entries) {
+            if (target.equals(folderOf(entry))) {
+                entry.group = "";
+                changed = true;
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        if (!_store.save(_entries)) {
+            reload();
+            toast(getString(R.string.probe_save_failed));
+            return;
+        }
+        UiBridge.INSTANCE.notifyDataChanged();
+    }
+
+    @Override
+    public void onImportFromApp(String packageName) {
+        ExtractTarget target = packageName == null ? null : findTarget(packageName);
+        if (target != null) {
+            startProbe(target);
+        }
+    }
+
+    @Override
+    public void onImportScan() {
+        scanQr();
+    }
+
+    @Override
+    public void onImportClipboard() {
+        importFromClipboard();
+    }
+
+    @Override
+    public void onImportFile() {
+        openFilePicker();
+    }
+
+    @Override
+    public void onImportManual() {
+        openEditor(null);
+    }
+
+    @Override
+    public void onCancelPendingProbe() {
+        _pendingProbe = null;
+        _handler.removeCallbacks(_probeTimeout);
+        ProbeReceiver.clearPending(this);
+        UiBridge.INSTANCE.setPendingProbeLabel(null);
+    }
+
+    // ---- Appearance, privacy & behavior settings ----
+
+    @Override
+    public void onThemeModeChanged(String mode) {
+        AppPrefs.setThemeMode(this, mode);
+        UiBridge.INSTANCE.setThemeMode(AppPrefs.themeMode(this));
+        AppCompatDelegate.setDefaultNightMode(AppPrefs.nightMode(this));
+    }
+
+    @Override
+    public void onDynamicColorChanged(boolean enabled) {
+        AppPrefs.setDynamicColor(this, enabled);
+        UiBridge.INSTANCE.setDynamicColor(enabled);
+    }
+
+    @Override
+    public void onAmoledDarkChanged(boolean enabled) {
+        AppPrefs.setAmoledDark(this, enabled);
+        UiBridge.INSTANCE.setAmoledDark(enabled);
+    }
+
+    @Override
+    public void onHideCodesChanged(boolean enabled) {
+        AppPrefs.setHideCodes(this, enabled);
+        UiBridge.INSTANCE.setHideCodes(enabled);
+    }
+
+    @Override
+    public void onNextCodePreviewChanged(boolean enabled) {
+        AppPrefs.setNextCodePreview(this, enabled);
+        UiBridge.INSTANCE.setNextCodePreview(enabled);
+    }
+
+    @Override
+    public void onSecureScreenChanged(boolean enabled) {
+        AppPrefs.setSecureScreen(this, enabled);
+        UiBridge.INSTANCE.setSecureScreen(enabled);
+        applySecureScreen(enabled);
+    }
+
+    @Override
+    public void onHapticFeedbackChanged(boolean enabled) {
+        AppPrefs.setHapticFeedback(this, enabled);
+        UiBridge.INSTANCE.setHapticFeedback(enabled);
+    }
+
+    private void applySecureScreen(boolean enabled) {
+        if (enabled) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
+    private void saveEntriesAsync() {
+        final List<TotpEntry> snapshot = new ArrayList<>(_entries);
+        _importIo.execute(() -> _store.save(snapshot));
+    }
+
+    // ---- Metadata & capabilities ----
+
+    @Override
+    public List<ExtractTargetInfo> extractTargets() {
+        List<ExtractTargetInfo> out = new ArrayList<>(EXTRACT_TARGETS.length);
+        for (ExtractTarget target : EXTRACT_TARGETS) {
+            boolean supportsRoot = AEGIS_PACKAGE.equals(target.packageName)
+                    || AZURE_PACKAGE.equals(target.packageName);
+            out.add(new ExtractTargetInfo(
+                    target.packageName,
+                    target.label(this),
+                    isInstalled(target.packageName),
+                    supportsRoot));
+        }
+        return out;
+    }
+
+    @Override
+    public String appVersionName() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "" : v;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    @Override
+    public List<String> supportedAppLabels() {
+        List<String> labels = new ArrayList<>(EXTRACT_TARGETS.length);
+        for (ExtractTarget target : EXTRACT_TARGETS) {
+            labels.add(target.label(this));
+        }
+        return labels;
+    }
+
+    private Set<String> existingVaultKeys() {
+        Set<String> keys = new HashSet<>(_entries.size());
+        for (TotpEntry e : _entries) {
+            keys.add(e.key());
+        }
+        return keys;
+    }
+
+    private void confirmClearVault() {
+        boolean corrupted = _store != null && _store.readFailed();
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.clear_vault_title)
+                .setMessage(corrupted
+                        ? R.string.clear_vault_message_corrupted : R.string.clear_vault_message)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.clear_vault_confirm, (d, w) -> {
+                    if (_store == null || !_store.clear()) {
+                        toast(getString(R.string.clear_vault_failed));
+                        return;
+                    }
+                    _entries.clear();
+                    _vaultWarnShown = false;
+                    UiBridge.INSTANCE.clearFilters();
+                    UiBridge.INSTANCE.setVaultReadFailed(false);
+                    UiBridge.INSTANCE.notifyDataChanged();
+                    toast(getString(R.string.clear_vault_done));
+                })
+                .show();
     }
 
     /**
@@ -420,6 +819,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     protected void onDestroy() {
         _pendingProbe = null;
         _handler.removeCallbacks(_probeTimeout);
+        UiBridge.INSTANCE.setPendingProbeLabel(null);
         _importIo.shutdownNow();
         super.onDestroy();
     }
@@ -521,7 +921,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         }
         _entries.clear();
         _entries.addAll(_store.load());
-        if (_store.readFailed() && !_vaultWarnShown) {
+        boolean failed = _store.readFailed();
+        UiBridge.INSTANCE.setVaultReadFailed(failed);
+        if (failed && !_vaultWarnShown) {
             _vaultWarnShown = true;
             toast(getString(R.string.probe_vault_unreadable));
         }
@@ -596,7 +998,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         single.add(entry);
         TransferManagerDialog.show(this, getString(R.string.transfer_import_title),
                 getString(R.string.transfer_summary_import, 1, source),
-                single, false, null, selected -> {
+                single, false, null, existingVaultKeys(), null, selected -> {
                     if (!selected.isEmpty()) {
                         insertEntry(entry);
                     }
@@ -723,12 +1125,21 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     /** Puts the Bitwarden-style steam:// key on the clipboard for manual pasting. */
     private void copySteamSecret(TotpEntry entry) {
+        copySensitiveText("TOTP", "steam://" + TotpGenerator.canonicalSecret(entry.secret));
+        toast(getString(R.string.steam_secret_copied));
+    }
+
+    private void copySensitiveText(String label, String text) {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("TOTP",
-                    "steam://" + TotpGenerator.canonicalSecret(entry.secret)));
+            ClipData clip = ClipData.newPlainText(label, text);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                clip.getDescription().setExtras(extras);
+            }
+            cm.setPrimaryClip(clip);
         }
-        toast(getString(R.string.steam_secret_copied));
     }
 
     private void shareText(String subject, String text) {
@@ -758,8 +1169,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     private void showExportFormatDialog(List<TotpEntry> candidates) {
         String[] formats = {
-                getString(R.string.export_otpauth),
+                getString(R.string.export_aegis_encrypted),
                 getString(R.string.export_aegis),
+                getString(R.string.export_otpauth),
                 getString(R.string.export_deeplink),
                 getString(R.string.export_qr),
         };
@@ -768,7 +1180,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 .setItems(formats, (d, which) -> {
                     // Google migration (deep link / QR) has no Steam representation; otpauth
                     // text and Aegis JSON carry everything we can generate a code for.
-                    boolean migration = which == 2 || which == 3;
+                    boolean migration = which == 3 || which == 4;
                     java.util.Set<TotpEntry> unsupported = new LinkedHashSet<>();
                     int supported = 0;
                     for (TotpEntry e : candidates) {
@@ -801,15 +1213,16 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             return;
         }
         try {
+            String subject = getString(R.string.export_subject, selected.size());
             if (which == 0) {
-                shareExport("text/plain",
-                        getString(R.string.export_subject, selected.size()),
-                        io.blockman.totpull.format.ExportEngine.toOtpauthText(selected));
+                promptEncryptedAegisExport(selected, subject);
             } else if (which == 1) {
-                shareExport("application/json",
-                        getString(R.string.export_subject, selected.size()),
-                        io.blockman.totpull.format.ExportEngine.toAegisJson(selected));
+                String json = io.blockman.totpull.format.ExportEngine.toAegisJson(selected);
+                offerSaveOrShare("application/json", "totpull-aegis.json", subject, json);
             } else if (which == 2) {
+                String text = io.blockman.totpull.format.ExportEngine.toOtpauthText(selected);
+                offerSaveOrShare("text/plain", "totpull-otpauth.txt", subject, text);
+            } else if (which == 3) {
                 shareDeeplink(selected);
             } else {
                 showMigrationQrDialog(selected);
@@ -818,6 +1231,85 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             android.util.Log.e("TOTPull", "export failed", e);
             toast(getString(R.string.export_failed) + "：" + e.getMessage());
         }
+    }
+
+    private void promptEncryptedAegisExport(List<TotpEntry> selected, String subject) {
+        View view = getLayoutInflater().inflate(R.layout.dialog_aegis_password, null);
+        EditText input = view.findViewById(R.id.aegis_password);
+        input.setHint(R.string.export_password_hint);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.export_password_title)
+                .setView(view)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    String typed = input.getText() == null ? "" : input.getText().toString();
+                    if (typed.isEmpty()) {
+                        toast(getString(R.string.export_password_empty));
+                        return;
+                    }
+                    char[] password = typed.toCharArray();
+                    encryptAndExportAegis(selected, password, subject);
+                })
+                .show();
+    }
+
+    private void encryptAndExportAegis(List<TotpEntry> selected, char[] password, String subject) {
+        View progressView = getLayoutInflater().inflate(R.layout.dialog_aegis_working, null);
+        final androidx.appcompat.app.AlertDialog progress = new MaterialAlertDialogBuilder(this)
+                .setView(progressView)
+                .setCancelable(false)
+                .show();
+
+        _importIo.execute(() -> {
+            String encrypted = null;
+            Exception error = null;
+            try {
+                encrypted = io.blockman.totpull.format.ExportEngine
+                        .toEncryptedAegisJson(selected, password);
+            } catch (Exception e) {
+                error = e;
+            } finally {
+                Arrays.fill(password, '\0');
+            }
+            final String body = encrypted;
+            final Exception failure = error;
+            runOnUiThread(() -> {
+                if (progress.isShowing()) {
+                    progress.dismiss();
+                }
+                if (body != null) {
+                    offerSaveOrShare("application/json", "totpull-aegis-encrypted.json",
+                            subject, body);
+                } else {
+                    android.util.Log.e("TOTPull", "encrypted export failed", failure);
+                    toast(getString(R.string.export_failed)
+                            + (failure == null ? "" : "：" + failure.getMessage()));
+                }
+            });
+        });
+    }
+
+    private void offerSaveOrShare(String mime, String filename, String subject, String body) {
+        String[] actions = {
+                getString(R.string.export_save_file),
+                getString(R.string.export_share),
+        };
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.export_title)
+                .setItems(actions, (d, which) -> {
+                    if (which == 0) {
+                        _pendingSaveContent = body;
+                        Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                        create.addCategory(Intent.CATEGORY_OPENABLE);
+                        create.setType(mime);
+                        create.putExtra(Intent.EXTRA_TITLE, filename);
+                        startActivityForResult(create, REQ_SAVE_FILE);
+                    } else {
+                        shareExport(mime, subject, body);
+                    }
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
     }
 
     private void shareExport(String mime, String subject, String body) {
@@ -1019,8 +1511,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         entry.usageCount = entry.usageCount + 1;
         entry.lastUsedAt = System.currentTimeMillis();
 
-        List<TotpEntry> current = _store.load();
-        for (TotpEntry e : current) {
+        for (TotpEntry e : _entries) {
             if (e.id.equals(entry.id)) {
                 e.counter = entry.counter;
                 e.usageCount = entry.usageCount;
@@ -1028,17 +1519,14 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 break;
             }
         }
-        _store.save(current);
+        saveEntriesAsync();
 
         String code = TotpGenerator.generate(entry);
         if (code.isEmpty()) {
             toast(getString(R.string.unsupported_type));
             return;
         }
-        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("TOTP", code));
-        }
+        copySensitiveText("TOTP", code);
         UiBridge.INSTANCE.markCopied(entry.id);
         UiBridge.INSTANCE.notifyDataChanged();
         toast(getString(R.string.copied, TotpGenerator.format(code, entry.isSteam())));
@@ -1191,10 +1679,17 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     /** Only root can answer this; without it we leave {@link #_moduleReady} unknown. */
     private void refreshModuleStateBlocking() {
-        if (Capabilities.hasRoot(this)) {
-            // Reading the body settles both questions at once: is there a snapshot, and can we
-            // actually get at it. A separate existence check would just be a second su round trip.
-            setModuleReady(Capabilities.readSnapshot(this, Capabilities.RIOT_PACKAGE) != null);
+        if (!Capabilities.hasRoot(this)) {
+            return;
+        }
+        for (ExtractTarget target : EXTRACT_TARGETS) {
+            if (Capabilities.readSnapshot(this, target.packageName) != null) {
+                setModuleReady(Boolean.TRUE);
+                return;
+            }
+        }
+        if (!Boolean.TRUE.equals(_moduleReady)) {
+            setModuleReady(Boolean.FALSE);
         }
     }
 
@@ -1213,13 +1708,14 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             _pendingProbe = null;
             _handler.removeCallbacks(_probeTimeout);
             ProbeReceiver.clearPending(this);
+            UiBridge.INSTANCE.setPendingProbeLabel(null);
             setModuleReady(Boolean.TRUE);
             reload();
 
             String source = summarizeSources(incoming);
             TransferManagerDialog.show(this, getString(R.string.transfer_import_title),
                     getString(R.string.transfer_summary_import, incoming.size(), source),
-                    incoming, false, null, selected -> {
+                    incoming, false, null, existingVaultKeys(), null, selected -> {
                         if (selected.isEmpty()) {
                             return;
                         }
@@ -1245,6 +1741,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             _pendingProbe = null;
             _handler.removeCallbacks(_probeTimeout);
             ProbeReceiver.clearPending(this);
+            UiBridge.INSTANCE.setPendingProbeLabel(null);
 
             boolean ok = report.optBoolean("ok", false);
             boolean duplicate = report.optBoolean("duplicate", false);
@@ -1280,6 +1777,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             String label = _pendingProbe == null ? "Riot Mobile" : _pendingProbe.label(this);
             _pendingProbe = null;
             _handler.removeCallbacks(_probeTimeout);
+            UiBridge.INSTANCE.setPendingProbeLabel(null);
             new MaterialAlertDialogBuilder(this)
                     .setTitle(R.string.report_title)
                     .setMessage(getString(R.string.report_timeout, label))
@@ -1517,7 +2015,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         // the broadcast probe would only pull the same batch again.
         TransferManagerDialog.show(this, getString(R.string.transfer_import_title),
                 getString(R.string.transfer_summary_import, incoming.size(), target.label(this)),
-                incoming, false, null, selected -> {
+                incoming, false, null, existingVaultKeys(), null, selected -> {
                     if (selected.isEmpty()) {
                         return;
                     }
@@ -1565,6 +2063,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     /** Launches the source app and starts asking it for the seed. */
     private void startProbeRound(ExtractTarget target) {
+        UiBridge.INSTANCE.setPendingProbeLabel(target.label(this));
         toast(getString(R.string.probe_go_hint, target.label(this)));
 
         launchTarget(target);
@@ -1607,7 +2106,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     /** Stops waiting quietly. The dialog itself is driven by the pending timestamp on resume. */
-    private final Runnable _probeTimeout = () -> _pendingProbe = null;
+    private final Runnable _probeTimeout = () -> {
+        _pendingProbe = null;
+        UiBridge.INSTANCE.setPendingProbeLabel(null);
+    };
 
     /**
      * Wakes the source app so its module can answer. The launch intent returned by
@@ -1673,9 +2175,49 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             importFromUri(data.getData());
             return;
         }
+        if (requestCode == REQ_SAVE_FILE) {
+            final String content = _pendingSaveContent;
+            _pendingSaveContent = null;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null
+                    && content != null) {
+                final Uri targetUri = data.getData();
+                _importIo.execute(() -> {
+                    boolean saved = false;
+                    try (OutputStream os = getContentResolver().openOutputStream(targetUri)) {
+                        if (os != null) {
+                            os.write(content.getBytes(StandardCharsets.UTF_8));
+                            os.flush();
+                            saved = true;
+                        }
+                    } catch (Exception e) {
+                        android.util.Log.e("TOTPull", "save export failed", e);
+                    }
+                    final boolean ok = saved;
+                    runOnUiThread(() -> toast(getString(ok
+                            ? R.string.export_saved : R.string.export_failed)));
+                });
+            }
+            return;
+        }
         if (requestCode == REQ_EDIT_GROUP && resultCode == RESULT_OK
                 && data != null) {
             String pkg = data.getStringExtra(EditGroupActivity.EXTRA_PACKAGE);
+            if (data.getBooleanExtra(EditGroupActivity.EXTRA_EXPORT_GROUP, false)) {
+                String targetPkg = pkg == null ? "" : pkg;
+                List<TotpEntry> groupEntries = new ArrayList<>();
+                for (TotpEntry e : _entries) {
+                    String rowKey = e.sourcePackage == null ? "" : e.sourcePackage;
+                    if (rowKey.equals(targetPkg)) {
+                        groupEntries.add(e);
+                    }
+                }
+                if (groupEntries.isEmpty()) {
+                    toast(getString(R.string.group_export_empty));
+                } else {
+                    showExportFormatDialog(groupEntries);
+                }
+                return;
+            }
             ExtractTarget target = pkg == null ? null : findTarget(pkg);
             if (target != null) {
                 // Re-import from the source app; the probe flow owns the dialogs from here.
@@ -1742,7 +2284,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         final String afterHint = hint.toString();
         TransferManagerDialog.show(this, getString(R.string.transfer_import_title),
                 getString(R.string.transfer_summary_import, result.entries.size(), formatLabel),
-                result.entries, false, null,
+                result.entries, false, null, existingVaultKeys(), result.warnings,
                 selected -> saveImported(selected, formatLabel, afterHint));
     }
 

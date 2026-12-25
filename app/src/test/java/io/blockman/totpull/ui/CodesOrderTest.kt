@@ -146,6 +146,66 @@ class CodesOrderTest {
         assertEquals("n:Work", flat)
     }
 
+    @Test
+    fun pinnedEntriesFloatToTopAcrossAllSortModesIncludingCustom() {
+        val a = entry("Alpha", "a", "com.a", usageCount = 10, lastUsed = 500, pinned = false)
+        val zPinned = entry("Zed", "z", "com.a", usageCount = 0, lastUsed = 0, pinned = true)
+        val mPinned = entry("Mid", "m", "com.a", usageCount = 1, lastUsed = 100, pinned = true)
+        val b = entry("Beta", "b", "com.a", usageCount = 5, lastUsed = 300, pinned = false)
+        val input = listOf(a, zPinned, mPinned, b)
+
+        // Custom preserves relative order within pinned and within unpinned.
+        val custom = CodesOrder.displayOrder(input, UiBridge.SORT_CUSTOM, false, UiBridge.GROUP_NONE)
+        assertEquals(listOf(zPinned, mPinned, a, b), custom)
+
+        // Name sort puts pinned first (sorted by name), then unpinned (sorted by name).
+        val byName = CodesOrder.displayOrder(input, UiBridge.SORT_NAME, false, UiBridge.GROUP_NONE)
+        assertEquals(listOf(mPinned, zPinned, a, b), byName)
+
+        // Recent sort puts pinned first (sorted by recency), then unpinned.
+        val byRecent = CodesOrder.displayOrder(input, UiBridge.SORT_RECENT, true, UiBridge.GROUP_NONE)
+        assertEquals(listOf(mPinned, zPinned, a, b), byRecent)
+
+        // Usage sort puts pinned first (sorted by usage), then unpinned.
+        val byUsage = CodesOrder.displayOrder(input, UiBridge.SORT_USAGE, true, UiBridge.GROUP_NONE)
+        assertEquals(listOf(mPinned, zPinned, a, b), byUsage)
+    }
+
+    @Test
+    fun pinnedEntriesFloatToTopInsideEachSection() {
+        val a1 = entry("Alpha", "a", "com.a", pinned = false)
+        val a2 = entry("Zed", "z", "com.a", pinned = true)
+        val b1 = entry("Beta", "b", "com.b", pinned = false)
+        val b2 = entry("Yolo", "y", "com.b", pinned = true)
+        val order = CodesOrder.displayOrder(
+            listOf(a1, a2, b1, b2),
+            UiBridge.SORT_NAME,
+            false,
+            UiBridge.GROUP_SOURCE
+        )
+        assertEquals(listOf(a2, a1, b2, b1), order)
+    }
+
+    @Test
+    fun findDuplicateIdsKeepsFirstOrMostUsedCopyPerKey() {
+        val secret1 = "JBSWY3DPEHPK3PXP"
+        val secret2 = "NB2W45DFOIZA===="
+
+        val unique = entry("GitHub", "u", "com.a", secret = secret2)
+        val dupFirst = entry("Google", "me@example.com", "com.a", secret = secret1, usageCount = 1, lastUsed = 10)
+        val dupMostUsed = entry("Google", "me@example.com", "com.b", secret = secret1, usageCount = 5, lastUsed = 5)
+        val dupUnused = entry("Google", "me@example.com", "com.c", secret = secret1, usageCount = 0, lastUsed = 0)
+
+        val tieFirst = entry("Slack", "work", "com.a", secret = secret1, usageCount = 2, lastUsed = 20)
+        val tieSecond = entry("Slack", "work", "com.b", secret = secret1, usageCount = 2, lastUsed = 20)
+
+        val duplicates = CodesOrder.findDuplicateIds(
+            listOf(unique, dupFirst, dupMostUsed, dupUnused, tieFirst, tieSecond)
+        )
+
+        assertEquals(setOf(dupFirst.id, dupUnused.id, tieSecond.id), duplicates)
+    }
+
     private fun entry(
         issuer: String,
         name: String,
@@ -154,7 +214,9 @@ class CodesOrderTest {
         group: String = "",
         lastUsed: Long = 0,
         usageCount: Int = 0,
-        type: String = TotpEntry.TYPE_TOTP
+        type: String = TotpEntry.TYPE_TOTP,
+        pinned: Boolean = false,
+        secret: String = ""
     ): TotpEntry {
         val entry = TotpEntry()
         entry.issuer = issuer
@@ -165,6 +227,8 @@ class CodesOrderTest {
         entry.lastUsedAt = lastUsed
         entry.usageCount = usageCount
         entry.type = type
+        entry.pinned = pinned
+        entry.secret = secret
         return entry
     }
 }

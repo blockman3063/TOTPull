@@ -1,12 +1,13 @@
 package io.blockman.totpull.format;
 
-import android.util.Base64;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.UUID;
 
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
@@ -43,7 +44,89 @@ public final class AegisVault {
         }
     }
 
+    private static final int SCRYPT_N = 32768;
+    private static final int SCRYPT_R = 8;
+    private static final int SCRYPT_P = 1;
+    private static final int KEY_LEN = 32;
+    private static final int NONCE_LEN = 12;
+    private static final int TAG_LEN = 16;
+
     private AegisVault() {
+    }
+
+    /**
+     * Encrypts an Aegis inner {@code db} JSON string into an Aegis v1 encrypted vault JSON
+     * document protected by a single scrypt password slot (N=32768, r=8, p=1, dkLen=32) and
+     * AES-256-GCM (128-bit tag).
+     */
+    public static String encrypt(String dbJson, char[] password) throws AegisException {
+        if (dbJson == null || password == null) {
+            throw new AegisException(Reason.BAD_FORMAT, "missing db json or password", null);
+        }
+        SecureRandom rng = new SecureRandom();
+        byte[] master = new byte[KEY_LEN];
+        byte[] salt = new byte[KEY_LEN];
+        byte[] slotNonce = new byte[NONCE_LEN];
+        byte[] dbNonce = new byte[NONCE_LEN];
+        byte[] wrapping = null;
+        try {
+            rng.nextBytes(master);
+            rng.nextBytes(salt);
+            rng.nextBytes(slotNonce);
+            rng.nextBytes(dbNonce);
+
+            wrapping = Scrypt.derive(password, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P, KEY_LEN);
+            byte[] wrappedMaster = gcmEncrypt(wrapping, slotNonce, master);
+            byte[] slotCipher = Arrays.copyOfRange(wrappedMaster, 0, wrappedMaster.length - TAG_LEN);
+            byte[] slotTag = Arrays.copyOfRange(wrappedMaster, wrappedMaster.length - TAG_LEN,
+                    wrappedMaster.length);
+
+            byte[] dbEncrypted = gcmEncrypt(master, dbNonce, dbJson.getBytes(StandardCharsets.UTF_8));
+            byte[] dbCipher = Arrays.copyOfRange(dbEncrypted, 0, dbEncrypted.length - TAG_LEN);
+            byte[] dbTag = Arrays.copyOfRange(dbEncrypted, dbEncrypted.length - TAG_LEN,
+                    dbEncrypted.length);
+
+            JSONObject keyParams = new JSONObject();
+            keyParams.put("nonce", toHex(slotNonce));
+            keyParams.put("tag", toHex(slotTag));
+
+            JSONObject slot = new JSONObject();
+            slot.put("type", 1);
+            slot.put("uuid", UUID.randomUUID().toString());
+            slot.put("key", toHex(slotCipher));
+            slot.put("key_params", keyParams);
+            slot.put("n", SCRYPT_N);
+            slot.put("r", SCRYPT_R);
+            slot.put("p", SCRYPT_P);
+            slot.put("salt", toHex(salt));
+            slot.put("repaired", true);
+
+            JSONArray slots = new JSONArray();
+            slots.put(slot);
+
+            JSONObject dbParams = new JSONObject();
+            dbParams.put("nonce", toHex(dbNonce));
+            dbParams.put("tag", toHex(dbTag));
+
+            JSONObject header = new JSONObject();
+            header.put("slots", slots);
+            header.put("params", dbParams);
+
+            JSONObject root = new JSONObject();
+            root.put("version", 1);
+            root.put("header", header);
+            root.put("db", toBase64(dbCipher));
+            return root.toString(2);
+        } catch (AegisException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AegisException(Reason.BAD_FORMAT, "failed to encrypt Aegis vault", e);
+        } finally {
+            Arrays.fill(master, (byte) 0);
+            if (wrapping != null) {
+                Arrays.fill(wrapping, (byte) 0);
+            }
+        }
     }
 
     /**
@@ -193,11 +276,19 @@ public final class AegisVault {
         }
     }
 
+    /** Java's GCM emits ciphertext||tag; Aegis stores the tag separately. */
+    private static byte[] gcmEncrypt(byte[] key, byte[] nonce, byte[] plain) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"),
+                new GCMParameterSpec(TAG_LEN * 8, nonce));
+        return cipher.doFinal(plain);
+    }
+
     /** Java's GCM takes ciphertext||tag; Aegis stores the tag separately. */
     private static byte[] gcmDecrypt(byte[] key, byte[] nonce, byte[] input) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
-                new GCMParameterSpec(128, nonce));
+                new GCMParameterSpec(TAG_LEN * 8, nonce));
         return cipher.doFinal(input);
     }
 
@@ -215,7 +306,22 @@ public final class AegisVault {
     }
 
     private static byte[] fromBase64(String value) {
-        return Base64.decode(value, Base64.DEFAULT);
+        return Base64.getMimeDecoder().decode(value);
+    }
+
+    private static String toBase64(byte[] data) {
+        return Base64.getEncoder().encodeToString(data);
+    }
+
+    private static String toHex(byte[] data) {
+        char[] hex = "0123456789abcdef".toCharArray();
+        char[] out = new char[data.length * 2];
+        for (int i = 0; i < data.length; i++) {
+            int v = data[i] & 0xff;
+            out[i * 2] = hex[v >>> 4];
+            out[i * 2 + 1] = hex[v & 0x0f];
+        }
+        return new String(out);
     }
 
     private static byte[] fromHex(String hex) {

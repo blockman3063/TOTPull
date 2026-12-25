@@ -12,9 +12,12 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
 
+import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
@@ -59,6 +62,21 @@ public final class TransferManagerDialog {
     public static void show(AppCompatActivity activity, String title, String summary,
                             List<TotpEntry> entries, boolean isExport,
                             java.util.Set<TotpEntry> unsupported, Callback callback) {
+        show(activity, title, summary, entries, isExport, unsupported, null, null, callback);
+    }
+
+    /**
+     * @param existingKeys optional set of {@link TotpEntry#key()} already present in the vault;
+     *                     when provided on import, matching rows are badged as already in vault,
+     *                     unticked by default, and a "New only" quick toggle is shown
+     * @param warnings     optional import warnings to surface as a compact summary line
+     */
+    public static void show(AppCompatActivity activity, String title, String summary,
+                            List<TotpEntry> entries, boolean isExport,
+                            java.util.Set<TotpEntry> unsupported,
+                            @Nullable java.util.Set<String> existingKeys,
+                            @Nullable List<String> warnings,
+                            Callback callback) {
         View view = LayoutInflater.from(activity)
                 .inflate(R.layout.dialog_transfer_manager, null);
         TextView summaryView = view.findViewById(R.id.tm_summary);
@@ -70,6 +88,17 @@ public final class TransferManagerDialog {
         ScrollView scroll = view.findViewById(R.id.tm_scroll);
         summaryView.setText(summary);
 
+        if (warnings != null && !warnings.isEmpty() && view instanceof LinearLayout) {
+            TextView warnView = new TextView(activity);
+            warnView.setText(activity.getString(R.string.transfer_warnings, warnings.size()));
+            warnView.setTextSize(12f);
+            warnView.setTextColor(ContextCompat.getColor(activity, R.color.accent));
+            LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            warnLp.topMargin = Math.round(4 * activity.getResources().getDisplayMetrics().density);
+            ((LinearLayout) view).addView(warnView, 1, warnLp);
+        }
+
         // mOTP / Yandex entries are disabled app-wide and never listed anywhere, so they
         // cannot be picked for a transfer either.
         final List<TotpEntry> shown = new ArrayList<>();
@@ -80,11 +109,18 @@ public final class TransferManagerDialog {
         }
         java.util.Set<TotpEntry> blocked =
                 unsupported == null ? java.util.Collections.emptySet() : unsupported;
+        java.util.Set<String> existing = (!isExport && existingKeys != null)
+                ? existingKeys : java.util.Collections.emptySet();
+        boolean hasExisting = false;
         // Tick state keyed by entry, independent of what is currently rendered; blocked
-        // entries stay unticked forever.
+        // entries stay unticked forever, and entries already in the vault start unticked.
         final Map<TotpEntry, Boolean> checked = new HashMap<>();
         for (TotpEntry entry : shown) {
-            checked.put(entry, !blocked.contains(entry));
+            boolean alreadyInVault = !existing.isEmpty() && existing.contains(entry.key());
+            if (alreadyInVault) {
+                hasExisting = true;
+            }
+            checked.put(entry, !blocked.contains(entry) && !alreadyInVault);
         }
         final AlertDialog[] holder = new AlertDialog[1];
         // Guards against listener loops: setChecked() on the rows re-fires their listeners,
@@ -151,8 +187,12 @@ public final class TransferManagerDialog {
                 name.setText(account.isEmpty() || account.equals(display)
                         ? display : display + " · " + account);
                 String source = entry.displaySource();
+                boolean alreadyInVault = !existing.isEmpty() && existing.contains(entry.key());
                 meta.setText(typeLabel(activity, entry)
                         + (source.isEmpty() ? "" : " · " + source)
+                        + (alreadyInVault
+                                ? " · " + activity.getString(R.string.transfer_already_in_vault)
+                                : "")
                         + (ok ? "" : activity.getString(R.string.transfer_mode_unsupported)));
 
                 if (ok) {
@@ -197,6 +237,22 @@ public final class TransferManagerDialog {
             rebuildRows.run();
             syncHead.run();
         });
+        if (hasExisting && invert.getParent() instanceof LinearLayout) {
+            MaterialButton newOnly = new MaterialButton(activity, null,
+                    com.google.android.material.R.attr.borderlessButtonStyle);
+            newOnly.setText(R.string.transfer_new_only);
+            newOnly.setMinWidth(0);
+            newOnly.setOnClickListener(v -> {
+                for (TotpEntry entry : shown) {
+                    if (!blocked.contains(entry)) {
+                        checked.put(entry, !existing.contains(entry.key()));
+                    }
+                }
+                rebuildRows.run();
+                syncHead.run();
+            });
+            ((LinearLayout) invert.getParent()).addView(newOnly);
+        }
         searchInput.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {

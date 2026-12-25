@@ -95,7 +95,7 @@
     <string name="probe_not_running">模块只在目标应用运行的时候才能读到数据，而 Android 会把发往后台应用的广播延后，所以需要把它叫到前台一次。\n\n点下面的按钮打开它，然后立刻切回本应用，导入会自动继续。\n\n如果该应用有分身，请打开你实际登录的那一个。</string>
     <string name="probe_wake_open">去打开</string>
     <string name="probe_parse_failed">读到的数据无法识别</string>
-    <string name="probe_vault_unreadable">保险库读不出来，内容已无法恢复。为了不覆盖，已停止写入；在系统设置里清除本应用数据即可重来。</string>
+    <string name="probe_vault_unreadable">保险库无法解密，内容已无法恢复。为避免覆盖已停止写入，可点击清除保险库以重新开始。</string>
     <string name="probe_save_failed">保险库写入失败</string>
     <string name="probe_go_hint">在 %1$s 里打开一次验证码，读到后会自动返回</string>
 
@@ -211,7 +211,7 @@
     <string name="row_root_denied">未授予</string>
     <string name="row_root_timeout">无响应</string>
     <string name="row_root_unknown">未检测</string>
-    <string name="row_lsposed">Lsposed</string>
+    <string name="row_lsposed">LSPosed</string>
     <string name="row_lsposed_on">已就绪</string>
     <string name="row_lsposed_off">未就绪</string>
 
@@ -224,6 +224,15 @@
     <string name="row_fast">快速通道</string>
 
     <string name="row_export">导出全部</string>
+    <string name="row_clear_vault">清除保险库</string>
+    <string name="clear_vault_title">清除保险库</string>
+    <string name="clear_vault_message">确定永久清除 TOTPull 中保存的全部验证码？此操作无法撤销。</string>
+    <string name="clear_vault_message_corrupted">当前保险库文件无法解密且无法恢复。清除后将重置保险库，之后即可重新导入验证码。</string>
+    <string name="clear_vault_confirm">清除</string>
+    <string name="clear_vault_done">保险库已清除</string>
+    <string name="clear_vault_failed">清除保险库失败</string>
+    <string name="vault_unreadable_title">保险库无法读取</string>
+    <string name="vault_unreadable_action">清除并重置保险库</string>
     <string name="export_title">导出全部</string>
     <string name="export_otpauth">otpauth 链接</string>
     <string name="export_aegis">Aegis JSON</string>
@@ -328,4 +337,69 @@
     <string name="scan_page_pending">第 %1$d 页 ·</string>
     <string name="scan_batch_status">%1$d 条 · %2$d/%3$d 页</string>
     <string name="scan_import_direct">直接导入</string>
+
+    <!-- 导航与设置 -->
+    <string name="nav_settings">设置</string>
+    <string name="settings_appearance">外观</string>
+    <string name="settings_theme">主题</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_dynamic_color">动态取色</string>
+    <string name="settings_amoled_dark">AMOLED 纯黑</string>
+    <string name="settings_privacy">隐私与显示</string>
+    <string name="settings_secure_screen">禁止截屏</string>
+    <string name="settings_hide_codes">默认隐藏验证码</string>
+    <string name="settings_next_code">预览下一码</string>
+    <string name="settings_haptic">触感反馈</string>
+    <string name="settings_data_backup">数据与备份</string>
+
+    <!-- 多选与卡片操作 -->
+    <string name="multiselect_count">已选 %1$d 项</string>
+    <string name="action_pin">置顶</string>
+    <string name="action_unpin">取消置顶</string>
+    <string name="action_move_folder">移至分组</string>
+    <string name="action_edit">编辑</string>
+    <string name="action_copy_code">复制验证码</string>
+    <string name="action_delete_selected">删除所选</string>
+    <string name="delete_selected_message">确定删除选中的 %1$d 条验证码？</string>
+    <string name="next_code_label">下一码 %1$s</string>
+    <string name="tap_to_reveal">点击显示</string>
+
+    <!-- 保险库工具与传输 -->
+    <string name="vault_tools_title">保险库工具</string>
+    <string name="tool_deduplicate">查找并清理重复项</string>
+    <string name="tool_manage_folders">管理分组</string>
+    <string name="dedup_none">未发现重复条目</string>
+    <string name="dedup_confirm_title">清理重复条目</string>
+    <string name="dedup_confirm_message">发现 %1$d 条重复条目（服务商、账号与密钥完全相同），确定清理？</string>
+    <string name="dedup_done">已清理 %1$d 条重复条目</string>
+    <string name="transfer_already_in_vault">已在保险库</string>
+    <string name="transfer_new_only">仅选新增</string>
+    <string name="transfer_warnings">%1$d 条跳过或异常</string>
+    <string name="export_aegis_encrypted">Aegis 加密 JSON</string>
+    <string name="export_save_file">保存到文件</string>
+    <string name="export_share">分享</string>
+    <string name="export_password_title">加密备份</string>
+    <string name="export_password_hint">设置备份密码</string>
+    <string name="export_password_empty">密码不能为空</string>
+    <string name="export_saved">备份已保存</string>
+    <string name="probe_waiting_banner">正在等待 %1$s 返回…</string>
+    <string name="probe_cancel">取消</string>
+    <string name="app_not_installed">未安装</string>
+    <string name="folders_empty">还没有分组</string>
+    <string name="folder_new">新建分组</string>
+    <string name="folder_dissolve">解散分组</string>
+
+    <!-- 扫码与编辑 -->
+    <string name="scan_torch">手电筒</string>
+    <string name="scan_open_settings">前往设置</string>
+    <string name="edit_live_preview">实时验证码预览</string>
+    <string name="edit_copy_secret">复制密钥</string>
+    <string name="edit_secret_copied">密钥已复制</string>
+    <string name="edit_invalid_period">时间间隔需在 10–300 秒之间</string>
+    <string name="edit_invalid_digits">位数需在 5–8 之间</string>
+    <string name="edit_discard_title">放弃修改？</string>
+    <string name="edit_discard_message">当前有未保存的更改。</string>
+    <string name="edit_discard">放弃</string>
 </resources>

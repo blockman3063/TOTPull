@@ -80,10 +80,14 @@ object CodesOrder {
         sortBucket(bucket, sortMode, defaultDescending(sortMode))
     }
 
-    /** Sorts [bucket] in place. Custom (and anything unknown) leaves the current order. */
+    /**
+     * Sorts [bucket] in place. Pinned entries always sort before non-pinned entries in every
+     * mode (including custom, using a stable sort so relative order within pinned and unpinned
+     * groups is preserved).
+     */
     @JvmStatic
     fun sortBucket(bucket: MutableList<TotpEntry>, sortMode: String, descending: Boolean) {
-        val comparator: Comparator<TotpEntry> = when (sortMode) {
+        val inner: Comparator<TotpEntry>? = when (sortMode) {
             UiBridge.SORT_NAME -> Comparator { a, b ->
                 val cmp = nameKey(a).compareTo(nameKey(b))
                 if (descending) -cmp else cmp
@@ -131,9 +135,61 @@ object CodesOrder {
                     }
                 }
             }
-            else -> return
+            else -> null
+        }
+        val comparator = Comparator<TotpEntry> { a, b ->
+            if (a.pinned != b.pinned) {
+                if (a.pinned) -1 else 1
+            } else {
+                inner?.compare(a, b) ?: 0
+            }
         }
         bucket.sortWith(comparator)
+    }
+
+    /**
+     * Groups [entries] by [TotpEntry.key] and returns the IDs of duplicate copies.
+     * Within each duplicate group, keeps the most-used copy (highest [TotpEntry.usageCount],
+     * then latest [TotpEntry.lastUsedAt], then [TotpEntry.pinned], then first encountered).
+     */
+    @JvmStatic
+    fun findDuplicateIds(entries: List<TotpEntry>): Set<String> {
+        val groups = LinkedHashMap<String, MutableList<TotpEntry>>()
+        for (entry in entries) {
+            groups.getOrPut(entry.key()) { ArrayList() }.add(entry)
+        }
+        val duplicateIds = LinkedHashSet<String>()
+        for (group in groups.values) {
+            if (group.size <= 1) {
+                continue
+            }
+            var keeper = group[0]
+            for (i in 1 until group.size) {
+                val candidate = group[i]
+                if (isBetterKeeper(candidate, keeper)) {
+                    keeper = candidate
+                }
+            }
+            for (entry in group) {
+                if (entry !== keeper && entry.id != null) {
+                    duplicateIds.add(entry.id)
+                }
+            }
+        }
+        return duplicateIds
+    }
+
+    private fun isBetterKeeper(candidate: TotpEntry, current: TotpEntry): Boolean {
+        if (candidate.usageCount != current.usageCount) {
+            return candidate.usageCount > current.usageCount
+        }
+        if (candidate.lastUsedAt != current.lastUsedAt) {
+            return candidate.lastUsedAt > current.lastUsedAt
+        }
+        if (candidate.pinned != current.pinned) {
+            return candidate.pinned
+        }
+        return false
     }
 
     /**

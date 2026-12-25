@@ -25,8 +25,6 @@ import io.blockman.totpull.R;
 public class InfoPage {
     /** Callbacks back into the activity; this class owns no capability logic of its own. */
     public interface Listener {
-        void onRedetect();
-
         void onOpenRootManager();
 
         void onFastPathChanged(boolean enabled);
@@ -34,6 +32,8 @@ public class InfoPage {
         void onStart();
 
         void onExportAll();
+
+        void onClearVault();
 
         void onPickLanguage();
     }
@@ -66,8 +66,6 @@ public class InfoPage {
         _btnStart = root.findViewById(R.id.btn_start);
         _btnManager = root.findViewById(R.id.btn_manager);
 
-        MaterialButton redetect = root.findViewById(R.id.btn_redetect);
-        redetect.setOnClickListener(v -> _listener.onRedetect());
         _btnManager.setOnClickListener(v -> _listener.onOpenRootManager());
         _btnStart.setOnClickListener(v -> _listener.onStart());
     }
@@ -181,6 +179,11 @@ public class InfoPage {
         if (root) {
             addSwitchRow(_groupFeature);
         }
+
+        // Destructive vault reset, available whenever the user needs to wipe or recover from an
+        // unreadable vault without clearing all app data in Android settings.
+        addDangerClickableRow(_groupFeature, str(R.string.row_clear_vault),
+                v -> _listener.onClearVault());
     }
 
     private void bindAbout() {
@@ -189,11 +192,11 @@ public class InfoPage {
         StringBuilder targets = new StringBuilder();
         for (MainActivity.ExtractTarget t : MainActivity.EXTRACT_TARGETS) {
             if (targets.length() > 0) {
-                targets.append(" / ");
+                targets.append(" · ");
             }
             targets.append(t.label(_activity));
         }
-        addRow(_groupAbout, str(R.string.row_target), targets.toString(), R.color.text_secondary);
+        addStackedRow(_groupAbout, str(R.string.row_target), targets.toString());
         addClickableRow(_groupAbout, str(R.string.language), v -> _listener.onPickLanguage());
     }
 
@@ -219,12 +222,35 @@ public class InfoPage {
         parent.addView(row);
     }
 
+    /** Vertical label + wrapped value row for multi-item fields like supported apps. */
+    private void addStackedRow(LinearLayout parent, String label, String value) {
+        addDividerIfNeeded(parent);
+        View row = LayoutInflater.from(_activity)
+                .inflate(R.layout.item_info_stacked_row, parent, false);
+        ((TextView) row.findViewById(R.id.row_label)).setText(label);
+        ((TextView) row.findViewById(R.id.row_value)).setText(value);
+        parent.addView(row);
+    }
+
     /** A whole-row tap target (keeps the built-in ripple); value is blank, chevron shown. */
     private void addClickableRow(LinearLayout parent, String label,
                                  View.OnClickListener onClick) {
         addDividerIfNeeded(parent);
         View row = LayoutInflater.from(_activity).inflate(R.layout.item_info_row, parent, false);
         ((TextView) row.findViewById(R.id.row_label)).setText(label);
+        row.findViewById(R.id.row_chevron).setVisibility(View.VISIBLE);
+        row.setOnClickListener(onClick);
+        parent.addView(row);
+    }
+
+    /** Same as {@link #addClickableRow}, tinted in danger red for destructive actions. */
+    private void addDangerClickableRow(LinearLayout parent, String label,
+                                       View.OnClickListener onClick) {
+        addDividerIfNeeded(parent);
+        View row = LayoutInflater.from(_activity).inflate(R.layout.item_info_row, parent, false);
+        TextView labelView = row.findViewById(R.id.row_label);
+        labelView.setText(label);
+        labelView.setTextColor(color(R.color.danger));
         row.findViewById(R.id.row_chevron).setVisibility(View.VISIBLE);
         row.setOnClickListener(onClick);
         parent.addView(row);

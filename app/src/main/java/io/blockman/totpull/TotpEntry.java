@@ -37,6 +37,7 @@ public class TotpEntry {
     public String pin = "";
     public int usageCount = 0;
     public long lastUsedAt = 0;
+    public boolean pinned = false;
     public String sourcePackage = "";
     public String sourceLabel = "";
 
@@ -149,6 +150,7 @@ public class TotpEntry {
         o.put("pin", pin == null ? "" : pin);
         o.put("usageCount", usageCount);
         o.put("lastUsedAt", lastUsedAt);
+        o.put("pinned", pinned);
         o.put("sourcePackage", sourcePackage == null ? "" : sourcePackage);
         o.put("sourceLabel", sourceLabel == null ? "" : sourceLabel);
         return o;
@@ -171,6 +173,7 @@ public class TotpEntry {
         e.pin = o.optString("pin", "");
         e.usageCount = o.optInt("usageCount", 0);
         e.lastUsedAt = o.optLong("lastUsedAt", 0);
+        e.pinned = o.optBoolean("pinned", false);
         e.sourcePackage = o.optString("sourcePackage", "");
         e.sourceLabel = o.optString("sourceLabel", "");
         // One-time normalization: the old Chinese label was stored verbatim; both locales

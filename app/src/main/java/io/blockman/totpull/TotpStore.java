@@ -7,7 +7,6 @@ import android.util.Base64;
 import android.util.Log;
 
 import org.json.JSONArray;
-import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -29,10 +28,12 @@ public class TotpStore {
     private static final String TAG = "TotpStore";
     private static final String KEY_ALIAS = "totpull_vault_key";
     private static final String FILE_NAME = "vault.bin";
+    private static final String TMP_FILE_NAME = "vault.bin.tmp";
     private static final int IV_LEN = 12;
     private static final int TAG_BITS = 128;
 
     private final File _file;
+    private final File _tmpFile;
 
     /**
      * Set when the file exists but could not be read. Kept as state rather than an exception
@@ -43,7 +44,9 @@ public class TotpStore {
     private boolean _readFailed;
 
     public TotpStore(Context context) {
-        _file = new File(context.getFilesDir(), FILE_NAME);
+        File dir = context.getFilesDir();
+        _file = new File(dir, FILE_NAME);
+        _tmpFile = new File(dir, TMP_FILE_NAME);
     }
 
     public synchronized java.util.List<TotpEntry> load() {
@@ -70,6 +73,31 @@ public class TotpStore {
     /** True when the vault could not be read; {@link #save} refuses to run while it is set. */
     public boolean readFailed() {
         return _readFailed;
+    }
+
+    /**
+     * Deletes the vault file and resets the keystore key so the app can start fresh.
+     *
+     * @return true if the vault file no longer exists after clearing
+     */
+    public synchronized boolean clear() {
+        if (_tmpFile.exists()) {
+            _tmpFile.delete();
+        }
+        boolean deleted = !_file.exists() || _file.delete();
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(KEY_ALIAS)) {
+                ks.deleteEntry(KEY_ALIAS);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "failed to delete keystore key during clear", e);
+        }
+        if (deleted) {
+            _readFailed = false;
+        }
+        return deleted;
     }
 
     /**
@@ -113,8 +141,18 @@ public class TotpStore {
                 array.put(e.toJson());
             }
             byte[] enc = encrypt(array.toString().getBytes(StandardCharsets.UTF_8));
-            try (FileOutputStream fos = new FileOutputStream(_file)) {
+            // Write to a sibling temp file and sync before replacing vault.bin so an unexpected
+            // process kill or power loss cannot leave a half-written ciphertext behind.
+            try (FileOutputStream fos = new FileOutputStream(_tmpFile)) {
                 fos.write(enc);
+                fos.getFD().sync();
+            }
+            if (!_tmpFile.renameTo(_file)) {
+                try (FileOutputStream fos = new FileOutputStream(_file)) {
+                    fos.write(enc);
+                    fos.getFD().sync();
+                }
+                _tmpFile.delete();
             }
             return true;
         } catch (Exception e) {
@@ -138,11 +176,27 @@ public class TotpStore {
         }
     }
 
+    private static SecretKey getExistingKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (!ks.containsAlias(KEY_ALIAS)) {
+            throw new IOException("vault key missing from AndroidKeyStore");
+        }
+        SecretKey key = (SecretKey) ks.getKey(KEY_ALIAS, null);
+        if (key == null) {
+            throw new IOException("vault key unreadable from AndroidKeyStore");
+        }
+        return key;
+    }
+
     private static SecretKey getOrCreateKey() throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (ks.containsAlias(KEY_ALIAS)) {
-            return (SecretKey) ks.getKey(KEY_ALIAS, null);
+            SecretKey existing = (SecretKey) ks.getKey(KEY_ALIAS, null);
+            if (existing != null) {
+                return existing;
+            }
         }
         KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
         kg.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
@@ -167,7 +221,7 @@ public class TotpStore {
     }
 
     private static byte[] decrypt(byte[] data) throws Exception {
-        SecretKey key = getOrCreateKey();
+        SecretKey key = getExistingKey();
         if (data.length <= IV_LEN) {
             throw new IOException("vault file too short");
         }

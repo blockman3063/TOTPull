@@ -7,9 +7,10 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.core.LinearEasing
@@ -20,28 +21,41 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
@@ -49,7 +63,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,6 +86,9 @@ import com.journeyapps.barcodescanner.BarcodeResult
 import com.journeyapps.barcodescanner.BarcodeView
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
 import io.blockman.totpull.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Text
 
@@ -116,9 +136,6 @@ private fun decodeQrFromUri(context: Context, uri: Uri): String? {
     return try {
         val resolver = context.contentResolver
 
-        // First pass: measure without allocating pixels. decodeStream returns null in this
-        // mode on purpose, so the stream must not be treated as failed when the result is
-        // null - only bounds validity says whether the image was understood.
         val boundsProbe = resolver.openInputStream(uri) ?: return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         boundsProbe.use {
@@ -147,7 +164,6 @@ private fun decodeQrFromUri(context: Context, uri: Uri): String? {
             QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source)), hints).text
         } catch (first: Exception) {
             try {
-                // Inverted luminance: retry without recycling the same reader state.
                 QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source.invert())), hints).text
             } catch (second: Exception) {
                 null
@@ -175,18 +191,18 @@ private fun deepDecode(bmp: android.graphics.Bitmap): String? {
         val pixels = IntArray(bmp.width * bmp.height)
         bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
         var source: com.google.zxing.LuminanceSource =
-                RGBLuminanceSource(bmp.width, bmp.height, pixels)
+            RGBLuminanceSource(bmp.width, bmp.height, pixels)
         val hints = mapOf(DecodeHintType.TRY_HARDER to true)
 
         repeat(4) {
-            // invert() and rotation live on the luminance source; binarizers wrap it.
             for (base in listOf(source, source.invert())) {
                 for (binarizer in listOf(
-                        HybridBinarizer(base),
-                        com.google.zxing.common.GlobalHistogramBinarizer(base))) {
+                    HybridBinarizer(base),
+                    com.google.zxing.common.GlobalHistogramBinarizer(base)
+                )) {
                     try {
                         QRCodeReader().decode(BinaryBitmap(binarizer), hints)
-                                .text?.let { return it }
+                            .text?.let { return it }
                     } catch (e: Exception) {
                     }
                 }
@@ -202,17 +218,51 @@ private fun deepDecode(bmp: android.graphics.Bitmap): String? {
 @Composable
 private fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+
     var granted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
-                    == PackageManager.PERMISSION_GRANTED
+                == PackageManager.PERMISSION_GRANTED
         )
     }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { ok -> granted = ok }
 
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+    // Gallery fallback when camera permission is denied.
+    val deniedPickImage = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = withContext(Dispatchers.IO) { decodeQrFromUri(context, uri) }
+            if (text != null) {
+                onResult(text)
+            } else {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.scan_gallery_no_qr),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    // Re-check camera permission when returning from system Settings.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
         if (!granted) launcher.launch(Manifest.permission.CAMERA)
     }
 
@@ -220,10 +270,32 @@ private fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
         if (granted) {
             ScannerContent(onResult = onResult, onClose = onClose)
         } else {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 12.dp, top = 8.dp)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .clickable { onClose() },
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_close),
+                    contentDescription = stringResource(R.string.close),
+                    colorFilter = ColorFilter.tint(Color.White),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
             Column(
-                Modifier.fillMaxSize().padding(32.dp),
+                Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                verticalArrangement = Arrangement.Center
             ) {
                 Text(
                     stringResource(R.string.scan_camera_permission),
@@ -231,12 +303,36 @@ private fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
                     fontSize = 16.sp,
                     textAlign = TextAlign.Center
                 )
+                Spacer(Modifier.height(20.dp))
                 Button(
                     onClick = { launcher.launch(Manifest.permission.CAMERA) },
-                    modifier = Modifier.padding(top = 20.dp)
+                    modifier = Modifier.fillMaxWidth(0.75f)
                 ) {
                     Text(stringResource(R.string.scan_grant_camera))
                 }
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = { deniedPickImage.launch("image/*") },
+                    modifier = Modifier.fillMaxWidth(0.75f)
+                ) {
+                    Text(stringResource(R.string.scan_gallery))
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    stringResource(R.string.scan_open_settings),
+                    color = Color(0xFF8FB6FF),
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(100.dp))
+                        .clickable {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null)
+                            )
+                            context.startActivity(intent)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                )
             }
         }
     }
@@ -246,8 +342,14 @@ private fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
 private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val prompt = stringResource(R.string.scan_prompt)
     val scanner = remember { mutableStateOf<BarcodeView?>(null) }
+    val hasFlash = remember(context) {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)
+    }
+    var torchOn by remember { mutableStateOf(false) }
+
     // Pinch-to-zoom state: a normalized 0..1 fraction of the camera's zoom range, applied
     // through changeCameraParameters because zxing-embedded 4.3.0 has no zoom API of its own.
     var zoomFraction by remember { mutableStateOf(0f) }
@@ -263,6 +365,12 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
         }
     }
 
+    fun toggleTorch() {
+        val next = !torchOn
+        torchOn = next
+        scanner.value?.setTorch(next)
+    }
+
     // Multi-page migration buffer: pages collected in this session, keyed by the payload's
     // zero-based batch_index. Collecting every page (or tapping 直接导入) hands the joined
     // URIs through the normal import pipeline instead of jumping into the manager early.
@@ -276,7 +384,6 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
             val batch = io.blockman.totpull.format.MigrationImporter.parseBatch(text)
             if (batch.size > 1 && batch.entries.isNotEmpty()) {
                 if (bufferBatchId != null && bufferBatchId != batch.id) {
-                    // A different export round: start a fresh buffer.
                     bufferedPages = emptyMap()
                     bufferedCounts = emptyMap()
                 }
@@ -286,10 +393,16 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
                 bufferedPages = bufferedPages + (batch.index to text)
                 bufferedCounts = bufferedCounts + (batch.index to batch.entries.size)
                 if (isNew) {
-                    Toast.makeText(context,
-                            context.getString(R.string.scan_collected_page,
-                            batch.index + 1, batch.size, batch.entries.size),
-                            Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        context.getString(
+                            R.string.scan_collected_page,
+                            batch.index + 1,
+                            batch.size,
+                            batch.entries.size
+                        ),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
                 if (bufferedPages.size >= batch.size) {
                     onResult(bufferedPages.toSortedMap().values.joinToString("\n"))
@@ -300,36 +413,46 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
         onResult(text)
     }
 
-    // Gallery import: same exit path as a camera hit, so the picked image flows through
-    // the identical import pipeline afterwards.
+    // Gallery import offloaded to Dispatchers.IO so huge photos never block the main thread.
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) {
-            return@rememberLauncherForActivityResult
-        }
-        val text = decodeQrFromUri(context, uri)
-        if (text != null) {
-            handleScanText(text)
-        } else {
-            Toast.makeText(context, context.getString(R.string.scan_gallery_no_qr),
-                    Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    // System camera capture: hand off to the full-featured camera app, then decode the
-    // saved JPEG through the same pipeline. Files go into our own FileProvider scope.
-    var captureFile by remember { mutableStateOf<java.io.File?>(null) }
-    val systemCapture = rememberLauncherForActivityResult(
-            ActivityResultContracts.TakePicture()) { ok ->
-        val file = captureFile
-        if (ok && file != null) {
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                    context, context.packageName + ".fileprovider", file)
-            val text = decodeQrFromUri(context, uri)
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = withContext(Dispatchers.IO) { decodeQrFromUri(context, uri) }
             if (text != null) {
                 handleScanText(text)
             } else {
-                Toast.makeText(context, context.getString(R.string.scan_gallery_no_qr),
-                        Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.scan_gallery_no_qr),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    // System camera capture: hand off to the full-featured camera app, then decode off main thread.
+    var captureFile by remember { mutableStateOf<java.io.File?>(null) }
+    val systemCapture = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        val file = captureFile
+        if (ok && file != null) {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                context.packageName + ".fileprovider",
+                file
+            )
+            scope.launch {
+                val text = withContext(Dispatchers.IO) { decodeQrFromUri(context, uri) }
+                if (text != null) {
+                    handleScanText(text)
+                } else {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.scan_gallery_no_qr),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
     }
@@ -338,12 +461,18 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
             val dir = java.io.File(context.cacheDir, "captured").apply { mkdirs() }
             val file = java.io.File(dir, "capture_" + System.currentTimeMillis() + ".jpg")
             val uri = androidx.core.content.FileProvider.getUriForFile(
-                    context, context.packageName + ".fileprovider", file)
+                context,
+                context.packageName + ".fileprovider",
+                file
+            )
             captureFile = file
             systemCapture.launch(uri)
         } catch (t: Throwable) {
-            Toast.makeText(context, context.getString(R.string.scan_capture_failed),
-                    Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                context.getString(R.string.scan_capture_failed),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -352,7 +481,7 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
     fun freezeAndDecode() {
         val instance = scanner.value?.cameraInstance ?: return
         instance.requestPreview(object :
-                com.journeyapps.barcodescanner.camera.PreviewCallback {
+            com.journeyapps.barcodescanner.camera.PreviewCallback {
             override fun onPreview(data: com.journeyapps.barcodescanner.SourceData) {
                 val text = try {
                     deepDecode(data.getBitmap())
@@ -363,17 +492,22 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
                     if (text != null) {
                         handleScanText(text)
                     } else {
-                        Toast.makeText(context,
-                                context.getString(R.string.scan_gallery_no_qr),
-                                Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.scan_gallery_no_qr),
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
             }
 
             override fun onPreviewError(e: Exception) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    Toast.makeText(context, context.getString(R.string.scan_capture_failed),
-                            Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.scan_capture_failed),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         })
@@ -383,228 +517,274 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> scanner.value?.resume()
-                Lifecycle.Event.ON_PAUSE -> scanner.value?.pause()
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (torchOn) {
+                        torchOn = false
+                        scanner.value?.setTorch(false)
+                    }
+                    scanner.value?.pause()
+                }
                 else -> {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            if (torchOn) {
+                scanner.value?.setTorch(false)
+            }
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
-    AndroidView(
-        factory = { ctx ->
-            BarcodeView(ctx).apply {
-                // TRY_HARDER: migration export QRs pack a whole protobuf payload and get
-                // large (100+ modules a side); without it zxing often gives up at the
-                // camera preview's resolution. There is no entry filtering here on purpose -
-                // otpauth / otpauth-migration / any text lands in the import pipeline.
-                val hints = mapOf(com.google.zxing.DecodeHintType.TRY_HARDER to true)
-                setDecoderFactory(DefaultDecoderFactory(
-                        listOf(BarcodeFormat.QR_CODE), hints, null, 0))
-                decodeContinuous(object : BarcodeCallback {
-                    override fun barcodeResult(result: BarcodeResult) {
-                        val text = result.text?.takeIf { it.isNotEmpty() } ?: return
-                        // The callback runs on the decode thread; state mutations and
-                        // toasts must land on the main thread.
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            handleScanText(text)
+        AndroidView(
+            factory = { ctx ->
+                BarcodeView(ctx).apply {
+                    val hints = mapOf(com.google.zxing.DecodeHintType.TRY_HARDER to true)
+                    setDecoderFactory(
+                        DefaultDecoderFactory(
+                            listOf(BarcodeFormat.QR_CODE),
+                            hints,
+                            null,
+                            0
+                        )
+                    )
+                    decodeContinuous(object : BarcodeCallback {
+                        override fun barcodeResult(result: BarcodeResult) {
+                            val text = result.text?.takeIf { it.isNotEmpty() } ?: return
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                handleScanText(text)
+                            }
+                        }
+
+                        override fun possibleResultPoints(resultPoints: List<com.google.zxing.ResultPoint>) {}
+                    })
+                    resume()
+                    scanner.value = this
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, _, zoom, _ ->
+                        if (zoom != 1f) {
+                            val ratio = 1f + zoomFraction * (maxRatio - 1f)
+                            applyZoom(((ratio * zoom) - 1f) / (maxRatio - 1f))
                         }
                     }
+                }
+        )
 
-                    override fun possibleResultPoints(resultPoints: List<com.google.zxing.ResultPoint>) {}
-                })
-                resume()
-                scanner.value = this
+        // Dimmed scrim with a transparent square cut-out for the viewfinder.
+        Canvas(Modifier.fillMaxSize()) {
+            val box = viewfinderRect(size, 1f)
+            val scrim = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(Offset.Zero, size))
+                addRect(box)
             }
-        },
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTransformGestures { _, _, zoom, _ ->
-                    if (zoom != 1f) {
-                        val ratio = 1f + zoomFraction * (maxRatio - 1f)
-                        applyZoom(((ratio * zoom) - 1f) / (maxRatio - 1f))
-                    }
+            drawPath(scrim, Color.Black.copy(alpha = 0.55f))
+
+            val lineWidth = 5.dp.toPx()
+            val corner = box.width * 0.12f
+            val accent = Color(0xFF3C7DFF)
+            drawLine(accent, Offset(box.left, box.top + corner), Offset(box.left, box.top), lineWidth, StrokeCap.Round)
+            drawLine(accent, Offset(box.left, box.top), Offset(box.left + corner, box.top), lineWidth, StrokeCap.Round)
+            drawLine(accent, Offset(box.right - corner, box.top), Offset(box.right, box.top), lineWidth, StrokeCap.Round)
+            drawLine(accent, Offset(box.right, box.top), Offset(box.right, box.top + corner), lineWidth, StrokeCap.Round)
+            drawLine(accent, Offset(box.left, box.bottom - corner), Offset(box.left, box.bottom), lineWidth, StrokeCap.Round)
+            drawLine(accent, Offset(box.left, box.bottom), Offset(box.left + corner, box.bottom), lineWidth, StrokeCap.Round)
+            drawLine(accent, Offset(box.right - corner, box.bottom), Offset(box.right, box.bottom), lineWidth, StrokeCap.Round)
+            drawLine(accent, Offset(box.right, box.bottom), Offset(box.right, box.bottom - corner), lineWidth, StrokeCap.Round)
+        }
+
+        // Scan line sweeping inside the viewfinder.
+        val transition = rememberInfiniteTransition(label = "scan")
+        val sweep by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1600, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "sweep"
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            val box = viewfinderRect(size, 1f)
+            val y = box.top + (box.bottom - box.top) * sweep
+            drawLine(
+                Color.White.copy(alpha = 0.85f),
+                Offset(box.left + box.width * 0.06f, y),
+                Offset(box.right - box.width * 0.06f, y),
+                strokeWidth = 2.5.dp.toPx()
+            )
+        }
+
+        // Top bar using statusBarsPadding(): close button + torch + capture + gallery.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = 12.dp, top = 8.dp)
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.35f))
+                .clickable { onClose() },
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_close),
+                contentDescription = stringResource(R.string.close),
+                colorFilter = ColorFilter.tint(Color.White),
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(end = 12.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (hasFlash) {
+                val torchLabel = stringResource(R.string.scan_torch)
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (torchOn) Color(0xFF3C7DFF) else Color.Black.copy(alpha = 0.35f)
+                        )
+                        .clickable { toggleTorch() }
+                        .semantics { contentDescription = torchLabel },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_flashlight),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(Color.White),
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
-    )
-
-    // Dimmed scrim with a transparent square cut-out for the viewfinder.
-    Canvas(Modifier.fillMaxSize()) {
-        val box = viewfinderRect(size, 1f)
-        val scrim = Path().apply {
-            fillType = PathFillType.EvenOdd
-            addRect(Rect(Offset.Zero, size))
-            addRect(box)
+            Text(
+                stringResource(R.string.scan_capture),
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(100.dp))
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .clickable { launchSystemCapture() }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            )
+            Text(
+                stringResource(R.string.scan_gallery),
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(100.dp))
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .clickable { pickImage.launch("image/*") }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            )
         }
-        drawPath(scrim, Color.Black.copy(alpha = 0.55f))
 
-        val lineWidth = 5.dp.toPx()
-        val corner = box.width * 0.12f
-        // Four corner brackets in the app accent tone.
-        val accent = Color(0xFF3C7DFF)
-        drawLine(accent, Offset(box.left, box.top + corner), Offset(box.left, box.top), lineWidth, StrokeCap.Round)
-        drawLine(accent, Offset(box.left, box.top), Offset(box.left + corner, box.top), lineWidth, StrokeCap.Round)
-        drawLine(accent, Offset(box.right - corner, box.top), Offset(box.right, box.top), lineWidth, StrokeCap.Round)
-        drawLine(accent, Offset(box.right, box.top), Offset(box.right, box.top + corner), lineWidth, StrokeCap.Round)
-        drawLine(accent, Offset(box.left, box.bottom - corner), Offset(box.left, box.bottom), lineWidth, StrokeCap.Round)
-        drawLine(accent, Offset(box.left, box.bottom), Offset(box.left + corner, box.bottom), lineWidth, StrokeCap.Round)
-        drawLine(accent, Offset(box.right - corner, box.bottom), Offset(box.right, box.bottom), lineWidth, StrokeCap.Round)
-        drawLine(accent, Offset(box.right, box.bottom), Offset(box.right, box.bottom - corner), lineWidth, StrokeCap.Round)
-    }
+        // Zoom ratio indicator, visible only after the user has actually pinched.
+        if (zoomFraction > 0f) {
+            Text(
+                "×%.1f".format(1f + zoomFraction * (maxRatio - 1f)),
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 14.sp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 18.dp)
+            )
+        }
 
-    // Scan line sweeping inside the viewfinder.
-    val transition = rememberInfiniteTransition(label = "scan")
-    val sweep by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "sweep"
-    )
-    Canvas(Modifier.fillMaxSize()) {
-        val box = viewfinderRect(size, 1f)
-        val y = box.top + (box.bottom - box.top) * sweep
-        drawLine(
-            Color.White.copy(alpha = 0.85f),
-            Offset(box.left + box.width * 0.06f, y),
-            Offset(box.right - box.width * 0.06f, y),
-            strokeWidth = 2.5.dp.toPx()
-        )
-    }
-
-    // Top bar: close button + gallery picker.
-    Text(
-        "✕",
-        color = Color.White,
-        fontSize = 26.sp,
-        modifier = Modifier
-            .align(Alignment.TopStart)
-            .padding(start = 12.dp, top = 44.dp)
-            .size(44.dp)
-            .clickable { onClose() }
-            .padding(top = 2.dp)
-    )
-    androidx.compose.foundation.layout.Row(
-        modifier = Modifier
-            .align(Alignment.TopEnd)
-            .padding(end = 12.dp, top = 44.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            stringResource(R.string.scan_capture),
-            color = Color.White.copy(alpha = 0.9f),
-            fontSize = 15.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .size(52.dp)
-                .clickable { launchSystemCapture() }
-                .padding(top = 10.dp)
-        )
-        Text(
-            stringResource(R.string.scan_gallery),
-            color = Color.White.copy(alpha = 0.9f),
-            fontSize = 15.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .size(44.dp)
-                .clickable { pickImage.launch("image/*") }
-                .padding(top = 10.dp)
-        )
-    }
-
-    // Zoom ratio indicator, visible only after the user has actually pinched.
-    if (zoomFraction > 0f) {
-        Text(
-            "×%.1f".format(1f + zoomFraction * (maxRatio - 1f)),
-            color = Color.White.copy(alpha = 0.85f),
-            fontSize = 14.sp,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 52.dp)
-        )
-    }
-
-    // Multi-page collection progress, bottom-left; jump out early via 直接导入 bottom-right.
-    if (bufferSize > 0 && bufferedPages.isNotEmpty()) {
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 16.dp, bottom = 150.dp)
-        ) {
-            for (page in 1..bufferSize) {
-                val got = bufferedPages.containsKey(page - 1)
-                val count = bufferedCounts[page - 1]
+        // Multi-page collection progress, bottom-left; jump out early via 直接导入 bottom-right.
+        if (bufferSize > 0 && bufferedPages.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, bottom = 150.dp)
+            ) {
+                for (page in 1..bufferSize) {
+                    val got = bufferedPages.containsKey(page - 1)
+                    val count = bufferedCounts[page - 1]
+                    Text(
+                        if (got) stringResource(R.string.scan_page_done, page, count ?: 0)
+                        else stringResource(R.string.scan_page_pending, page),
+                        color = if (got) Color(0xFF66D17A) else Color.White.copy(alpha = 0.55f),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+                }
                 Text(
-                    if (got) stringResource(R.string.scan_page_done, page, count ?: 0)
-                    else stringResource(R.string.scan_page_pending, page),
-                    color = if (got) Color(0xFF66D17A)
-                            else Color.White.copy(alpha = 0.55f),
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(vertical = 2.dp)
+                    stringResource(
+                        R.string.scan_batch_status,
+                        bufferedCounts.values.sum(),
+                        bufferedPages.size,
+                        bufferSize
+                    ),
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp)
                 )
             }
             Text(
-                stringResource(R.string.scan_batch_status,
-                        bufferedCounts.values.sum(), bufferedPages.size, bufferSize),
-                color = Color.White.copy(alpha = 0.7f),
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 4.dp)
+                stringResource(R.string.scan_import_direct),
+                color = Color(0xFF8FB6FF),
+                fontSize = 14.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 16.dp, bottom = 150.dp)
+                    .background(
+                        Color.Black.copy(alpha = 0.4f),
+                        RoundedCornerShape(18.dp)
+                    )
+                    .clickable {
+                        if (bufferedPages.isNotEmpty()) {
+                            onResult(bufferedPages.toSortedMap().values.joinToString("\n"))
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             )
         }
-        Text(
-            stringResource(R.string.scan_import_direct),
-            color = Color(0xFF8FB6FF),
-            fontSize = 14.sp,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 150.dp)
-                .background(Color.Black.copy(alpha = 0.4f),
-                        androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
-                .clickable {
-                    if (bufferedPages.isNotEmpty()) {
-                        onResult(bufferedPages.toSortedMap().values.joinToString("\n"))
-                    }
-                }
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        )
-    }
 
-    // Freeze-frame shutter: a circular button over a larger translucent ring. Pressing
-    // shrinks the white dot only (the ring stays put); a clean release over-swings past
-    // 1.0 before settling (same rebound language as the card/FAB press feedback) and
-    // fires the deep decode.
-    val shutterScale = remember { androidx.compose.animation.core.Animatable(1f) }
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .padding(bottom = 84.dp)
-            .size(76.dp)
-    ) {
+        // Freeze-frame shutter
+        val shutterScale = remember { androidx.compose.animation.core.Animatable(1f) }
         Box(
-            Modifier
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 84.dp)
                 .size(76.dp)
-                .background(Color.Gray.copy(alpha = 0.4f),
-                        androidx.compose.foundation.shape.CircleShape)
-        )
-        Box(
-            Modifier
-                .size(64.dp)
-                .graphicsLayer {
-                    scaleX = shutterScale.value
-                    scaleY = shutterScale.value
-                }
-                .background(Color.White,
-                        androidx.compose.foundation.shape.CircleShape)
-                .pointerInput(Unit) {
-                    detectTapGestures(
+        ) {
+            Box(
+                Modifier
+                    .size(76.dp)
+                    .background(Color.Gray.copy(alpha = 0.4f), CircleShape)
+            )
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .graphicsLayer {
+                        scaleX = shutterScale.value
+                        scaleY = shutterScale.value
+                    }
+                    .background(Color.White, CircleShape)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
                             onPress = {
-                                shutterScale.animateTo(0.9f,
-                                        androidx.compose.animation.core.tween(100))
+                                shutterScale.animateTo(0.9f, tween(100))
                                 val released = try {
                                     awaitRelease()
                                     true
@@ -612,34 +792,41 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
                                     false
                                 }
                                 if (released) {
-                                    shutterScale.animateTo(1.06f,
-                                            androidx.compose.animation.core.tween(130))
-                                    shutterScale.animateTo(1f,
-                                            androidx.compose.animation.core.spring(
-                                                    Spring.DampingRatioMediumBouncy,
-                                                    Spring.StiffnessMediumLow))
+                                    shutterScale.animateTo(1.06f, tween(130))
+                                    shutterScale.animateTo(
+                                        1f,
+                                        androidx.compose.animation.core.spring(
+                                            Spring.DampingRatioMediumBouncy,
+                                            Spring.StiffnessMediumLow
+                                        )
+                                    )
                                     freezeAndDecode()
                                 } else {
-                                    shutterScale.animateTo(1f,
-                                            androidx.compose.animation.core.spring(
-                                                    Spring.DampingRatioNoBouncy,
-                                                    Spring.StiffnessMedium))
+                                    shutterScale.animateTo(
+                                        1f,
+                                        androidx.compose.animation.core.spring(
+                                            Spring.DampingRatioNoBouncy,
+                                            Spring.StiffnessMedium
+                                        )
+                                    )
                                 }
-                            })
-                }
-        )
-    }
+                            }
+                        )
+                    }
+            )
+        }
 
-    // Prompt near the bottom.
-    Text(
-        prompt,
-        color = Color.White.copy(alpha = 0.9f),
-        fontSize = 14.sp,
-        textAlign = TextAlign.Center,
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .fillMaxWidth()
-            .padding(bottom = 56.dp)
-    )
+        // Prompt near the bottom.
+        Text(
+            prompt,
+            color = Color.White.copy(alpha = 0.9f),
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .fillMaxWidth()
+                .padding(bottom = 52.dp)
+        )
     }
 }

@@ -9,6 +9,14 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.unit.dp
 import io.blockman.totpull.TotpEntry
 
+/** Metadata about an app TOTPull can extract codes from, for UI pickers. */
+data class ExtractTargetInfo(
+    val packageName: String,
+    val label: String,
+    val installed: Boolean,
+    val supportsRoot: Boolean
+)
+
 /**
  * Bridge between the legacy Java activity (business logic, store, dialogs) and the
  * Compose/miuix UI. All shared UI state lives here as Compose state objects so both
@@ -53,15 +61,55 @@ object UiBridge {
         /** Folder-header long-press: rename that folder on every entry in it. */
         fun onFolderEdit(folderName: String)
 
+        // ---- Entry actions & batch operations ----
+
+        fun onTogglePin(entry: TotpEntry)
+        fun onEntryShareUri(entry: TotpEntry)
+        fun onEntryShareQr(entry: TotpEntry)
+        fun onEntryDeeplink(entry: TotpEntry)
+        fun onEntryCopySteamSecret(entry: TotpEntry)
+        fun onEntryDelete(entry: TotpEntry)
+        fun onEntryMoveToFolder(entry: TotpEntry, folder: String)
+        fun onBatchMoveToFolder(entries: List<TotpEntry>, folder: String)
+        fun onBatchExport(entries: List<TotpEntry>)
+        fun onBatchDelete(entries: List<TotpEntry>)
+
+        // ---- Vault maintenance & import hubs ----
+
+        fun onDeduplicateVault()
+        fun onDissolveFolder(folderName: String)
+        fun onImportFromApp(packageName: String)
+        fun onImportScan()
+        fun onImportClipboard()
+        fun onImportFile()
+        fun onImportManual()
+        fun onCancelPendingProbe()
+
+        // ---- Appearance, privacy & behavior settings ----
+
+        fun onThemeModeChanged(mode: String)
+        fun onDynamicColorChanged(enabled: Boolean)
+        fun onAmoledDarkChanged(enabled: Boolean)
+        fun onHideCodesChanged(enabled: Boolean)
+        fun onNextCodePreviewChanged(enabled: Boolean)
+        fun onSecureScreenChanged(enabled: Boolean)
+        fun onHapticFeedbackChanged(enabled: Boolean)
+
+        // ---- Metadata & capabilities ----
+
+        fun extractTargets(): List<ExtractTargetInfo>
+        fun appVersionName(): String
+        fun supportedAppLabels(): List<String>
+
         // ---- InfoPage listener callbacks (re-exported by the Compose wrapper) ----
 
-        fun onRedetect()
         fun onOpenRootManager()
         fun onFastPathChanged(enabled: Boolean)
 
         /** InfoPage "start" button: finish first-run setup and land on the codes page. */
         fun onSetupStart()
         fun onExportAll()
+        fun onClearVault()
         fun onPickLanguage()
     }
 
@@ -138,11 +186,26 @@ object UiBridge {
     /** Whether the first-run setup was finished. Read by the info page. */
     val setupDone = mutableStateOf(false)
 
+    /** True when vault.bin exists on disk but failed decryption/parsing. */
+    val vaultReadFailed = mutableStateOf(false)
+
     /**
      * Bumped to force the info page to re-read Capabilities (root state changed without
      * moduleReady flipping, so its own states would not trigger a repaint).
      */
     val infoVersion = mutableIntStateOf(0)
+
+    /** Appearance, privacy & UX preferences mirrored from [AppPrefs]. */
+    val themeMode = mutableStateOf(AppPrefs.THEME_SYSTEM)
+    val dynamicColor = mutableStateOf(AppPrefs.supportsDynamicColor())
+    val amoledDark = mutableStateOf(false)
+    val hideCodes = mutableStateOf(false)
+    val nextCodePreview = mutableStateOf(true)
+    val secureScreen = mutableStateOf(false)
+    val hapticFeedback = mutableStateOf(true)
+
+    /** Non-null while waiting for an external app broadcast probe to answer. */
+    val pendingProbeLabel = mutableStateOf<String?>(null)
 
     // ---------------------------------------------------------- Java-facing helpers
 
@@ -214,6 +277,58 @@ object UiBridge {
 
     fun setSetupDone(value: Boolean) {
         setupDone.value = value
+    }
+
+    fun setVaultReadFailed(value: Boolean) {
+        vaultReadFailed.value = value
+    }
+
+    fun readThemeMode(): String = themeMode.value
+
+    fun setThemeMode(value: String) {
+        themeMode.value = value
+    }
+
+    fun readDynamicColor(): Boolean = dynamicColor.value
+
+    fun setDynamicColor(value: Boolean) {
+        dynamicColor.value = value
+    }
+
+    fun readAmoledDark(): Boolean = amoledDark.value
+
+    fun setAmoledDark(value: Boolean) {
+        amoledDark.value = value
+    }
+
+    fun readHideCodes(): Boolean = hideCodes.value
+
+    fun setHideCodes(value: Boolean) {
+        hideCodes.value = value
+    }
+
+    fun readNextCodePreview(): Boolean = nextCodePreview.value
+
+    fun setNextCodePreview(value: Boolean) {
+        nextCodePreview.value = value
+    }
+
+    fun readSecureScreen(): Boolean = secureScreen.value
+
+    fun setSecureScreen(value: Boolean) {
+        secureScreen.value = value
+    }
+
+    fun readHapticFeedback(): Boolean = hapticFeedback.value
+
+    fun setHapticFeedback(value: Boolean) {
+        hapticFeedback.value = value
+    }
+
+    fun readPendingProbeLabel(): String? = pendingProbeLabel.value
+
+    fun setPendingProbeLabel(value: String?) {
+        pendingProbeLabel.value = value
     }
 
     /** Java asks for an info-page repaint after re-detecting root / module state. */

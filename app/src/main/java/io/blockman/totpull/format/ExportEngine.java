@@ -36,6 +36,30 @@ public final class ExportEngine {
      * would reconstruct them correctly.
      */
     public static String toAegisJson(List<TotpEntry> entries) throws Exception {
+        JSONObject db = buildAegisDb(entries);
+
+        JSONObject header = new JSONObject();
+        header.put("slots", JSONObject.NULL);
+        header.put("params", JSONObject.NULL);
+
+        JSONObject root = new JSONObject();
+        root.put("version", 1);
+        root.put("header", header);
+        root.put("db", db);
+        return root.toString(2);
+    }
+
+    /**
+     * Password-encrypted Aegis v1 vault JSON. Uses the same inner {@code db} schema as
+     * {@link #toAegisJson(List)} and encrypts it with {@link AegisVault#encrypt(String, char[])}.
+     */
+    public static String toEncryptedAegisJson(List<TotpEntry> entries, char[] password)
+            throws Exception {
+        JSONObject db = buildAegisDb(entries);
+        return AegisVault.encrypt(db.toString(), password);
+    }
+
+    private static JSONObject buildAegisDb(List<TotpEntry> entries) throws Exception {
         // One Aegis group per TOTPull group name; entries reference groups by uuid.
         Map<String, String> groupUuids = new LinkedHashMap<>();
         for (TotpEntry e : entries) {
@@ -89,15 +113,6 @@ public final class ExportEngine {
         db.put("version", 1);
         db.put("groups", groups);
         db.put("entries", out);
-
-        JSONObject header = new JSONObject();
-        header.put("slots", JSONObject.NULL);
-        header.put("params", JSONObject.NULL);
-
-        JSONObject root = new JSONObject();
-        root.put("version", 1);
-        root.put("header", header);
-        root.put("db", db);
-        return root.toString(2);
+        return db;
     }
 }
