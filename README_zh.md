@@ -25,7 +25,7 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 图例：
 
 - `✅` 该路径已完整适配。
-- `⚠️` 可用但需注意：Bitwarden 导入 Steam deeplink 会得到错误类型的验证码（steamguard-cli#468）；Authy 只能取出已经带有 `decryptedSecret` 的条目；FreeOTP 的 root 只读旧版 1.x `tokens.xml`，模块可解密已 provision 的 2.x `tokenBackup.xml` 并捕获新加令牌，但早已以 `PURPOSE_SIGN` 硬件密钥封存、从未 provision 的 2.x 令牌仍无法导出；2FAS Auth 6.1 的 `database-2fas` 使用 SQLCipher，单靠复制文件无法用平台 SQLite 打开；andOTP 0.9 的机内保险库是加密的 `files/secrets.dat`，root 仅在仍存在未加密的 `files/otp.json` 时成功。
+- `⚠️` 可用但需注意：Bitwarden 导入 Steam deeplink 会得到错误类型的验证码（steamguard-cli#468）；Authy 只能取出已经带有 `decryptedSecret` 的条目；FreeOTP 的 root 只读旧版 1.x `tokens.xml`，模块通过 `Token.parse` / `Adapter.add` 捕获新加令牌，并在观察到 `MasterKey#decrypt(password)` 返回的软件 AES 密钥后解密已 provision 的 2.x `tokenBackup.xml`（AndroidKeyStore 的 `masterKey` 仅为 `PURPOSE_ENCRYPT`）——早已以 `PURPOSE_SIGN` 硬件密钥封存、从未写入备份的 2.x 令牌仍无法导出；2FAS Auth 6.1 的 `database-2fas` 使用 SQLCipher，单靠复制文件无法用平台 SQLite 打开；andOTP 0.9 的机内保险库是加密的 `files/secrets.dat`，root 仅在仍存在未加密的 `files/otp.json` 时成功。
 - `❌` 受目标应用自身限制：keystore 密文离开所属进程无法解密，或客户端没有导入 / 导出通道。
 - `—` 本软件尚未实现该路径（机内提取，或向该应用的专用导出）。
 
@@ -82,7 +82,7 @@ Riot、Steam 和 Google Authenticator 用 Android keystore 中绑定各自 uid �
 
 **FreeOTP+ 3.8** 把令牌放在 Room 数据库 `databases/otp-token-db` 的 `otp_tokens` 表。默认认证模式下 `secret` 以未加密 Base32 保存（`encryptionType=PLAIN_TEXT`）。root 通过 libsu 连同 WAL/SHM 复制该数据库；模块则在进程内打开同一数据库。若仍存在旧版 `tokens.xml`，也会继续读取。JSON 备份导入接受 FreeOTP 的带符号字节秘密。
 
-**FreeOTP 2.0.6** 仍支持旧版 1.x 的 `tokens.xml`：`tokenOrder` 是键名的 JSON 数组；其余字符串是令牌对象，其中 `secret` 是带符号的 Java 字节数组。root 导入只覆盖这一 1.x 布局。FreeOTP 2.x 把 HMAC 密钥包在 Android Keystore 里，`shared_prefs/tokenStore.xml` 只保留元数据，因此单靠 root 无法从磁盘取回 2.x 秘密。模块进入作用域后，TOTPull 会在进程内用 Keystore `masterKey`（AES/GCM）解开 `shared_prefs/tokenBackup.xml` 里已 provision 的行，并 hook `Token.parse` / `Adapter.add` 捕获安装后新加的令牌，再写入 `.totp_snapshot`。早已在磁盘上、但从未 provision 的令牌仍绑定为不可导出的 `PURPOSE_SIGN` 硬件密钥。JSON 备份导入仍然可用。
+**FreeOTP 2.0.6** 仍支持旧版 1.x 的 `tokens.xml`：`tokenOrder` 是键名的 JSON 数组；其余字符串是令牌对象，其中 `secret` 是带符号的 Java 字节数组。root 导入只覆盖这一 1.x 布局。FreeOTP 2.x 把每条令牌的 HMAC 密钥封存在 Android Keystore（`PURPOSE_SIGN`）里，`shared_prefs/tokenStore.xml` 只保留元数据，因此单靠 root 无法从磁盘取回 2.x 秘密。模块进入作用域后，TOTPull 会 hook `Token.parse` / `Adapter.add` 在密钥仍可读出时捕获，并 hook `MasterKey#decrypt` 等路径，在你用备份密码解锁 FreeOTP 时保留 PBKDF2 派生的软件 AES 密钥，再写入 `.totp_snapshot`。AndroidKeyStore 的 `masterKey` 别名仅为 `PURPOSE_ENCRYPT`；`shared_prefs/tokenBackup.xml` 里的备份 `EncryptedKey` 虽用该句柄包装，但应用内解密用的是捕获到的软件 AES 字节——对 Keystore 密钥使用 `Cipher.DECRYPT_MODE` 会抛出 `InvalidKeyException`。早已以 `PURPOSE_SIGN` 硬件密钥封存、且从未写入备份的令牌仍不可导出。JSON 备份导入仍然可用。
 
 **2FAS Auth 6.1** 把机内保险库存放在 Room 数据库 `databases/database-2fas`（`local_services` 表，另有 `groups` 表）。6.1 上该文件使用 SQLCipher 加密，因此平台 SQLite 无法打开复制出来的机内数据库；root 导入会在 SQLCipher 文件头处停止。模块进入作用域后，TOTPull 会 hook `GetDatabaseMasterKey.execute`、`SupportOpenHelperFactory` 以及应用自带的 SQLCipher `SQLiteDatabase`，在进程内读取实时数据库并写入 `.totp_snapshot`。明文以及带密码的 `.2fas` 备份导入均已完整验证。
 
@@ -94,7 +94,7 @@ Riot、Steam 和 Google Authenticator 用 Android keystore 中绑定各自 uid �
 
 ## 导入与导出
 
-文件、剪贴板、分享文本、`otpauth://` / `otpauth-migration://` 深链以及相机扫码，都会进入同一套解析器。重复的秘密会保留；去重是单独的保险库工具。
+文件、剪贴板、分享文本、`otpauth://` / `otpauth-migration://` 深链以及相机扫码，都会进入同一套解析器。在格式允许时，结构化导入也接受有效的短 Base32 秘密；无法识别的 JSON 会遍历嵌套秘密字段，CSV/TSV 会识别更多 OTP 列名，并在解开常见 JSON/XML 转义后扫描内嵌的 `otpauth://` URI。重复的秘密会保留；去重是单独的保险库工具。
 
 ### TOTPull 私有备份
 
