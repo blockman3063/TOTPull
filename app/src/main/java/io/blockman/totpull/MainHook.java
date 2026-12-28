@@ -36,6 +36,11 @@ public class MainHook extends XposedModule {
     private static final String GA = "com.google.android.apps.authenticator2";
     private static final String AEGIS = "com.beemdevelopment.aegis";
     private static final String AZURE = "com.azure.authenticator";
+    private static final String FREEOTP = "org.fedorahosted.freeotp";
+    private static final String FREEOTP_PLUS = "org.liberty.android.freeotpplus";
+    private static final String TWOFAS = "com.twofasapp";
+    private static final String AUTHY = "com.authy.authy";
+    private static final String ANDOTP = "org.shadowice.flocke.andotp";
 
     /** R8 name of Riot's androidx.security SharedPreferences wrapper. */
     private static final String RIOT_WRAPPER = "y43";
@@ -51,8 +56,7 @@ public class MainHook extends XposedModule {
     @Override
     public void onPackageReady(PackageReadyParam param) {
         String pkg = param.getPackageName();
-        if (!RIOT.equals(pkg) && !STEAM.equals(pkg) && !GA.equals(pkg)
-                && !AEGIS.equals(pkg) && !AZURE.equals(pkg)) {
+        if (!isTarget(pkg)) {
             return;
         }
         _package = pkg;
@@ -201,12 +205,24 @@ public class MainHook extends XposedModule {
         return result;
     }
 
+    private static boolean isTarget(String pkg) {
+        return RIOT.equals(pkg) || STEAM.equals(pkg) || GA.equals(pkg)
+                || AEGIS.equals(pkg) || AZURE.equals(pkg)
+                || FREEOTP.equals(pkg) || FREEOTP_PLUS.equals(pkg)
+                || TWOFAS.equals(pkg) || AUTHY.equals(pkg) || ANDOTP.equals(pkg);
+    }
+
     private static String label(String pkg) {
         if (RIOT.equals(pkg)) return "Riot Mobile";
         if (STEAM.equals(pkg)) return "Steam";
         if (GA.equals(pkg)) return "Google Authenticator";
         if (AEGIS.equals(pkg)) return "Aegis";
         if (AZURE.equals(pkg)) return "Microsoft Authenticator";
+        if (FREEOTP.equals(pkg)) return "FreeOTP";
+        if (FREEOTP_PLUS.equals(pkg)) return "FreeOTP+";
+        if (TWOFAS.equals(pkg)) return "2FAS";
+        if (AUTHY.equals(pkg)) return "Authy";
+        if (ANDOTP.equals(pkg)) return "andOTP";
         return pkg;
     }
 

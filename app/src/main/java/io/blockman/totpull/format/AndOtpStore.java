@@ -1,0 +1,116 @@
+package io.blockman.totpull.format;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+import io.blockman.totpull.TotpEntry;
+import io.blockman.totpull.TotpGenerator;
+
+/**
+ * andOTP on-device {@code files/otp.json}. Plaintext backups are a JSON array;
+ * encrypted stores are binary and cannot be imported without the backup password.
+ */
+public final class AndOtpStore {
+    public static final String PACKAGE = "org.shadowice.flocke.andotp";
+
+    private AndOtpStore() {
+    }
+
+    public static boolean looksEncrypted(String text) {
+        if (text == null) {
+            return false;
+        }
+        String t = text.trim();
+        if (t.isEmpty()) {
+            return false;
+        }
+        if (t.startsWith("[") || t.startsWith("{")) {
+            return false;
+        }
+        return true;
+    }
+
+    public static List<TotpEntry> parse(String text) {
+        List<TotpEntry> out = new ArrayList<>();
+        if (text == null) {
+            return out;
+        }
+        String t = text.trim();
+        if (t.startsWith("\uFEFF")) {
+            t = t.substring(1).trim();
+        }
+        try {
+            JSONArray array;
+            if (t.startsWith("[")) {
+                array = new JSONArray(t);
+            } else if (t.startsWith("{")) {
+                JSONObject root = new JSONObject(t);
+                array = root.optJSONArray("entries");
+                if (array == null) {
+                    array = root.optJSONArray("tokens");
+                }
+            } else {
+                return out;
+            }
+            if (array == null) {
+                return out;
+            }
+            for (int i = 0; i < array.length(); i++) {
+                TotpEntry entry = fromObject(array.optJSONObject(i));
+                if (entry != null) {
+                    out.add(entry);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    public static List<String> urisFromJson(String text) {
+        List<String> uris = new ArrayList<>();
+        for (TotpEntry entry : parse(text)) {
+            String uri = OtpAuth.fromEntry(entry);
+            if (uri != null) {
+                uris.add(uri);
+            }
+        }
+        return uris;
+    }
+
+    private static TotpEntry fromObject(JSONObject o) {
+        if (o == null) {
+            return null;
+        }
+        String secret = TotpGenerator.normalizeAnySecret(o.optString("secret", ""));
+        if (!TotpGenerator.isValidBase32(secret)) {
+            return null;
+        }
+        TotpEntry entry = new TotpEntry();
+        entry.secret = secret;
+        entry.name = o.optString("label", "");
+        entry.issuer = o.optString("issuer", "");
+        entry.algorithm = OtpAuth.normalizeAlgo(o.optString("algorithm", "SHA1"));
+        entry.digits = o.optInt("digits", 6);
+        entry.period = o.optInt("period", 30);
+        entry.counter = o.optLong("counter", 0);
+        String type = o.optString("type", "TOTP").toUpperCase(Locale.ROOT);
+        entry.type = type.contains("HOTP") ? TotpEntry.TYPE_HOTP : TotpEntry.TYPE_TOTP;
+        if (!entry.isSupported()) {
+            return null;
+        }
+        JSONArray tags = o.optJSONArray("tags");
+        if (tags != null && tags.length() > 0) {
+            entry.group = tags.optString(0);
+        }
+        entry.sourceLabel = "andOTP";
+        entry.sourcePackage = PACKAGE;
+        if (entry.issuer.isEmpty()) {
+            entry.issuer = entry.name;
+        }
+        return entry;
+    }
+}

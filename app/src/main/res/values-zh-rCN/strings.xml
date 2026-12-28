@@ -293,6 +293,15 @@
     <string name="root_needed_azure">读 Microsoft Authenticator 需要 root；没有 root 请用文件导入</string>
     <string name="aegis_vault_unreadable">读不到 Aegis vault：%1$s</string>
     <string name="azure_db_unreadable">读不到 Microsoft Authenticator 数据：%1$s</string>
+    <string name="route_app_title">%1$s 导入方式</string>
+    <string name="root_needed_app">读 %1$s 需要 root；没有 root 请用文件导入</string>
+    <string name="app_data_unreadable">读不到 %1$s 数据：%2$s</string>
+    <string name="authy_encrypted">Authy 令牌仍是加密的，请先解锁一次 Authy 再试</string>
+    <string name="andotp_missing">没有找到 andOTP 的 otp.json：%1$s</string>
+    <string name="andotp_encrypted">andOTP 存储已加密。请导出明文备份，或关闭加密</string>
+    <string name="import_twofas_title">解密 2FAS 备份</string>
+    <string name="import_twofas_wrong_password">密码不正确</string>
+    <string name="import_twofas_bad_format">文件不是有效的 2FAS 加密备份</string>
 
     <!-- 目标应用标签 -->
     <string name="language">语言</string>
@@ -316,6 +325,7 @@
     <string name="warn_skip_bad_2fas">跳过一条 2FAS secret 非法的条目</string>
     <string name="warn_skip_bad_freeotp">跳过一条 FreeOTP secret 非法的条目</string>
     <string name="warn_mafile_secret">maFile 的 shared_secret 无法解码</string>
+    <string name="warn_authy_encrypted">跳过仍处于加密状态的 Authy 令牌</string>
 
     <!-- 模块侧探测回复 -->
     <string name="hook_aegis_locked">Aegis 还没解锁，请先解锁一次 Aegis，模块读到后会自动回来</string>
@@ -326,6 +336,12 @@
     <string name="hook_ga_no_accounts">没能从谷歌验证器读到验证码账号，确认它已经登录并显示过验证码</string>
     <string name="hook_azure_no_accounts">没能从 Microsoft Authenticator 读到验证码账号，确认它已经登录并显示过验证码</string>
     <string name="hook_steam_no_secret">没读到 Steam Guard 密钥，确认这台机器上登录过 Steam 手机令牌</string>
+    <string name="hook_freeotp_no_accounts">没能从 FreeOTP 读到验证码账号，确认里面已有令牌并且已解锁</string>
+    <string name="hook_twofas_no_accounts">没能从 2FAS 读到验证码账号，确认它已解锁并显示过验证码</string>
+    <string name="hook_authy_no_accounts">没能从 Authy 读到验证码账号，请先解锁一次 Authy 再试</string>
+    <string name="hook_andotp_no_accounts">没能从 andOTP 读到验证码账号</string>
+    <string name="hook_andotp_missing">没有找到 andOTP 的 otp.json</string>
+    <string name="hook_andotp_encrypted">andOTP 存储已加密。请导出明文备份，或关闭加密</string>
 
     <!-- 扫码页 -->
     <string name="scan_camera_permission">需要相机权限才能扫码</string>

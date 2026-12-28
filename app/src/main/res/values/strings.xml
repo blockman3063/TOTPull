@@ -293,6 +293,15 @@
     <string name="root_needed_azure">Reading Microsoft Authenticator requires root. Use file import without root</string>
     <string name="aegis_vault_unreadable">Cannot read the Aegis vault: %1$s</string>
     <string name="azure_db_unreadable">Cannot read Microsoft Authenticator data: %1$s</string>
+    <string name="route_app_title">Import from %1$s</string>
+    <string name="root_needed_app">Reading %1$s requires root. Use file import without root</string>
+    <string name="app_data_unreadable">Cannot read %1$s data: %2$s</string>
+    <string name="authy_encrypted">Authy tokens are encrypted. Unlock Authy once, then retry</string>
+    <string name="andotp_missing">andOTP otp.json was not found: %1$s</string>
+    <string name="andotp_encrypted">andOTP storage is encrypted. Export a plaintext backup, or disable encryption</string>
+    <string name="import_twofas_title">Decrypt 2FAS backup</string>
+    <string name="import_twofas_wrong_password">Incorrect password</string>
+    <string name="import_twofas_bad_format">This file is not a valid encrypted 2FAS backup</string>
 
     <!-- target labels -->
     <string name="language">Language</string>
@@ -316,6 +325,7 @@
     <string name="warn_skip_bad_2fas">Skipped a 2FAS entry with an invalid secret</string>
     <string name="warn_skip_bad_freeotp">Skipped a FreeOTP entry with an invalid secret</string>
     <string name="warn_mafile_secret">Cannot decode maFile shared_secret</string>
+    <string name="warn_authy_encrypted">Skipped Authy tokens that are still encrypted</string>
 
     <!-- module-side probe replies -->
     <string name="hook_aegis_locked">Aegis is still locked. Unlock Aegis once; the import continues automatically when the module reads it</string>
@@ -326,6 +336,12 @@
     <string name="hook_ga_no_accounts">Could not read accounts from Google Authenticator. Make sure it is logged in and has shown a code</string>
     <string name="hook_azure_no_accounts">Could not read accounts from Microsoft Authenticator. Make sure it is logged in and has shown a code</string>
     <string name="hook_steam_no_secret">Steam Guard secret not found. Make sure the Steam mobile token is logged in on this device</string>
+    <string name="hook_freeotp_no_accounts">Could not read accounts from FreeOTP. Make sure it has tokens and is unlocked</string>
+    <string name="hook_twofas_no_accounts">Could not read accounts from 2FAS. Make sure it is unlocked and has shown a code</string>
+    <string name="hook_authy_no_accounts">Could not read accounts from Authy. Unlock Authy once, then retry</string>
+    <string name="hook_andotp_no_accounts">Could not read accounts from andOTP</string>
+    <string name="hook_andotp_missing">andOTP otp.json was not found</string>
+    <string name="hook_andotp_encrypted">andOTP storage is encrypted. Export a plaintext backup, or disable encryption</string>
 
     <!-- scan screen -->
     <string name="scan_camera_permission">Camera permission is needed to scan</string>

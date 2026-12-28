@@ -31,8 +31,11 @@ import io.blockman.totpull.TotpGenerator;
  *   <li>Bitwarden JSON export ({@code items[].login.totp})</li>
  *   <li>Bitwarden CSV export ({@code login_totp} column)</li>
  *   <li>andOTP plain JSON export</li>
- *   <li>2FAS JSON export ({@code services[]})</li>
+ *   <li>2FAS JSON export ({@code services[]}, including {@code groups[]}/{@code groupId})</li>
  *   <li>FreeOTP / FreeOTP+ JSON export ({@code tokens[]})</li>
+ *   <li>Stratum / Authenticator Pro JSON ({@code Authenticators[]})</li>
+ *   <li>Proton Authenticator JSON ({@code entries[].content.uri})</li>
+ *   <li>Authy token JSON / FreeOTP {@code tokens.xml}</li>
  *   <li>Steam desktop-authenticator {@code .maFile} (base64 {@code shared_secret})</li>
  *   <li>any CSV / TSV carrying an OTP column (KeePassXC, 1Password, generic)</li>
  *   <li>a bare base32 / hex / base64 secret</li>
@@ -100,6 +103,13 @@ public final class ImportEngine {
 
             if (t.startsWith("{") || t.startsWith("[")) {
                 parseJson(t, result);
+                if (!result.entries.isEmpty()) {
+                    return result;
+                }
+            }
+
+            if (t.startsWith("<") || t.startsWith("<?xml")) {
+                parseXml(t, result);
                 if (!result.entries.isEmpty()) {
                     return result;
                 }
@@ -236,7 +246,7 @@ public final class ImportEngine {
                     parseBitwardenJson(root, result);
                     return;
                 }
-                if (root.has("services")) {
+                if (root.has("services") || root.has("servicesEncrypted")) {
                     result.detectedFormat = "2FAS JSON";
                     parseTwoFas(root, result);
                     return;
@@ -248,6 +258,11 @@ public final class ImportEngine {
                         tokens = root.optJSONArray("token");
                     }
                     parseFreeOtp(tokens, result);
+                    return;
+                }
+                if (root.has("Authenticators")) {
+                    result.detectedFormat = "Stratum";
+                    parseStratum(root, result);
                     return;
                 }
                 if (root.has("shared_secret")) {
@@ -264,6 +279,9 @@ public final class ImportEngine {
                         // and the whole file would end up at the bare-secret fallback.
                         result.detectedFormat = "Aegis JSON";
                         parseAegis(root, result);
+                    } else if (isProtonExport(root, first)) {
+                        result.detectedFormat = "Proton Authenticator";
+                        parseProton(root, result);
                     } else {
                         result.detectedFormat = AppStrings.get(R.string.format_generic_json);
                         parseGenericEntries(entries, result);
@@ -280,7 +298,10 @@ public final class ImportEngine {
             if (first == null) {
                 return;
             }
-            if (first.has("label") || (first.has("secret") && first.has("type"))) {
+            if (first.has("decryptedSecret") || first.has("encryptedSecret")) {
+                result.detectedFormat = "Authy JSON";
+                parseAuthy(array, result);
+            } else if (first.has("label") || (first.has("secret") && first.has("type"))) {
                 result.detectedFormat = "andOTP JSON";
                 parseAndOtp(array, result);
             } else {
@@ -472,6 +493,16 @@ public final class ImportEngine {
         if (services == null) {
             return;
         }
+        Map<String, String> groupNames = new HashMap<>();
+        JSONArray topGroups = root.optJSONArray("groups");
+        if (topGroups != null) {
+            for (int i = 0; i < topGroups.length(); i++) {
+                JSONObject g = topGroups.optJSONObject(i);
+                if (g != null) {
+                    groupNames.put(g.optString("id", ""), g.optString("name", ""));
+                }
+            }
+        }
         for (int i = 0; i < services.length(); i++) {
             JSONObject o = services.optJSONObject(i);
             if (o == null) {
@@ -510,9 +541,18 @@ public final class ImportEngine {
                 continue;
             }
 
-            JSONArray groups = o.optJSONArray("group");
-            if (groups != null && groups.length() > 0) {
-                entry.group = groups.optString(0);
+            String groupId = o.optString("groupId", "");
+            if (!groupId.isEmpty()) {
+                String mapped = groupNames.get(groupId);
+                if (mapped != null && !mapped.isEmpty()) {
+                    entry.group = mapped;
+                }
+            }
+            if (entry.group == null || entry.group.isEmpty()) {
+                JSONArray groups = o.optJSONArray("group");
+                if (groups != null && groups.length() > 0) {
+                    entry.group = groups.optString(0);
+                }
             }
 
             entry.sourceLabel = "2FAS";
@@ -535,35 +575,10 @@ public final class ImportEngine {
             if (o == null) {
                 continue;
             }
-            String secret = TotpGenerator.normalizeAnySecret(o.optString("secret", ""));
-            if (!TotpGenerator.isValidBase32(secret)) {
+            TotpEntry entry = FreeOtpStore.fromTokenJson(o, "org.fedorahosted.freeotp", "FreeOTP");
+            if (entry == null) {
                 result.warnings.add(AppStrings.get(R.string.warn_skip_bad_freeotp));
                 continue;
-            }
-            TotpEntry entry = new TotpEntry();
-            entry.secret = secret;
-            entry.issuer = o.optString("issuer", "");
-            entry.name = o.optString("label", "");
-            entry.algorithm = o.optString("algo", o.optString("algorithm", "SHA1"));
-            entry.digits = o.optInt("digits", 6);
-            entry.period = o.optInt("period", 30);
-            entry.counter = o.optLong("counter", 0);
-
-            String type = o.optString("type", "TOTP").toUpperCase(Locale.ROOT);
-            if (type.contains("HOTP")) {
-                entry.type = TotpEntry.TYPE_HOTP;
-            } else if (type.contains("STEAM")) {
-                entry.type = TotpEntry.TYPE_STEAM;
-            }
-            if (!entry.isSupported()) {
-                continue;
-            }
-
-            entry.sourceLabel = "FreeOTP";
-            entry.sourcePackage = "org.fedorahosted.freeotp";
-
-            if (entry.issuer.isEmpty()) {
-                entry.issuer = entry.name;
             }
             result.entries.add(entry);
         }
@@ -591,6 +606,172 @@ public final class ImportEngine {
         entry.sourceLabel = "Steam";
         entry.sourcePackage = "com.valvesoftware.android.steam.community";
         result.entries.add(entry);
+    }
+
+    private static boolean isProtonExport(JSONObject root, JSONObject first) {
+        if (first == null) {
+            return false;
+        }
+        JSONObject content = first.optJSONObject("content");
+        return content != null && content.has("uri");
+    }
+
+    /** Proton Authenticator: {@code {"version":1,"entries":[{"content":{"uri":"otpauth://..."}}]}} */
+    private static void parseProton(JSONObject root, Result result) {
+        JSONArray entries = root.optJSONArray("entries");
+        if (entries == null) {
+            return;
+        }
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject o = entries.optJSONObject(i);
+            if (o == null) {
+                continue;
+            }
+            JSONObject content = o.optJSONObject("content");
+            if (content == null) {
+                result.warnings.add(AppStrings.get(R.string.warn_skip_unparsed_uri));
+                continue;
+            }
+            TotpEntry entry = TotpEntry.fromOtpauth(content.optString("uri", ""));
+            if (entry == null) {
+                result.warnings.add(AppStrings.get(R.string.warn_skip_unparsed_uri));
+                continue;
+            }
+            if (!entry.isSupported()) {
+                result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
+                continue;
+            }
+            String note = o.optString("note", "");
+            if (note.isEmpty() || "null".equals(note)) {
+                note = content.optString("note", "");
+            }
+            if (!note.isEmpty() && !"null".equals(note)) {
+                entry.note = note;
+            }
+            String contentName = content.optString("name", "");
+            if (entry.name.isEmpty() && !contentName.isEmpty()) {
+                entry.name = contentName;
+            }
+            entry.sourceLabel = "Proton Authenticator";
+            entry.sourcePackage = "proton.android.authenticator";
+            result.entries.add(entry);
+        }
+    }
+
+    /**
+     * Stratum / Authenticator Pro:
+     * {@code {"Authenticators":[...],"Categories":[...],"AuthenticatorCategories":[...]}}
+     */
+    private static void parseStratum(JSONObject root, Result result) {
+        Map<String, String> categoryNames = new HashMap<>();
+        JSONArray categories = root.optJSONArray("Categories");
+        if (categories != null) {
+            for (int i = 0; i < categories.length(); i++) {
+                JSONObject c = categories.optJSONObject(i);
+                if (c != null) {
+                    categoryNames.put(c.optString("Id", ""), c.optString("Name", ""));
+                }
+            }
+        }
+        Map<String, String> secretToGroup = new HashMap<>();
+        JSONArray bindings = root.optJSONArray("AuthenticatorCategories");
+        if (bindings != null) {
+            for (int i = 0; i < bindings.length(); i++) {
+                JSONObject b = bindings.optJSONObject(i);
+                if (b == null) {
+                    continue;
+                }
+                String secret = TotpGenerator.normalizeAnySecret(b.optString("AuthenticatorSecret", ""));
+                String name = categoryNames.get(b.optString("CategoryId", ""));
+                if (!secret.isEmpty() && name != null && !name.isEmpty()
+                        && !secretToGroup.containsKey(secret)) {
+                    secretToGroup.put(secret, name);
+                }
+            }
+        }
+
+        JSONArray authenticators = root.optJSONArray("Authenticators");
+        if (authenticators == null) {
+            return;
+        }
+        for (int i = 0; i < authenticators.length(); i++) {
+            JSONObject o = authenticators.optJSONObject(i);
+            if (o == null) {
+                continue;
+            }
+            int type = o.optInt("Type", 2);
+            if (type == 3 || type == 5) {
+                result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
+                continue;
+            }
+            String secret = TotpGenerator.normalizeAnySecret(o.optString("Secret", ""));
+            if (!TotpGenerator.isValidBase32(secret)) {
+                result.warnings.add(AppStrings.get(R.string.warn_skip_bad_secret));
+                continue;
+            }
+            TotpEntry entry = new TotpEntry();
+            entry.secret = secret;
+            entry.issuer = o.optString("Issuer", "");
+            Object username = o.opt("Username");
+            entry.name = username == null || JSONObject.NULL.equals(username)
+                    ? "" : String.valueOf(username);
+            int algo = o.optInt("Algorithm", 0);
+            if (algo == 1) {
+                entry.algorithm = "SHA256";
+            } else if (algo == 2) {
+                entry.algorithm = "SHA512";
+            } else {
+                entry.algorithm = "SHA1";
+            }
+            entry.digits = o.optInt("Digits", 6);
+            entry.period = o.optInt("Period", 30);
+            entry.counter = o.optLong("Counter", 0);
+            if (type == 1) {
+                entry.type = TotpEntry.TYPE_HOTP;
+            } else if (type == 4) {
+                entry.type = TotpEntry.TYPE_STEAM;
+                entry.digits = 5;
+            } else {
+                entry.type = TotpEntry.TYPE_TOTP;
+            }
+            if (!entry.isSupported()) {
+                result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
+                continue;
+            }
+            String group = secretToGroup.get(secret);
+            entry.group = group == null ? "" : group;
+            entry.sourceLabel = "Stratum";
+            entry.sourcePackage = "com.stratumauth.app";
+            if (entry.issuer.isEmpty()) {
+                entry.issuer = entry.name;
+            }
+            result.entries.add(entry);
+        }
+    }
+
+    private static void parseAuthy(JSONArray array, Result result) {
+        List<TotpEntry> parsed = AuthyStore.parseJsonArray(array);
+        if (parsed.isEmpty() && AuthyStore.looksEncrypted(array == null ? "" : array.toString())) {
+            result.warnings.add(AppStrings.get(R.string.warn_authy_encrypted));
+        }
+        result.entries.addAll(parsed);
+    }
+
+    private static void parseXml(String text, Result result) {
+        if (text.contains(AuthyStore.PREFS_KEY) || text.contains("com.authy.storage.tokens")) {
+            result.detectedFormat = "Authy XML";
+            List<TotpEntry> parsed = AuthyStore.parseXml(text);
+            if (parsed.isEmpty() && AuthyStore.looksEncrypted(text)) {
+                result.warnings.add(AppStrings.get(R.string.warn_authy_encrypted));
+            }
+            result.entries.addAll(parsed);
+            return;
+        }
+        if (text.contains("tokenOrder") || text.contains("issuerExt") || text.contains("issuerInt")) {
+            result.detectedFormat = "FreeOTP XML";
+            result.entries.addAll(FreeOtpStore.parseTokensXml(text,
+                    FreeOtpStore.PACKAGE_FREEOTP, "FreeOTP"));
+        }
     }
 
     private static void parseGenericEntries(JSONArray entries, Result result) {

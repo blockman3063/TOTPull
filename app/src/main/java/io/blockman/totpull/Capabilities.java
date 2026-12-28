@@ -33,6 +33,11 @@ public final class Capabilities {
 
     /** Microsoft Authenticator: OATH seeds live in the PhoneFactor SQLite database. */
     public static final String AZURE_PACKAGE = "com.azure.authenticator";
+    public static final String FREEOTP_PACKAGE = "org.fedorahosted.freeotp";
+    public static final String FREEOTP_PLUS_PACKAGE = "org.liberty.android.freeotpplus";
+    public static final String TWOFAS_PACKAGE = "com.twofasapp";
+    public static final String AUTHY_PACKAGE = "com.authy.authy";
+    public static final String ANDOTP_PACKAGE = "org.shadowice.flocke.andotp";
 
     /** Snapshot the module leaves behind inside the source app's private directory. */
     public static final String SNAPSHOT_NAME = ".totp_snapshot";
@@ -276,6 +281,77 @@ public final class Capabilities {
             if (db.exists() && db.length() > 0) {
                 lastDiagnostic = "";
                 return db;
+            }
+        }
+        lastDiagnostic = attempts.toString().trim();
+        return null;
+    }
+
+    /** Reads FreeOTP / FreeOTP+ {@code shared_prefs/tokens.xml} through root. */
+    public static String readFreeOtpTokens(String packageName) {
+        return readPrivateFile(packageName, "shared_prefs/tokens.xml");
+    }
+
+    /** Reads Authy's authenticator token SharedPreferences XML through root. */
+    public static String readAuthyTokens() {
+        return readPrivateFile(AUTHY_PACKAGE,
+                "shared_prefs/com.authy.storage.tokens.authenticator.xml");
+    }
+
+    /**
+     * Reads andOTP {@code files/otp.json}. Returns the file body even when it is
+     * encrypted so the caller can distinguish missing vs encrypted.
+     */
+    public static String readAndOtpJson() {
+        return readPrivateFile(ANDOTP_PACKAGE, "files/otp.json");
+    }
+
+    /**
+     * Copies 2FAS Auth's Room database (plus WAL/SHM) into our files directory,
+     * mirroring {@link #copyAzureDatabase(Context)}.
+     */
+    public static File copyTwoFasDatabase(Context context) {
+        File dir = new File(context.getFilesDir(), "twofas_tmp");
+        if (!dir.exists() && !dir.mkdirs()) {
+            lastDiagnostic = AppStrings.get(R.string.diag_temp_dir);
+            return null;
+        }
+        StringBuilder attempts = new StringBuilder();
+        for (String prefix : DATA_PREFIXES) {
+            String src = prefix + TWOFAS_PACKAGE + "/databases/database-2fas";
+            String dstDir = dir.getAbsolutePath();
+            String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
+                    + "chmod 666 " + dstDir + "/database-2fas* 2>/dev/null";
+            Shell result = su(cmd, 8000);
+            if (result == null) {
+                lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
+                return null;
+            }
+            File db = new File(dir, "database-2fas");
+            attempts.append(src).append(": exit=").append(result.exitCode)
+                    .append(" size=").append(db.exists() ? db.length() : 0).append('\n');
+            if (db.exists() && db.length() > 0) {
+                lastDiagnostic = "";
+                return db;
+            }
+        }
+        lastDiagnostic = attempts.toString().trim();
+        return null;
+    }
+
+    private static String readPrivateFile(String packageName, String relativePath) {
+        StringBuilder attempts = new StringBuilder();
+        for (String prefix : DATA_PREFIXES) {
+            String path = prefix + packageName + "/" + relativePath;
+            Shell result = su("cat " + path, 8000);
+            if (result == null) {
+                lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
+                return null;
+            }
+            attempts.append(path).append(": exit=").append(result.exitCode).append('\n');
+            if (result.exitCode == 0 && !result.output.trim().isEmpty()) {
+                lastDiagnostic = "";
+                return result.output;
             }
         }
         lastDiagnostic = attempts.toString().trim();
