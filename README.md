@@ -15,21 +15,21 @@ TOTPull is an Android vault that pulls TOTP (and compatible HOTP / Steam) seeds 
 | Microsoft Authenticator<br>`com.azure.authenticator` | ✅ | — | ✅ | — | ❌ | ❌ |
 | Bitwarden<br>`com.x8bit.bitwarden` | — | — | — | — | ✅ | ⚠️ |
 | Stratum<br>`com.stratumauth.app` | — | — | — | — | ✅ JSON | ✅ otpauth / Steam |
-| FreeOTP<br>`org.fedorahosted.freeotp` | ⚠️ 1.x | — | ⚠️ 2.x | — | ✅ JSON | — |
+| FreeOTP<br>`org.fedorahosted.freeotp` | ❌ | — | ⚠️ 2.x | — | ✅ JSON | — |
 | FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | — | ✅ | — | ✅ JSON | — |
-| 2FAS Auth<br>`com.twofasapp` | ⚠️ SQLCipher | — | ✅ | — | ✅ `.2fas` | — |
-| Authy<br>`com.authy.authy` | ⚠️ decrypted | — | ⚠️ decrypted | — | ⚠️ dump | — |
-| andOTP<br>`org.shadowice.flocke.andotp` | ⚠️ unencrypted | — | ✅ unlocked | — | ✅ JSON | — |
+| 2FAS Auth<br>`com.twofasapp` | ❌ | — | ✅ | — | ✅ `.2fas` | — |
+| Authy<br>`com.authy.authy` | ❌ | — | ⚠️ decrypted | — | ⚠️ dump | — |
+| andOTP<br>`org.shadowice.flocke.andotp` | ❌ | — | ✅ unlocked | — | ✅ JSON | — |
 | Proton Authenticator<br>`proton.android.authenticator` | — | — | — | — | ✅ JSON | — |
 
 Legend:
 
 - `✅` Fully supported for that path.
-- `⚠️` Works with a caveat: Bitwarden imports Steam deeplinks as the wrong code type (steamguard-cli#468); Authy only yields tokens that already carry `decryptedSecret`; FreeOTP root reads only legacy 1.x `tokens.xml`, while the module captures newly added tokens via `Token.parse` / `Adapter.add`, decrypts provisioned 2.x `tokenBackup.xml` after the software AES from `MasterKey#decrypt(password)` is observed (AndroidKeyStore `masterKey` is `PURPOSE_ENCRYPT`-only)—tokens already stored as hardware-sealed `PURPOSE_SIGN` keys in Android Keystore stay non-exportable; 2FAS Auth 6.1 encrypts `database-2fas` with SQLCipher, so root file copy cannot open it without the key; andOTP 0.9 keeps the live vault as encrypted `files/secrets.dat`, so root reads succeed only for legacy unencrypted `files/otp.json`.
+- `⚠️` Works with a caveat: Bitwarden imports Steam deeplinks as the wrong code type (steamguard-cli#468); Authy only yields tokens that already carry `decryptedSecret`; FreeOTP 2.x needs the module—it captures newly added tokens via `Token.parse` / `Adapter.add`, decrypts provisioned `tokenBackup.xml` after the software AES from `MasterKey#decrypt(password)` is observed (AndroidKeyStore `masterKey` is `PURPOSE_ENCRYPT`-only)—tokens already stored as hardware-sealed `PURPOSE_SIGN` keys stay non-exportable; with root enabled, Xposed import can use the `.totp_snapshot` fast path after the first successful module read.
 - `❌` Blocked by the target app: keystore ciphertext cannot be decrypted outside the owning process, or the client has no import or export path.
 - `—` TOTPull has not implemented that path (on-device extraction, or a dedicated export into that app).
 
-Root on Riot, Steam, and Google Authenticator is only a fast transport after the module has already decrypted and written a snapshot. Root alone cannot unwrap those keystore-bound stores. Microsoft Authenticator, Aegis (with the vault password), FreeOTP+ 3.8 (`otp-token-db`), legacy FreeOTP 1.x `tokens.xml`, Authy, and unencrypted andOTP `otp.json` can be read with root and no module. Root detection uses **libsu**. Per-app LSPosed scope is detected with `XposedService.getScope()`.
+Root on Riot, Steam, Google Authenticator, FreeOTP, 2FAS Auth, andOTP, and Authy is only a fast transport after the module has already decrypted and written a `.totp_snapshot` (when the fast-path setting is on). Root alone cannot unwrap those keystore- or SQLCipher-bound stores. Standalone root import (no module) is offered only for Microsoft Authenticator, Aegis (with the vault password), and FreeOTP+ 3.8 (`otp-token-db`). Root detection uses **libsu**. Per-app LSPosed scope is detected with `XposedService.getScope()`.
 
 ## Requirements
 
@@ -54,7 +54,7 @@ Scope only the source packages listed in `app/src/main/resources/META-INF/xposed
 
 Do **not** add `io.blockman.totpull` itself: LSPosed rejects `module cannot target itself`, and module readiness is detected from a real answer instead. Bitwarden, Stratum, and Proton Authenticator are import-from-file sources and are not LSPosed targets.
 
-Root detection and file reads go through **libsu** with the mount-master flag so the shell sees every app's private files. Per-app LSPosed scope is read from `XposedService.getScope()`. Microsoft Authenticator, FreeOTP+, legacy FreeOTP `tokens.xml`, Authy, unencrypted andOTP, and the encrypted Aegis vault can be imported this way with no Xposed scope.
+Root detection and file reads go through **libsu** with the mount-master flag so the shell sees every app's private files. Per-app LSPosed scope is read from `XposedService.getScope()`. Standalone root import is limited to Microsoft Authenticator, FreeOTP+ (`otp-token-db`), and the encrypted Aegis vault (with your password); other scoped apps can still use root only to read a module-written `.totp_snapshot` when the fast path is enabled.
 
 ## How extraction works
 
@@ -82,13 +82,13 @@ Both paths decode the raw key from base64, re-encode it to base32, and import 8-
 
 **FreeOTP+ 3.8** keeps tokens in the Room database `databases/otp-token-db`, table `otp_tokens`. Default authentication stores `secret` as unencrypted Base32 (`encryptionType=PLAIN_TEXT`). Root copies the database with WAL/SHM through libsu; the module opens the same database in-process. Legacy `tokens.xml` is still read when present. JSON backup import accepts FreeOTP's signed-byte secrets.
 
-**FreeOTP 2.0.6** still supports legacy 1.x `tokens.xml`: `tokenOrder` is a JSON array of keys; each remaining string is a token object whose `secret` is a signed Java byte array. Root import reads only that 1.x layout. FreeOTP 2.x seals per-token HMAC keys in Android Keystore (`PURPOSE_SIGN`) and keeps only metadata in `shared_prefs/tokenStore.xml`, so root cannot recover 2.x secrets from disk. With the module in scope, TOTPull hooks `Token.parse` / `Adapter.add` to capture keys while they are still available in memory, hooks `MasterKey#decrypt` (and related paths) to retain the PBKDF2-derived software AES key when you unlock FreeOTP's backup password, and writes `.totp_snapshot`. The AndroidKeyStore `masterKey` alias is `PURPOSE_ENCRYPT`-only; backup `EncryptedKey` blobs in `shared_prefs/tokenBackup.xml` are wrapped with that handle but decrypted in-app with the captured software AES bytes—using the Keystore key in `Cipher.DECRYPT_MODE` throws `InvalidKeyException`. Tokens that were already on disk as hardware-sealed `PURPOSE_SIGN` keys and never written to backup remain non-exportable. JSON backup import still works.
+**FreeOTP 2.0.6** normal launch displays OTPs without re-entering the backup password: `Adapter.getCode` loads token metadata from `tokenStore`, then `Token.getCode` signs with `Mac.init(KeyStore.getKey(uuid))` on the per-token `PURPOSE_SIGN` hardware key—raw HMAC bytes never leave the keystore. The first-run password in `PasswordActivity` only calls `TokenPersistence.provision`; `tokenBackup.xml` decryption via `MasterKey#decrypt(password)` runs for restore/migration, not for everyday code display. FreeOTP 2.x keeps only metadata in `shared_prefs/tokenStore.xml`, so root cannot recover secrets from disk. With the module in scope, TOTPull hooks `Token.parse` / `Adapter.add` to capture keys while they are still available in memory, hooks `MasterKey#decrypt` (and related paths) to retain the PBKDF2-derived software AES key when you unlock FreeOTP's backup password, and writes `.totp_snapshot`. The AndroidKeyStore `masterKey` alias is `PURPOSE_ENCRYPT`-only; backup `EncryptedKey` blobs in `shared_prefs/tokenBackup.xml` are wrapped with that handle but decrypted in-app with the captured software AES bytes—using the Keystore key in `Cipher.DECRYPT_MODE` throws `InvalidKeyException`. Tokens that were already on disk as hardware-sealed `PURPOSE_SIGN` keys and never written to backup remain non-exportable. JSON backup import still works.
 
-**2FAS Auth 6.1** stores the live vault in the Room database `databases/database-2fas` (`local_services`, plus a `groups` table). On 6.1 that file is SQLCipher-encrypted, so platform SQLite cannot open a copied on-device database; root import stops at the SQLCipher header. With the module in scope, TOTPull hooks `GetDatabaseMasterKey.execute`, `SupportOpenHelperFactory`, and the app's SQLCipher `SQLiteDatabase` to read the live database in-process and writes `.totp_snapshot`. Plaintext and password-encrypted `.2fas` backup import are fully supported.
+**2FAS Auth 6.1** stores the live vault in the Room database `databases/database-2fas` (`local_services`, plus a `groups` table). On 6.1 that file is SQLCipher-encrypted, so platform SQLite cannot open a copied on-device database and there is no standalone root import. With the module in scope, TOTPull hooks `GetDatabaseMasterKey.execute`, `SupportOpenHelperFactory`, and the app's SQLCipher `SQLiteDatabase` to read the live database in-process and writes `.totp_snapshot`. Plaintext and password-encrypted `.2fas` backup import are fully supported.
 
 **Authy** keeps authenticator tokens in `shared_prefs/com.authy.storage.tokens.authenticator.xml`, under the key `com.authy.storage.tokens.authenticator.key` as a JSON array. When Authy has already unwrapped a token, `decryptedSecret` is the Base32 seed. Tokens that only carry `encryptedSecret` are skipped; if every token is still encrypted, import fails.
 
-**andOTP 0.9** stores the live vault as encrypted `files/secrets.dat` with Keystore material in `files/otp.key`. Root on-device reads succeed only when a legacy unencrypted `files/otp.json` is still present; an encrypted store is binary and root import refuses it. With the module in scope and andOTP unlocked, TOTPull hooks `EncryptionHelper.decrypt` in-process to capture the decrypted vault, then writes `.totp_snapshot`. Plaintext JSON backup import is fully supported.
+**andOTP 0.9** stores the live vault as encrypted `files/secrets.dat` with Keystore material in `files/otp.key`; there is no standalone root import for the encrypted store. With the module in scope and andOTP unlocked, TOTPull hooks `EncryptionHelper.decrypt` in-process to capture the decrypted vault, then writes `.totp_snapshot`. Plaintext JSON backup import is fully supported.
 
 **Proton Authenticator**, **Stratum**, and **Bitwarden** are not on-device extraction targets. Import their exported JSON (and Bitwarden CSV) without root or a module.
 

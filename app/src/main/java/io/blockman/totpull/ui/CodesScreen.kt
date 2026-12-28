@@ -2679,7 +2679,6 @@ private val IMPORT_COVERED_DIM = Color(0x1A000000)
 private val IMPORT_LEVEL2_HEIGHT = 560.dp
 private const val IMPORT_PKG_AEGIS = "com.beemdevelopment.aegis"
 private const val IMPORT_PKG_AZURE = "com.azure.authenticator"
-private const val IMPORT_PKG_TWOFAS = "com.twofasapp"
 
 private fun importPreviousPage(page: ImportSubPage): ImportSubPage? = when (page) {
     ImportSubPage.ROOT -> null
@@ -3847,9 +3846,7 @@ private fun ImportAppRoutePage(
         IMPORT_PKG_AZURE -> stringResource(R.string.route_azure_title)
         else -> stringResource(R.string.route_app_title, target.label)
     }
-    val rootLabel = if (
-        target.packageName == IMPORT_PKG_AZURE || target.packageName == IMPORT_PKG_TWOFAS
-    ) {
+    val rootLabel = if (target.packageName == IMPORT_PKG_AZURE) {
         R.string.route_root_db
     } else {
         R.string.route_root_file

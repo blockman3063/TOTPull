@@ -677,6 +677,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             toast(getString(R.string.app_requires_xposed_or_root));
             return;
         }
+        if (!Capabilities.supportsStandaloneRootImport(target.packageName)) {
+            toast(getString(R.string.app_requires_xposed));
+            return;
+        }
         if (AEGIS_PACKAGE.equals(target.packageName)) {
             readAegisByRoot(target);
         } else if (AZURE_PACKAGE.equals(target.packageName)) {
@@ -787,7 +791,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private ExtractTargetInfo targetInfo(ExtractTarget target, boolean inScope) {
-        boolean supportsRoot = supportsRootExtract(target.packageName);
+        boolean supportsRoot = Capabilities.supportsStandaloneRootImport(target.packageName);
         return new ExtractTargetInfo(
                 target.packageName,
                 target.label(this),
@@ -1864,12 +1868,40 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     /** Module route of a route dialog; the scope may have changed while the dialog was open. */
     private void probeIfInScope(ExtractTarget target) {
-        if (HookStatus.isPackageInScope(target.packageName)) {
-            probeViaBroadcast(target);
-        } else {
+        if (!HookStatus.isPackageInScope(target.packageName)) {
             toast(getString(HookStatus.isServiceBound()
                     ? R.string.app_not_in_scope : R.string.app_requires_xposed));
+            return;
         }
+        tryFastPathThenBroadcast(target);
+    }
+
+    /**
+     * Xposed import with optional root fast path: read {@link Capabilities#SNAPSHOT_NAME}
+     * first when root and the setting are on, else wake the source for a module broadcast.
+     */
+    private void tryFastPathThenBroadcast(ExtractTarget target) {
+        if (_pendingProbe != null) {
+            return;
+        }
+        if (Capabilities.hasRoot(this) && Capabilities.fastPathEnabled(this)) {
+            toast(getString(R.string.probe_requesting, target.label(this)));
+            new Thread(() -> {
+                String body = Capabilities.readSnapshot(this, target.packageName);
+                runOnUiThread(() -> {
+                    if (body != null && applySnapshot(target, body)) {
+                        setModuleReady(Boolean.TRUE);
+                        refreshInfo();
+                        return;
+                    }
+                    setModuleReady(Boolean.FALSE);
+                    refreshInfo();
+                    probeViaBroadcast(target);
+                });
+            }).start();
+            return;
+        }
+        probeViaBroadcast(target);
     }
 
     // ------------------------------------------------------------------ capabilities
@@ -2064,32 +2096,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             showAzureRouteDialog(target);
             return;
         }
-        if (supportsRootExtract(target.packageName)) {
+        if (Capabilities.supportsStandaloneRootImport(target.packageName)) {
             showGenericRouteDialog(target);
             return;
         }
-        if (_pendingProbe != null) {
-            return;
-        }
-        if (Capabilities.hasRoot(this) && Capabilities.fastPathEnabled(this)) {
-            toast(getString(R.string.probe_requesting, target.label(this)));
-            new Thread(() -> {
-                String body = Capabilities.readSnapshot(this, target.packageName);
-                runOnUiThread(() -> {
-                    if (body != null && applySnapshot(target, body)) {
-                        setModuleReady(Boolean.TRUE);
-                        refreshInfo();
-                        return;
-                    }
-                    // No snapshot (or an unreadable one): fall back to asking over a broadcast.
-                    setModuleReady(Boolean.FALSE);
-                    refreshInfo();
-                    probeViaBroadcast(target);
-                });
-            }).start();
-            return;
-        }
-        probeViaBroadcast(target);
+        tryFastPathThenBroadcast(target);
     }
 
     /** Aegis has two valid transports: the unlocked in-memory vault, or the encrypted file. */
@@ -2149,26 +2160,15 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         }).start();
     }
 
-    private static boolean supportsRootExtract(String packageName) {
-        return AEGIS_PACKAGE.equals(packageName)
-                || AZURE_PACKAGE.equals(packageName)
-                || FREEOTP_PACKAGE.equals(packageName)
-                || FREEOTP_PLUS_PACKAGE.equals(packageName)
-                || TWOFAS_PACKAGE.equals(packageName)
-                || AUTHY_PACKAGE.equals(packageName)
-                || ANDOTP_PACKAGE.equals(packageName);
-    }
-
     /** Module read vs Root read for apps whose private files are plaintext on disk. */
     private void showGenericRouteDialog(ExtractTarget target) {
-        boolean database = TWOFAS_PACKAGE.equals(target.packageName);
         boolean xposed = HookStatus.isPackageInScope(target.packageName);
         boolean root = Capabilities.hasRoot(this);
         new MaterialAlertDialogBuilder(this)
                 .setTitle(getString(R.string.route_app_title, target.label(this)))
                 .setAdapter(iconRowAdapter(
                         new String[]{getString(R.string.route_module_read),
-                                getString(database ? R.string.route_root_db : R.string.route_root_file)},
+                                getString(R.string.route_root_file)},
                         null,
                         new boolean[]{true, false},
                         new boolean[]{false, true},

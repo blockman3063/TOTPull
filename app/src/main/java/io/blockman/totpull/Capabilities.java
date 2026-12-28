@@ -99,6 +99,16 @@ public final class Capabilities {
         prefs(context).edit().putBoolean(KEY_FAST_PATH, enabled).apply();
     }
 
+    /**
+     * Whether the UI should offer a standalone on-device root import (not the post-module
+     * {@link #readSnapshot} fast path). Only apps whose live vault is plaintext on disk qualify.
+     */
+    public static boolean supportsStandaloneRootImport(String packageName) {
+        return AZURE_PACKAGE.equals(packageName)
+                || "com.beemdevelopment.aegis".equals(packageName)
+                || FREEOTP_PLUS_PACKAGE.equals(packageName);
+    }
+
     /** Configures the shared shell. Has to run before anything asks libsu for one. */
     public static void initShell() {
         Shell.setDefaultBuilder(Shell.Builder.create()

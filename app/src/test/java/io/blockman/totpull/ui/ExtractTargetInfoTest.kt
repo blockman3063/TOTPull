@@ -20,11 +20,11 @@ class ExtractTargetInfoTest {
         Spec("Google Authenticator", false),
         Spec("Aegis", true),
         Spec("Microsoft Authenticator", true),
-        Spec("FreeOTP", true),
+        Spec("FreeOTP", false),
         Spec("FreeOTP+", true),
-        Spec("2FAS", true),
-        Spec("Authy", true),
-        Spec("andOTP", true)
+        Spec("2FAS", false),
+        Spec("Authy", false),
+        Spec("andOTP", false)
     )
 
     private fun info(
