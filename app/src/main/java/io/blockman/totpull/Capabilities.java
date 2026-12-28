@@ -295,6 +295,41 @@ public final class Capabilities {
         return readPrivateFile(packageName, "shared_prefs/tokens.xml");
     }
 
+    /**
+     * Copies FreeOTP+ 3.8 {@code databases/otp-token-db} (plus WAL/SHM) into our
+     * files directory. Legacy {@code tokens.xml} is gone after the Room migration.
+     */
+    public static File copyFreeOtpPlusDatabase(Context context) {
+        File dir = new File(context.getFilesDir(), "freeotpplus_tmp");
+        if (!dir.exists() && !dir.mkdirs()) {
+            lastDiagnostic = AppStrings.get(R.string.diag_temp_dir);
+            return null;
+        }
+        StringBuilder attempts = new StringBuilder();
+        for (String prefix : DATA_PREFIXES) {
+            String src = prefix + FREEOTP_PLUS_PACKAGE + "/databases/"
+                    + io.blockman.totpull.format.FreeOtpStore.PLUS_DATABASE;
+            String dstDir = dir.getAbsolutePath();
+            String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
+                    + "chmod 666 " + dstDir + "/"
+                    + io.blockman.totpull.format.FreeOtpStore.PLUS_DATABASE + "* 2>/dev/null";
+            Shell result = su(cmd, 8000);
+            if (result == null) {
+                lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
+                return null;
+            }
+            File db = new File(dir, io.blockman.totpull.format.FreeOtpStore.PLUS_DATABASE);
+            attempts.append(src).append(": exit=").append(result.exitCode)
+                    .append(" size=").append(db.exists() ? db.length() : 0).append('\n');
+            if (db.exists() && db.length() > 0) {
+                lastDiagnostic = "";
+                return db;
+            }
+        }
+        lastDiagnostic = attempts.toString().trim();
+        return null;
+    }
+
     /** Reads Authy's authenticator token SharedPreferences XML through root. */
     public static String readAuthyTokens() {
         return readPrivateFile(AUTHY_PACKAGE,
@@ -302,11 +337,16 @@ public final class Capabilities {
     }
 
     /**
-     * Reads andOTP {@code files/otp.json}. Returns the file body even when it is
-     * encrypted so the caller can distinguish missing vs encrypted.
+     * Reads andOTP vault bytes. Prefers legacy {@code files/otp.json}, then the
+     * real 0.9 store {@code files/secrets.dat}. Returns the file body even when
+     * it is encrypted so the caller can distinguish missing vs encrypted.
      */
     public static String readAndOtpJson() {
-        return readPrivateFile(ANDOTP_PACKAGE, "files/otp.json");
+        String json = readPrivateFile(ANDOTP_PACKAGE, "files/otp.json");
+        if (json != null) {
+            return json;
+        }
+        return readPrivateFile(ANDOTP_PACKAGE, "files/secrets.dat");
     }
 
     /**

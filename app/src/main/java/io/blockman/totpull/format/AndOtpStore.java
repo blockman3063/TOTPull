@@ -11,11 +11,17 @@ import io.blockman.totpull.TotpEntry;
 import io.blockman.totpull.TotpGenerator;
 
 /**
- * andOTP on-device {@code files/otp.json}. Plaintext backups are a JSON array;
- * encrypted stores are binary and cannot be imported without the backup password.
+ * andOTP storage.
+ *
+ * <p>andOTP 0.9 stores the live vault as encrypted {@code files/secrets.dat}, not
+ * {@code files/otp.json}. Plaintext backups remain a JSON array and are what
+ * {@link #parse(String)} understands. Encrypted stores are binary and cannot be
+ * imported without the vault password / PIN.
  */
 public final class AndOtpStore {
     public static final String PACKAGE = "org.shadowice.flocke.andotp";
+    public static final String LEGACY_VAULT = "otp.json";
+    public static final String ENCRYPTED_VAULT = "secrets.dat";
 
     private AndOtpStore() {
     }

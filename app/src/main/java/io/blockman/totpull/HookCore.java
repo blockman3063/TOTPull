@@ -865,10 +865,17 @@ public final class HookCore {
     private static void handleFreeOtpProbe(Context context) {
         org.json.JSONArray uris = new org.json.JSONArray();
         try {
-            android.content.SharedPreferences prefs =
-                    context.getSharedPreferences("tokens", Context.MODE_PRIVATE);
-            java.util.List<TotpEntry> entries = FreeOtpStore.parsePrefs(
-                    prefs.getAll(), _package, _label);
+            java.util.List<TotpEntry> entries = readFreeOtpPlusDatabase(context);
+            if (entries.isEmpty()) {
+                android.content.SharedPreferences prefs =
+                        context.getSharedPreferences("tokens", Context.MODE_PRIVATE);
+                entries = FreeOtpStore.parsePrefs(prefs.getAll(), _package, _label);
+            }
+            if (entries.isEmpty()) {
+                android.content.SharedPreferences store =
+                        context.getSharedPreferences("tokenStore", Context.MODE_PRIVATE);
+                entries = FreeOtpStore.parsePrefs(store.getAll(), _package, _label);
+            }
             for (TotpEntry entry : entries) {
                 String uri = OtpAuth.fromEntry(entry);
                 if (uri != null && !hasUri(uris, uri)) {
@@ -881,11 +888,59 @@ public final class HookCore {
         finishBulkProbe(context, uris, "hook_freeotp_no_accounts");
     }
 
+    private static java.util.List<TotpEntry> readFreeOtpPlusDatabase(Context context) {
+        java.util.List<TotpEntry> out = new java.util.ArrayList<>();
+        File db = context.getDatabasePath(FreeOtpStore.PLUS_DATABASE);
+        if (db == null || !db.isFile()) {
+            return out;
+        }
+        SQLiteDatabase database = null;
+        Cursor rows = null;
+        try {
+            database = SQLiteDatabase.openDatabase(
+                    db.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+            rows = database.rawQuery("select * from " + FreeOtpStore.PLUS_TABLE, null);
+            while (rows.moveToNext()) {
+                TotpEntry entry = FreeOtpStore.fromOtpTokenRow(
+                        cursorString(rows, "secret"),
+                        cursorString(rows, "issuer"),
+                        cursorString(rows, "label"),
+                        firstCursor(rows, "tokenType", "type"),
+                        firstCursor(rows, "algorithm", "algo"),
+                        cursorInt(rows, "digits", 6),
+                        cursorInt(rows, "period", 30),
+                        cursorLong(rows, "counter", 0),
+                        cursorString(rows, "encryptionType"),
+                        cursorString(rows, "categories"),
+                        _package, _label);
+                if (entry != null) {
+                    out.add(entry);
+                }
+            }
+        } catch (Throwable t) {
+            log("freeotp+ database read failed: " + t);
+        } finally {
+            if (rows != null) {
+                rows.close();
+            }
+            if (database != null) {
+                database.close();
+            }
+        }
+        return out;
+    }
+
     private static void handleTwoFasProbe(Context context) {
         org.json.JSONArray uris = new org.json.JSONArray();
         try {
             File db = context.getDatabasePath(TwoFasStore.DATABASE);
             if (db.isFile()) {
+                byte[] header = readFileBytes(db);
+                if (header != null && header.length >= 16 && !TwoFasStore.isPlainSqlite(header)) {
+                    log("2fas database is SQLCipher-encrypted");
+                    finishBulkProbe(context, uris, "hook_twofas_no_accounts");
+                    return;
+                }
                 SQLiteDatabase database = SQLiteDatabase.openDatabase(
                         db.getPath(), null, SQLiteDatabase.OPEN_READONLY);
                 try {
@@ -1022,7 +1077,10 @@ public final class HookCore {
         org.json.JSONArray uris = new org.json.JSONArray();
         String errorKey = "hook_andotp_no_accounts";
         try {
-            File file = new File(context.getFilesDir(), "otp.json");
+            File file = new File(context.getFilesDir(), AndOtpStore.LEGACY_VAULT);
+            if (!file.isFile()) {
+                file = new File(context.getFilesDir(), AndOtpStore.ENCRYPTED_VAULT);
+            }
             if (!file.isFile()) {
                 errorKey = "hook_andotp_missing";
             } else {
