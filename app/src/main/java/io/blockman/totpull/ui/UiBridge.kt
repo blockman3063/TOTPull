@@ -137,6 +137,13 @@ object UiBridge {
         fun onDeduplicateVault()
         fun onDissolveFolder(folderName: String)
         fun onImportFromApp(packageName: String)
+
+        /**
+         * Direct transport after the Compose Level-3 route page: module broadcast
+         * when [useRoot] is false, otherwise the matching root reader.
+         */
+        fun onImportFromAppRoute(packageName: String, useRoot: Boolean)
+
         fun onImportScan()
         fun onImportClipboard()
         fun onImportFile()

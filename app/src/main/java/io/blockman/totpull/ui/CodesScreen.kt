@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -69,7 +70,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -81,17 +84,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
@@ -104,11 +110,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -123,6 +131,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -133,10 +142,12 @@ import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.TotpGenerator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.math.abs
@@ -240,6 +251,10 @@ fun MainScreen() {
     val tab = UiBridge.tab.intValue
     var activeSheet by remember { mutableStateOf<CodesSheet?>(null) }
     val activeSheetState = rememberUpdatedState(activeSheet)
+    var importNestedBack by remember { mutableStateOf(false) }
+    if (activeSheet != CodesSheet.IMPORT) {
+        importNestedBack = false
+    }
     // Read only inside drawBehind / graphicsLayer / snapshotFlow so sheet animation never recomposes MainScreen.
     val sheetCoverProgress = remember { mutableFloatStateOf(0f) }
 
@@ -359,7 +374,10 @@ fun MainScreen() {
     }
 
     // Predictive back for open bottom sheets (do not snap sheetBackProgress to 0f until closed).
-    PredictiveBackHandler(enabled = activeSheet != null && activeConfirm == null) { progressFlow ->
+    // Nested import pages own back while they are showing so this handler only dismisses the sheet.
+    PredictiveBackHandler(
+        enabled = activeSheet != null && activeConfirm == null && !importNestedBack && !menuExpanded
+    ) { progressFlow ->
         try {
             progressFlow.collect { event ->
                 sheetBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
@@ -749,8 +767,12 @@ fun MainScreen() {
             coverProgressProvider = { sheetCoverProgress.floatValue },
             onCoverProgress = { sheetCoverProgress.floatValue = it },
             onOpenSheet = { activeSheet = it },
-            onDismiss = { activeSheet = null },
+            onDismiss = {
+                importNestedBack = false
+                activeSheet = null
+            },
             onClearSelection = { selectedIds = emptySet() },
+            onImportNestedBack = { importNestedBack = it },
             onRequestDissolveFolder = { name, count ->
                 activeConfirm = CodesConfirmDialog.DissolveFolder(name, count)
             },
@@ -2201,6 +2223,7 @@ private fun CodesSheetOverlay(
     onOpenSheet: (CodesSheet) -> Unit,
     onDismiss: () -> Unit,
     onClearSelection: () -> Unit,
+    onImportNestedBack: (Boolean) -> Unit,
     onRequestDissolveFolder: (String, Int) -> Unit,
     onRequestDeleteEntry: (TotpEntry) -> Unit,
     onRequestDeduplicate: () -> Unit
@@ -2210,6 +2233,9 @@ private fun CodesSheetOverlay(
         displayedSheet = sheet
     }
     LaunchedEffect(sheet) {
+        if (sheet != CodesSheet.IMPORT) {
+            onImportNestedBack(false)
+        }
         if (sheet == null) {
             snapshotFlow { coverProgressProvider() <= 0.005f }.first { it }
             displayedSheet = null
@@ -2225,7 +2251,11 @@ private fun CodesSheetOverlay(
             CodesSheet.SORT -> SortSheetContent(onDismiss)
             CodesSheet.GROUP -> GroupSheetContent(onDismiss)
             CodesSheet.FILTER -> FilterSheetContent(onDismiss)
-            CodesSheet.IMPORT -> ImportSheetContent(onDismiss)
+            CodesSheet.IMPORT -> ImportSheetContent(
+                onDismiss = onDismiss,
+                onNestedBackChanged = onImportNestedBack,
+                isSheetOpen = sheet == CodesSheet.IMPORT
+            )
             CodesSheet.VAULT_TOOLS -> VaultToolsSheetContent(
                 onOpenFolders = { onOpenSheet(CodesSheet.FOLDERS) },
                 onRequestDeduplicate = onRequestDeduplicate,
@@ -2639,7 +2669,23 @@ private fun FilterSheetContent(onDismiss: () -> Unit) {
     }
 }
 
-private enum class ImportSubPage { ROOT, FILE_FORMATS, FROM_APP }
+private enum class ImportSubPage { ROOT, FILE_FORMATS, FROM_APP, FROM_APP_ROUTE }
+
+/** `prism_ui/lib/page_transition.dart` `_pushSpring`: 300ms critically damped. */
+private const val IMPORT_PUSH_STIFFNESS = 438.65f
+private const val IMPORT_PUSH_SPEED = 9f
+private const val IMPORT_COVERED_SLIDE = 0.3f
+private val IMPORT_COVERED_DIM = Color(0x1A000000)
+private val IMPORT_LEVEL2_HEIGHT = 560.dp
+private const val IMPORT_PKG_AEGIS = "com.beemdevelopment.aegis"
+private const val IMPORT_PKG_AZURE = "com.azure.authenticator"
+private const val IMPORT_PKG_TWOFAS = "com.twofasapp"
+
+private fun importPreviousPage(page: ImportSubPage): ImportSubPage? = when (page) {
+    ImportSubPage.ROOT -> null
+    ImportSubPage.FILE_FORMATS, ImportSubPage.FROM_APP -> ImportSubPage.ROOT
+    ImportSubPage.FROM_APP_ROUTE -> ImportSubPage.FROM_APP
+}
 
 private data class ImportFileFormat(
     val titleRes: Int,
@@ -2724,85 +2770,321 @@ private val IMPORT_FILE_FORMATS = listOf(
 )
 
 @Composable
-private fun ImportSheetContent(onDismiss: () -> Unit) {
+private fun ImportSheetContent(
+    onDismiss: () -> Unit,
+    onNestedBackChanged: (Boolean) -> Unit,
+    isSheetOpen: Boolean
+) {
     val targets = remember(UiBridge.moduleReady.value, UiBridge.infoVersion.intValue) {
         ExtractTargetInfo.sortForPicker(UiBridge.host?.extractTargets() ?: emptyList())
     }
-    var subPage by remember { mutableStateOf(ImportSubPage.ROOT) }
+    var topPage by remember { mutableStateOf(ImportSubPage.ROOT) }
+    var underPage by remember { mutableStateOf<ImportSubPage?>(null) }
+    var routeTarget by remember { mutableStateOf<ExtractTargetInfo?>(null) }
     var fileQuery by remember { mutableStateOf("") }
     var appQuery by remember { mutableStateOf("") }
+    var rootHeightPx by remember { mutableFloatStateOf(0f) }
+    var routeHeightPx by remember { mutableFloatStateOf(0f) }
+    var progress by remember { mutableFloatStateOf(1f) }
+    var navJob by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
+    val nestedBack = isSheetOpen && (topPage != ImportSubPage.ROOT || underPage != null)
+    val nestedBackState = rememberUpdatedState(onNestedBackChanged)
+    // Keep parent sheet-back gating in the same frame as this page, and always
+    // clear it if ImportSheetContent leaves composition while nested.
+    SideEffect {
+        nestedBackState.value(nestedBack)
+    }
+    DisposableEffect(Unit) {
+        onDispose { nestedBackState.value(false) }
+    }
+    var backCommitInFlight by remember { mutableStateOf(false) }
 
-    fun goRoot() {
-        subPage = ImportSubPage.ROOT
-        fileQuery = ""
-        appQuery = ""
+    suspend fun animateProgress(to: Float, initialVelocity: Float) {
+        val from = progress
+        if (abs(from - to) < 0.0005f) {
+            progress = to
+            return
+        }
+        val motion = AnalyticalSpring(
+            stiffness = IMPORT_PUSH_STIFFNESS,
+            dampingRatio = 1f,
+            from = from,
+            to = to,
+            initialVelocity = initialVelocity
+        )
+        var lastNanos = 0L
+        var elapsed = 0f
+        while (!motion.isDone(elapsed) && elapsed < 1.2f) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    elapsed += (now - lastNanos) / 1_000_000_000f
+                }
+                lastNanos = now
+                progress = motion.x(elapsed)
+            }
+        }
+        progress = to
     }
 
-    PredictiveBackHandler(enabled = subPage != ImportSubPage.ROOT) { progressFlow ->
-        try {
-            progressFlow.collect { }
-            goRoot()
-        } catch (_: CancellationException) {
+    fun settleAfterPop() {
+        val previous = importPreviousPage(topPage) ?: return
+        Snapshot.withMutableSnapshot {
+            if (previous == ImportSubPage.ROOT) {
+                fileQuery = ""
+                appQuery = ""
+            }
+            topPage = previous
+            underPage = null
+            progress = 1f
+            if (previous != ImportSubPage.FROM_APP) {
+                routeTarget = null
+            }
         }
     }
 
-    Column(
+    fun pushPage(next: ImportSubPage) {
+        if (next == topPage) return
+        focusManager.clearFocus()
+        navJob?.cancel()
+        Snapshot.withMutableSnapshot {
+            underPage = topPage
+            topPage = next
+            progress = 0f
+        }
+        navJob = scope.launch {
+            animateProgress(1f, IMPORT_PUSH_SPEED)
+            underPage = null
+        }
+    }
+
+    fun popPage() {
+        val previous = importPreviousPage(topPage) ?: return
+        focusManager.clearFocus()
+        navJob?.cancel()
+        underPage = previous
+        navJob = scope.launch {
+            val from = progress
+            animateProgress(0f, -IMPORT_PUSH_SPEED * from)
+            settleAfterPop()
+        }
+    }
+
+    PredictiveBackHandler(
+        enabled = isSheetOpen && topPage != ImportSubPage.ROOT && !backCommitInFlight
+    ) { progressFlow ->
+        val previous = importPreviousPage(topPage) ?: return@PredictiveBackHandler
+        navJob?.cancel()
+        var committed = false
+        try {
+            underPage = previous
+            progressFlow.collect { event ->
+                progress = (1f - event.progress).coerceIn(0f, 1f)
+            }
+            committed = true
+            backCommitInFlight = true
+            val from = progress
+            // Settle on [scope] so a second back gesture cannot cancel this
+            // coroutine and snap the nested page back to progress = 1f.
+            navJob = scope.launch {
+                try {
+                    animateProgress(0f, -IMPORT_PUSH_SPEED * from)
+                    settleAfterPop()
+                } finally {
+                    backCommitInFlight = false
+                }
+            }
+        } catch (_: CancellationException) {
+            if (!committed) {
+                withContext(NonCancellable) {
+                    animateProgress(1f, 0f)
+                    underPage = null
+                }
+            }
+        }
+    }
+
+    val level2Px = with(density) { IMPORT_LEVEL2_HEIGHT.toPx() }
+    fun heightOf(page: ImportSubPage): Float = when (page) {
+        ImportSubPage.ROOT -> rootHeightPx
+        ImportSubPage.FILE_FORMATS, ImportSubPage.FROM_APP -> level2Px
+        ImportSubPage.FROM_APP_ROUTE -> routeHeightPx
+    }
+    val rawTopHeight = heightOf(topPage)
+    val rawUnderHeight = underPage?.let { heightOf(it) } ?: rawTopHeight
+    val topHeight = if (rawTopHeight > 1f) rawTopHeight else rawUnderHeight
+    val underHeight = if (rawUnderHeight > 1f) rawUnderHeight else topHeight
+    val displayHeightPx = if (underPage != null && topHeight > 1f && underHeight > 1f) {
+        flLerp(underHeight, topHeight, progress)
+    } else {
+        topHeight
+    }
+
+    val showing = buildList {
+        underPage?.let { add(it) }
+        add(topPage)
+    }.distinct()
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (subPage != ImportSubPage.ROOT) {
-                    // Pin Level-2 height so the sheet header stays put when the IME opens.
-                    Modifier.heightIn(min = 520.dp, max = 640.dp)
+                if (displayHeightPx > 1f) {
+                    Modifier.height(with(density) { displayHeightPx.toDp() })
                 } else {
                     Modifier.heightIn(max = 640.dp)
                 }
             )
-            .padding(horizontal = 20.dp)
+            .clipToBounds()
     ) {
-        AnimatedContent(
+        for (page in showing) {
+            val isTop = page == topPage
+            val isUnder = page == underPage
+            key(page) {
+                ImportCardLayer(
+                    isTop = isTop,
+                    isUnder = isUnder,
+                    progress = progress,
+                    fillHeight = page == ImportSubPage.FILE_FORMATS || page == ImportSubPage.FROM_APP,
+                    onMeasuredHeight = { measured ->
+                        when (page) {
+                            ImportSubPage.ROOT -> if (measured > 1f) rootHeightPx = measured
+                            ImportSubPage.FROM_APP_ROUTE -> if (measured > 1f) routeHeightPx = measured
+                            else -> Unit
+                        }
+                    }
+                ) {
+                    when (page) {
+                        ImportSubPage.ROOT -> ImportRootPage(
+                            targets = targets,
+                            onDismiss = onDismiss,
+                            onOpenFileFormats = { pushPage(ImportSubPage.FILE_FORMATS) },
+                            onOpenFromApp = { pushPage(ImportSubPage.FROM_APP) }
+                        )
+                        ImportSubPage.FILE_FORMATS -> ImportFileFormatsPage(
+                            query = fileQuery,
+                            onQueryChange = { fileQuery = it },
+                            onBack = { popPage() },
+                            onDismiss = onDismiss
+                        )
+                        ImportSubPage.FROM_APP -> ImportFromAppPage(
+                            targets = targets,
+                            query = appQuery,
+                            onQueryChange = { appQuery = it },
+                            onBack = { popPage() },
+                            onDismiss = onDismiss,
+                            onOpenRoute = { target ->
+                                routeTarget = target
+                                pushPage(ImportSubPage.FROM_APP_ROUTE)
+                            }
+                        )
+                        ImportSubPage.FROM_APP_ROUTE -> {
+                            val target = routeTarget
+                            if (target != null) {
+                                ImportAppRoutePage(
+                                    target = target,
+                                    onBack = { popPage() },
+                                    onDismiss = onDismiss
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportCardLayer(
+    isTop: Boolean,
+    isUnder: Boolean,
+    progress: Float,
+    fillHeight: Boolean,
+    onMeasuredHeight: (Float) -> Unit,
+    content: @Composable () -> Unit
+) {
+    val colors = FlTheme.colors
+    val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
+    val dir = if (ltr) 1f else -1f
+    val covered = (1f - progress).coerceIn(0f, 1f)
+    val underCover = progress.coerceIn(0f, 1f)
+    val moving = progress < 0.999f
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
+            .zIndex(if (isTop) 1f else 0f)
+            .graphicsLayer {
+                translationX = when {
+                    isTop -> dir * size.width * covered
+                    isUnder -> -dir * IMPORT_COVERED_SLIDE * size.width * underCover
+                    else -> 0f
+                }
+            }
+            .then(
+                if (isTop && moving) {
+                    Modifier.drawBehind {
+                        val sigma = 12.dp.toPx()
+                        val shadowW = 3f * sigma
+                        val shares = floatArrayOf(0.5f, 0.3085f, 0.1587f, 0.0668f, 0.0228f, 0f)
+                        val stops = floatArrayOf(0f, 1f / 6f, 1f / 3f, 0.5f, 2f / 3f, 1f)
+                        val shadowColors = shares.map { Color.Black.copy(alpha = 0.04f * it) }
+                        if (ltr) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colorStops = stops.zip(shadowColors).map { it.first to it.second }
+                                        .toTypedArray(),
+                                    startX = 0f,
+                                    endX = -shadowW
+                                ),
+                                topLeft = Offset(-shadowW, 0f),
+                                size = Size(shadowW, size.height)
+                            )
+                        } else {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colorStops = stops.zip(shadowColors)
+                                        .map { it.first to it.second }
+                                        .toTypedArray(),
+                                    startX = size.width,
+                                    endX = size.width + shadowW
+                                ),
+                                topLeft = Offset(size.width, 0f),
+                                size = Size(shadowW, size.height)
+                            )
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .onSizeChanged { size ->
+                if (!fillHeight) onMeasuredHeight(size.height.toFloat())
+            }
+            .background(colors.sheet)
+    ) {
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (subPage != ImportSubPage.ROOT) {
-                        Modifier.fillMaxHeight()
-                    } else {
-                        Modifier
-                    }
-                ),
-            targetState = subPage,
-            transitionSpec = {
-                val forward = targetState != ImportSubPage.ROOT
-                if (forward) {
-                    (slideInHorizontally(tween(240)) { it / 5 } + fadeIn(tween(200))) togetherWith
-                        (slideOutHorizontally(tween(200)) { -it / 8 } + fadeOut(tween(160)))
-                } else {
-                    (slideInHorizontally(tween(240)) { -it / 5 } + fadeIn(tween(200))) togetherWith
-                        (slideOutHorizontally(tween(200)) { it / 8 } + fadeOut(tween(160)))
-                } using SizeTransform(clip = false)
-            },
-            label = "importSubPage"
-        ) { page ->
-            when (page) {
-                ImportSubPage.ROOT -> ImportRootPage(
-                    targets = targets,
-                    onDismiss = onDismiss,
-                    onOpenFileFormats = { subPage = ImportSubPage.FILE_FORMATS },
-                    onOpenFromApp = { subPage = ImportSubPage.FROM_APP }
-                )
-                ImportSubPage.FILE_FORMATS -> ImportFileFormatsPage(
-                    query = fileQuery,
-                    onQueryChange = { fileQuery = it },
-                    onBack = { goRoot() },
-                    onDismiss = onDismiss
-                )
-                ImportSubPage.FROM_APP -> ImportFromAppPage(
-                    targets = targets,
-                    query = appQuery,
-                    onQueryChange = { appQuery = it },
-                    onBack = { goRoot() },
-                    onDismiss = onDismiss
-                )
-            }
+                .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
+                .padding(horizontal = 20.dp)
+        ) {
+            content()
+        }
+        if (isUnder && moving) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(IMPORT_COVERED_DIM.copy(alpha = 0.10f * underCover))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            )
         }
     }
 }
@@ -3368,7 +3650,8 @@ private fun ImportFromAppPage(
     query: String,
     onQueryChange: (String) -> Unit,
     onBack: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenRoute: (ExtractTargetInfo) -> Unit
 ) {
     val colors = FlTheme.colors
     val needle = query.trim().lowercase(Locale.ROOT)
@@ -3414,8 +3697,13 @@ private fun ImportFromAppPage(
                         ImportAppTargetRow(
                             target = target,
                             onClick = {
-                                onDismiss()
-                                UiBridge.host?.onImportFromApp(target.packageName)
+                                if (!target.canExtract) return@ImportAppTargetRow
+                                if (target.supportsRoot) {
+                                    onOpenRoute(target)
+                                } else {
+                                    onDismiss()
+                                    UiBridge.host?.onImportFromApp(target.packageName)
+                                }
                             }
                         )
                     }
@@ -3537,6 +3825,131 @@ private fun ImportAppTargetRow(
         }
         if (canExtract) {
             Spacer(Modifier.width(8.dp))
+            Image(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ImportAppRoutePage(
+    target: ExtractTargetInfo,
+    onBack: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val title = when (target.packageName) {
+        IMPORT_PKG_AEGIS -> stringResource(R.string.route_aegis_title)
+        IMPORT_PKG_AZURE -> stringResource(R.string.route_azure_title)
+        else -> stringResource(R.string.route_app_title, target.label)
+    }
+    val rootLabel = if (
+        target.packageName == IMPORT_PKG_AZURE || target.packageName == IMPORT_PKG_TWOFAS
+    ) {
+        R.string.route_root_db
+    } else {
+        R.string.route_root_file
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .wrapContentHeight()
+    ) {
+        ImportSubPageHeader(
+            title = title,
+            onBack = onBack
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.block)
+        ) {
+            ImportAppRouteRow(
+                title = stringResource(R.string.route_module_read),
+                iconRes = R.drawable.ic_lsposed,
+                enabled = target.xposedAvailable,
+                onClick = {
+                    onDismiss()
+                    UiBridge.host?.onImportFromAppRoute(target.packageName, false)
+                }
+            )
+            FlSectionDivider()
+            ImportAppRouteRow(
+                title = stringResource(rootLabel),
+                iconRes = R.drawable.ic_root_hash,
+                enabled = target.rootAvailable,
+                onClick = {
+                    onDismiss()
+                    UiBridge.host?.onImportFromAppRoute(target.packageName, true)
+                }
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun ImportAppRouteRow(
+    title: String,
+    @DrawableRes iconRes: Int,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
+    val rowBg by animateColorAsState(
+        targetValue = if (pressed && enabled) pressedOverlay else Color.Transparent,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "importRouteBg"
+    )
+    val iconTint = if (enabled) colors.primary else colors.onSurfaceTertiary.copy(alpha = 0.35f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (enabled) Modifier.flElasticPress(maxGrowth = 0.03f) else Modifier)
+            .then(if (enabled) Modifier.flPressSurface(shape = RoundedCornerShape(0.dp)) else Modifier)
+            .background(rowBg)
+            .alpha(if (enabled) 1f else 0.52f)
+            .semantics(mergeDescendants = true) {
+                contentDescription = title
+                if (!enabled) disabled()
+            }
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(iconTint),
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        BasicText(
+            text = title,
+            style = TextStyle(
+                color = if (enabled) colors.onSurface else colors.onSurfaceTertiary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            ),
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (enabled) {
             Image(
                 painter = painterResource(R.drawable.ic_chevron_right),
                 contentDescription = null,

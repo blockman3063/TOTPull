@@ -661,6 +661,32 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     @Override
+    public void onImportFromAppRoute(String packageName, boolean useRoot) {
+        ExtractTarget target = packageName == null ? null : findTarget(packageName);
+        if (target == null) {
+            return;
+        }
+        if (refuseExtractIfUnprivileged(target)) {
+            return;
+        }
+        if (!useRoot) {
+            probeIfInScope(target);
+            return;
+        }
+        if (!Capabilities.hasRoot(this)) {
+            toast(getString(R.string.app_requires_xposed_or_root));
+            return;
+        }
+        if (AEGIS_PACKAGE.equals(target.packageName)) {
+            readAegisByRoot(target);
+        } else if (AZURE_PACKAGE.equals(target.packageName)) {
+            readAzureByRoot(target);
+        } else {
+            readTargetByRoot(target);
+        }
+    }
+
+    @Override
     public void onImportScan() {
         scanQr();
     }
