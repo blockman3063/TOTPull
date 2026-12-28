@@ -10,8 +10,28 @@ import io.blockman.totpull.TotpGenerator;
 public final class TwoFasStore {
     public static final String PACKAGE = "com.twofasapp";
     public static final String DATABASE = "database-2fas";
+    private static final byte[] SQLITE_MAGIC = new byte[] {
+            'S', 'Q', 'L', 'i', 't', 'e', ' ', 'f', 'o', 'r', 'm', 'a', 't', ' ', '3', 0
+    };
 
     private TwoFasStore() {
+    }
+
+    /**
+     * 2FAS 3.0+ encrypts {@code database-2fas} with SQLCipher, so the file does not
+     * start with the SQLite magic header. A copied database that fails this check
+     * cannot be opened with Android's platform SQLite.
+     */
+    public static boolean isPlainSqlite(byte[] header) {
+        if (header == null || header.length < SQLITE_MAGIC.length) {
+            return false;
+        }
+        for (int i = 0; i < SQLITE_MAGIC.length; i++) {
+            if (header[i] != SQLITE_MAGIC[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static TotpEntry fromRow(String secret, String name, String account, String issuer,

@@ -2183,12 +2183,19 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             try {
                 if (FreeOtpStore.isFreeOtpPackage(target.packageName)) {
                     String xml = Capabilities.readFreeOtpTokens(target.packageName);
-                    if (xml == null) {
-                        error = getString(R.string.app_data_unreadable,
-                                target.label(this), Capabilities.lastDiagnostic);
-                    } else {
+                    if (xml != null) {
                         entries = FreeOtpStore.parseTokensXml(xml, target.packageName,
                                 target.label(this));
+                    }
+                    if ((entries == null || entries.isEmpty())
+                            && FREEOTP_PLUS_PACKAGE.equals(target.packageName)) {
+                        File db = Capabilities.copyFreeOtpPlusDatabase(this);
+                        entries = db == null ? null : readFreeOtpPlusAccounts(db,
+                                target.packageName, target.label(this));
+                    }
+                    if (entries == null) {
+                        error = getString(R.string.app_data_unreadable,
+                                target.label(this), Capabilities.lastDiagnostic);
                     }
                 } else if (TWOFAS_PACKAGE.equals(target.packageName)) {
                     File db = Capabilities.copyTwoFasDatabase(this);
@@ -2235,12 +2242,59 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         }).start();
     }
 
+    private List<TotpEntry> readFreeOtpPlusAccounts(File db, String packageName, String label) {
+        List<TotpEntry> out = new ArrayList<>();
+        SQLiteDatabase sql = null;
+        Cursor rows = null;
+        try {
+            sql = SQLiteDatabase.openDatabase(db.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+            rows = sql.rawQuery("SELECT * FROM " + FreeOtpStore.PLUS_TABLE, null);
+            while (rows.moveToNext()) {
+                TotpEntry entry = FreeOtpStore.fromOtpTokenRow(
+                        cursorString(rows, "secret"),
+                        cursorString(rows, "issuer"),
+                        cursorString(rows, "label"),
+                        firstCursor(rows, "tokenType", "type"),
+                        firstCursor(rows, "algorithm", "algo"),
+                        cursorInt(rows, "digits", 6),
+                        cursorInt(rows, "period", 30),
+                        cursorLong(rows, "counter", 0),
+                        cursorString(rows, "encryptionType"),
+                        cursorString(rows, "categories"),
+                        packageName, label);
+                if (entry != null) {
+                    out.add(entry);
+                }
+            }
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (rows != null) {
+                rows.close();
+            }
+            if (sql != null) {
+                sql.close();
+            }
+        }
+        return out;
+    }
+
     private List<TotpEntry> readTwoFasAccounts(File db) {
         List<TotpEntry> out = new ArrayList<>();
         SQLiteDatabase sql = null;
         Cursor groupsCursor = null;
         Cursor rows = null;
         try {
+            byte[] header = new byte[16];
+            java.io.FileInputStream in = new java.io.FileInputStream(db);
+            try {
+                int read = in.read(header);
+                if (read < 16 || !TwoFasStore.isPlainSqlite(header)) {
+                    return null;
+                }
+            } finally {
+                in.close();
+            }
             sql = SQLiteDatabase.openDatabase(db.getPath(), null, SQLiteDatabase.OPEN_READONLY);
             java.util.Map<String, String> groups = new java.util.HashMap<>();
             try {

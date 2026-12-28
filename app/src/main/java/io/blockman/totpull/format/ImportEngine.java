@@ -817,6 +817,10 @@ public final class ImportEngine {
         }
         if (text.contains("tokenOrder") || text.contains("issuerExt") || text.contains("issuerInt")) {
             result.detectedFormat = "FreeOTP XML";
+            if (FreeOtpStore.looksLikeKeystoreTokenStore(text)) {
+                result.warnings.add("FreeOTP 2.x tokenStore.xml has no extractable secrets");
+                return;
+            }
             result.entries.addAll(FreeOtpStore.parseTokensXml(text,
                     FreeOtpStore.PACKAGE_FREEOTP, "FreeOTP"));
         }
