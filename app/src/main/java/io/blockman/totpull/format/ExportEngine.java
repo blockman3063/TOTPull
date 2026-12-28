@@ -59,6 +59,19 @@ public final class ExportEngine {
         return AegisVault.encrypt(db.toString(), password);
     }
 
+    /** Plaintext TOTPull private backup ({@code .totpull.json}). */
+    public static String toTotpullJson(List<TotpEntry> entries, TotpullBackup.LayoutState layout,
+            TotpullBackup.PrefsState prefs, String appVersion) throws Exception {
+        return TotpullBackup.encodePlain(entries, layout, prefs, appVersion);
+    }
+
+    /** Password-encrypted TOTPull private backup ({@code .totpull}). */
+    public static String toEncryptedTotpull(List<TotpEntry> entries,
+            TotpullBackup.LayoutState layout, TotpullBackup.PrefsState prefs, String appVersion,
+            char[] password) throws Exception {
+        return TotpullBackup.encodeEncrypted(entries, layout, prefs, appVersion, password);
+    }
+
     private static JSONObject buildAegisDb(List<TotpEntry> entries) throws Exception {
         // One Aegis group per TOTPull group name; entries reference groups by uuid.
         Map<String, String> groupUuids = new LinkedHashMap<>();

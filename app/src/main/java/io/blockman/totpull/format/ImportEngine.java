@@ -27,6 +27,7 @@ import io.blockman.totpull.TotpGenerator;
  *   <li>{@code otpauth-migration://} - Google Authenticator export (protobuf)</li>
  *   <li>one or more {@code otpauth://} URIs, anywhere in the text (line-split, embedded
  *       in JSON/XML/HTML, or pasted prose)</li>
+ *   <li>TOTPull private backup (plaintext {@code .totpull.json})</li>
  *   <li>Aegis plain JSON export</li>
  *   <li>Bitwarden JSON export ({@code items[].login.totp})</li>
  *   <li>Bitwarden CSV export ({@code login_totp} column)</li>
@@ -47,6 +48,9 @@ public final class ImportEngine {
         /** Google migration paging: distinct pages collected / total pages (0 when not one). */
         public int migrationPages = 0;
         public int migrationSize = 0;
+        /** Present only for a TOTPull private backup; null for every other format. */
+        public TotpullBackup.LayoutState layoutState;
+        public TotpullBackup.PrefsState prefsState;
 
         public boolean isEmpty() {
             return entries.isEmpty();
@@ -226,6 +230,10 @@ public final class ImportEngine {
         try {
             if (text.startsWith("{")) {
                 JSONObject root = new JSONObject(text);
+                if (TotpullBackup.isTotpullBackup(text)) {
+                    parseTotpull(text, result);
+                    return;
+                }
                 if (root.has("db") || root.has("header")) {
                     result.detectedFormat = "Aegis JSON";
                     parseAegis(root, result);
@@ -289,6 +297,46 @@ public final class ImportEngine {
             }
         } catch (Exception e) {
             result.warnings.add(AppStrings.get(R.string.warn_json_parse));
+        }
+    }
+
+    /**
+     * TOTPull private backup. Every vault field is copied through, including id, pin,
+     * usage, source metadata and the original list order. Layout and preferences travel
+     * on the result so the UI can offer a full restore after the user confirms entries.
+     */
+    private static void parseTotpull(String text, Result result) {
+        result.detectedFormat = "TOTPull Backup";
+        if (TotpullBackup.isEncrypted(text)) {
+            result.warnings.add("Encrypted TOTPull backup requires a password");
+            return;
+        }
+        try {
+            TotpullBackup.Decoded decoded = TotpullBackup.decodePlain(text);
+            result.layoutState = decoded.layout;
+            result.prefsState = decoded.prefs;
+            for (TotpEntry entry : decoded.entries) {
+                String secret = entry.secret == null ? "" : entry.secret;
+                if (!TotpGenerator.isValidBase32(secret)) {
+                    secret = TotpGenerator.normalizeAnySecret(secret);
+                }
+                if (!TotpGenerator.isValidBase32(secret)) {
+                    result.warnings.add(AppStrings.get(R.string.warn_skip_bad_secret));
+                    continue;
+                }
+                entry.secret = secret;
+                if (!entry.isSupported()) {
+                    result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
+                    continue;
+                }
+                result.entries.add(entry);
+            }
+        } catch (TotpullBackup.TotpullException e) {
+            if (e.reason == TotpullBackup.Reason.UNSUPPORTED_VERSION) {
+                result.warnings.add("Unsupported TOTPull backup version");
+            } else {
+                result.warnings.add(AppStrings.get(R.string.warn_json_parse));
+            }
         }
     }
 

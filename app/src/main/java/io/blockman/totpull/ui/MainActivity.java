@@ -54,7 +54,9 @@ import io.blockman.totpull.TotpEntry;
 import io.blockman.totpull.TotpGenerator;
 import io.blockman.totpull.TotpStore;
 import io.blockman.totpull.format.AegisVault;
+import io.blockman.totpull.format.ExportEngine;
 import io.blockman.totpull.format.ImportEngine;
+import io.blockman.totpull.format.TotpullBackup;
 
 /**
  * All business logic lives here; every piece of UI is Compose (see CodesScreen.kt) and talks
@@ -168,6 +170,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         UiBridge.INSTANCE.setSortMode(ListPrefs.sortMode(this));
         UiBridge.INSTANCE.setSortDescending(ListPrefs.sortDescending(this));
         UiBridge.INSTANCE.setGroupMode(ListPrefs.groupMode(this));
+        UiBridge.INSTANCE.getCollapsed().clear();
+        UiBridge.INSTANCE.getCollapsed().addAll(ListPrefs.collapsedSections(this));
 
         UiBridge.INSTANCE.setThemeMode(AppPrefs.themeMode(this));
         UiBridge.INSTANCE.setDynamicColor(AppPrefs.dynamicColor(this));
@@ -1139,6 +1143,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     private void showExportFormatDialog(List<TotpEntry> candidates) {
         String[] formats = {
+                getString(R.string.export_totpull_encrypted),
+                getString(R.string.export_totpull_plain),
                 getString(R.string.export_aegis_encrypted),
                 getString(R.string.export_aegis),
                 getString(R.string.export_otpauth),
@@ -1148,9 +1154,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         new MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.export_title)
                 .setItems(formats, (d, which) -> {
-                    // Google migration (deep link / QR) has no Steam representation; otpauth
-                    // text and Aegis JSON carry everything we can generate a code for.
-                    boolean migration = which == 3 || which == 4;
+                    // Google migration (deep link / QR) has no Steam representation; TOTPull,
+                    // otpauth text and Aegis JSON carry everything we can generate a code for.
+                    boolean migration = which == 5 || which == 6;
                     java.util.Set<TotpEntry> unsupported = new LinkedHashSet<>();
                     int supported = 0;
                     for (TotpEntry e : candidates) {
@@ -1185,14 +1191,20 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         try {
             String subject = getString(R.string.export_subject, selected.size());
             if (which == 0) {
-                promptEncryptedAegisExport(selected, subject);
+                promptEncryptedTotpullExport(selected, subject);
             } else if (which == 1) {
-                String json = io.blockman.totpull.format.ExportEngine.toAegisJson(selected);
-                offerSaveOrShare("application/json", "totpull-aegis.json", subject, json);
+                String json = ExportEngine.toTotpullJson(selected, currentLayoutState(),
+                        currentPrefsState(), appVersionName());
+                offerSaveOrShare("application/json", "totpull-backup.totpull.json", subject, json);
             } else if (which == 2) {
-                String text = io.blockman.totpull.format.ExportEngine.toOtpauthText(selected);
-                offerSaveOrShare("text/plain", "totpull-otpauth.txt", subject, text);
+                promptEncryptedAegisExport(selected, subject);
             } else if (which == 3) {
+                String json = ExportEngine.toAegisJson(selected);
+                offerSaveOrShare("application/json", "totpull-aegis.json", subject, json);
+            } else if (which == 4) {
+                String text = ExportEngine.toOtpauthText(selected);
+                offerSaveOrShare("text/plain", "totpull-otpauth.txt", subject, text);
+            } else if (which == 5) {
                 shareDeeplink(selected);
             } else {
                 showMigrationQrDialog(selected);
@@ -1201,6 +1213,86 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             android.util.Log.e("TOTPull", "export failed", e);
             toast(getString(R.string.export_failed) + "：" + e.getMessage());
         }
+    }
+
+    private TotpullBackup.LayoutState currentLayoutState() {
+        TotpullBackup.LayoutState layout = new TotpullBackup.LayoutState();
+        layout.groupMode = UiBridge.INSTANCE.readGroupMode();
+        layout.sortMode = UiBridge.INSTANCE.readSortMode();
+        layout.sortDescending = UiBridge.INSTANCE.readSortDescending();
+        layout.collapsedSections.addAll(UiBridge.INSTANCE.getCollapsed());
+        return layout;
+    }
+
+    private TotpullBackup.PrefsState currentPrefsState() {
+        TotpullBackup.PrefsState prefs = new TotpullBackup.PrefsState();
+        prefs.themeMode = AppPrefs.themeMode(this);
+        prefs.dynamicColor = AppPrefs.dynamicColor(this);
+        prefs.amoledDark = AppPrefs.amoledDark(this);
+        prefs.hideCodes = AppPrefs.hideCodes(this);
+        prefs.nextCodePreview = AppPrefs.nextCodePreview(this);
+        prefs.secureScreen = AppPrefs.secureScreen(this);
+        prefs.hapticFeedback = AppPrefs.hapticFeedback(this);
+        return prefs;
+    }
+
+    private void promptEncryptedTotpullExport(List<TotpEntry> selected, String subject) {
+        View view = getLayoutInflater().inflate(R.layout.dialog_aegis_password, null);
+        EditText input = view.findViewById(R.id.aegis_password);
+        input.setHint(R.string.export_password_hint);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.export_password_title)
+                .setView(view)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    String typed = input.getText() == null ? "" : input.getText().toString();
+                    if (typed.isEmpty()) {
+                        toast(getString(R.string.export_password_empty));
+                        return;
+                    }
+                    char[] password = typed.toCharArray();
+                    encryptAndExportTotpull(selected, password, subject);
+                })
+                .show();
+    }
+
+    private void encryptAndExportTotpull(List<TotpEntry> selected, char[] password, String subject) {
+        View progressView = getLayoutInflater().inflate(R.layout.dialog_aegis_working, null);
+        final androidx.appcompat.app.AlertDialog progress = new MaterialAlertDialogBuilder(this)
+                .setView(progressView)
+                .setCancelable(false)
+                .show();
+
+        final TotpullBackup.LayoutState layout = currentLayoutState();
+        final TotpullBackup.PrefsState prefs = currentPrefsState();
+        final String version = appVersionName();
+        _importIo.execute(() -> {
+            String encrypted = null;
+            Exception error = null;
+            try {
+                encrypted = ExportEngine.toEncryptedTotpull(selected, layout, prefs, version,
+                        password);
+            } catch (Exception e) {
+                error = e;
+            } finally {
+                Arrays.fill(password, '\0');
+            }
+            final String body = encrypted;
+            final Exception failure = error;
+            runOnUiThread(() -> {
+                if (progress.isShowing()) {
+                    progress.dismiss();
+                }
+                if (body != null) {
+                    offerSaveOrShare("application/octet-stream", "totpull-backup.totpull",
+                            subject, body);
+                } else {
+                    android.util.Log.e("TOTPull", "encrypted TOTPull export failed", failure);
+                    toast(getString(R.string.export_failed)
+                            + (failure == null ? "" : "：" + failure.getMessage()));
+                }
+            });
+        });
     }
 
     private void promptEncryptedAegisExport(List<TotpEntry> selected, String subject) {
@@ -2222,8 +2314,12 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     private void applyImport(String text) {
         // All import paths funnel here, so this is the single place to catch encrypted
-        // Aegis backups: ask for the password off-thread, then feed the decrypted
-        // {"db": ...} back through the unchanged ImportEngine pipeline.
+        // backups: ask for the password off-thread, then feed the decrypted JSON back
+        // through the unchanged ImportEngine pipeline.
+        if (TotpullBackup.isEncrypted(text)) {
+            askTotpullPassword(text);
+            return;
+        }
         if (AegisVault.isEncrypted(text)) {
             askAegisPassword(text);
             return;
@@ -2252,10 +2348,100 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         }
         final String formatLabel = format.toString();
         final String afterHint = hint.toString();
+        final TotpullBackup.LayoutState layoutState = result.layoutState;
+        final TotpullBackup.PrefsState prefsState = result.prefsState;
         TransferManagerDialog.show(this, getString(R.string.transfer_import_title),
                 getString(R.string.transfer_summary_import, result.entries.size(), formatLabel),
                 result.entries, false, null, existingVaultKeys(), result.warnings,
-                selected -> saveImported(selected, formatLabel, afterHint));
+                selected -> {
+                    if (layoutState != null) {
+                        offerTotpullRestore(selected, formatLabel, afterHint, layoutState,
+                                prefsState);
+                    } else {
+                        saveImported(selected, formatLabel, afterHint);
+                    }
+                });
+    }
+
+    /**
+     * After the user confirms TOTPull backup rows, ask whether grouping, sorting,
+     * collapsed sections and vault order should come back with the entries.
+     */
+    private void offerTotpullRestore(List<TotpEntry> selected, String format, String afterHint,
+            TotpullBackup.LayoutState layout, TotpullBackup.PrefsState prefs) {
+        if (selected.isEmpty()) {
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.import_totpull_restore_title)
+                .setMessage(R.string.import_totpull_restore_message)
+                .setPositiveButton(R.string.import_totpull_restore_layout, (d, w) ->
+                        saveImportedTotpull(selected, format, afterHint, layout, prefs, true))
+                .setNegativeButton(R.string.import_totpull_entries_only, (d, w) ->
+                        saveImportedTotpull(selected, format, afterHint, layout, prefs, false))
+                .show();
+    }
+
+    private void saveImportedTotpull(List<TotpEntry> selected, String format, String afterHint,
+            TotpullBackup.LayoutState layout, TotpullBackup.PrefsState prefs,
+            boolean restoreLayout) {
+        if (selected.isEmpty()) {
+            return;
+        }
+        List<TotpEntry> current = _store.load();
+        if (_store.readFailed()) {
+            toast(getString(R.string.probe_vault_unreadable));
+            return;
+        }
+        boolean vaultWasEmpty = current.isEmpty();
+        // Selected rows already follow the backup order (the manager iterates the parsed
+        // list, not its alphabetical view). An empty vault therefore lands 1:1; a merge
+        // appends the imported rows in that same backup order.
+        current.addAll(selected);
+        if (!_store.save(current)) {
+            toast(getString(R.string.probe_save_failed));
+            return;
+        }
+        if (restoreLayout && layout != null) {
+            applyTotpullLayout(layout);
+            if (prefs != null) {
+                applyTotpullPrefs(prefs);
+            }
+            if (vaultWasEmpty) {
+                commitSort(layout.sortMode, layout.sortDescending);
+            }
+        }
+        reload();
+        toast(getString(R.string.import_ok, format, selected.size()) + afterHint);
+    }
+
+    private void applyTotpullLayout(TotpullBackup.LayoutState layout) {
+        String groupMode = layout.groupMode == null ? UiBridge.GROUP_SOURCE : layout.groupMode;
+        String sortMode = layout.sortMode == null ? UiBridge.SORT_CUSTOM : layout.sortMode;
+        UiBridge.INSTANCE.setGroupMode(groupMode);
+        UiBridge.INSTANCE.setSortMode(sortMode);
+        UiBridge.INSTANCE.setSortDescending(layout.sortDescending);
+        ListPrefs.setGroupMode(this, groupMode);
+        ListPrefs.setSortMode(this, sortMode);
+        ListPrefs.setSortDescending(this, layout.sortDescending);
+
+        UiBridge.INSTANCE.getCollapsed().clear();
+        Set<String> collapsed = new LinkedHashSet<>();
+        if (layout.collapsedSections != null) {
+            collapsed.addAll(layout.collapsedSections);
+        }
+        UiBridge.INSTANCE.getCollapsed().addAll(collapsed);
+        ListPrefs.setCollapsedSections(this, collapsed);
+    }
+
+    private void applyTotpullPrefs(TotpullBackup.PrefsState prefs) {
+        onThemeModeChanged(prefs.themeMode);
+        onDynamicColorChanged(prefs.dynamicColor);
+        onAmoledDarkChanged(prefs.amoledDark);
+        onHideCodesChanged(prefs.hideCodes);
+        onNextCodePreviewChanged(prefs.nextCodePreview);
+        onSecureScreenChanged(prefs.secureScreen);
+        onHapticFeedbackChanged(prefs.hapticFeedback);
     }
 
     /** Writes the manager's selection into the vault and reports the outcome. */
@@ -2277,6 +2463,67 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         }
         reload();
         toast(getString(R.string.import_ok, format, selected.size()) + afterHint);
+    }
+
+    private void askTotpullPassword(String text) {
+        View view = getLayoutInflater().inflate(R.layout.dialog_aegis_password, null);
+        EditText input = view.findViewById(R.id.aegis_password);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.import_totpull_title)
+                .setView(view)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    String typed = input.getText() == null ? "" : input.getText().toString();
+                    char[] password = typed.toCharArray();
+                    decryptTotpull(text, password);
+                })
+                .show();
+    }
+
+    private void decryptTotpull(String text, char[] password) {
+        View progressView = getLayoutInflater().inflate(R.layout.dialog_aegis_working, null);
+        final androidx.appcompat.app.AlertDialog progress = new MaterialAlertDialogBuilder(this)
+                .setView(progressView)
+                .setCancelable(false)
+                .show();
+
+        _importIo.execute(() -> {
+            String result = null;
+            TotpullBackup.Reason failure = null;
+            try {
+                TotpullBackup.Decoded decoded = TotpullBackup.decodeEncrypted(text, password);
+                result = TotpullBackup.encodePlain(decoded.entries, decoded.layout, decoded.prefs,
+                        decoded.appVersion);
+            } catch (TotpullBackup.TotpullException e) {
+                failure = e.reason;
+            } catch (Exception e) {
+                failure = TotpullBackup.Reason.BAD_FORMAT;
+            } finally {
+                Arrays.fill(password, '\0');
+            }
+            final String decrypted = result;
+            final TotpullBackup.Reason error = failure;
+            runOnUiThread(() -> {
+                if (progress.isShowing()) {
+                    progress.dismiss();
+                }
+                if (decrypted != null) {
+                    applyImport(decrypted);
+                } else {
+                    toast(totpullErrorMessage(error));
+                }
+            });
+        });
+    }
+
+    private String totpullErrorMessage(TotpullBackup.Reason reason) {
+        if (reason == TotpullBackup.Reason.WRONG_PASSWORD) {
+            return getString(R.string.import_totpull_wrong_password);
+        }
+        if (reason == TotpullBackup.Reason.UNSUPPORTED_VERSION) {
+            return getString(R.string.import_totpull_unsupported);
+        }
+        return getString(R.string.import_totpull_bad_format);
     }
 
     private void askAegisPassword(String text) {
