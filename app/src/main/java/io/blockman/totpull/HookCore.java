@@ -142,6 +142,8 @@ public final class HookCore {
     /** otpauth URIs captured when FreeOTP 2.x imports or decrypts HMAC keys in-process. */
     private static volatile org.json.JSONArray _freeOtpUris = new org.json.JSONArray();
     private static long _lastFreeOtpAnnounce;
+    /** PBKDF2-derived AES backup master ({@code MasterKey#decrypt}); not the Keystore handle. */
+    private static volatile byte[] _freeOtpBackupMasterAes;
 
     /** SQLCipher passphrase and URIs observed inside 2FAS Auth 6.1. */
     private static volatile org.json.JSONArray _twoFasUris = new org.json.JSONArray();
@@ -363,6 +365,39 @@ public final class HookCore {
             return;
         }
         captureFreeOtpImport(secretKey, null);
+    }
+
+    /**
+     * FreeOTP backup rows decrypt with the software AES from {@code MasterKey#decrypt}, not via
+     * {@code AndroidKeyStore} {@code PURPOSE_ENCRYPT} handles ({@code InvalidKeyException}).
+     */
+    public static void captureFreeOtpBackupMasterAes(Object secretKey) {
+        if (secretKey == null) {
+            return;
+        }
+        try {
+            java.lang.reflect.Method encoded = secretKey.getClass().getMethod("getEncoded");
+            byte[] raw = (byte[]) encoded.invoke(secretKey);
+            if (raw == null || raw.length == 0) {
+                return;
+            }
+            if (!"AES".equalsIgnoreCase(String.valueOf(
+                    secretKey.getClass().getMethod("getAlgorithm").invoke(secretKey)))) {
+                return;
+            }
+            _freeOtpBackupMasterAes = raw.clone();
+            log("captured FreeOTP backup AES master len=" + raw.length);
+        } catch (Throwable t) {
+            log("freeotp backup master capture failed: " + t);
+        }
+    }
+
+    public static javax.crypto.SecretKey freeOtpBackupMasterAesKey() {
+        byte[] raw = _freeOtpBackupMasterAes;
+        if (raw == null || raw.length == 0) {
+            return null;
+        }
+        return new javax.crypto.spec.SecretKeySpec(raw, "AES");
     }
 
     private static String findFreeOtpTokenJsonForCapturedSecret() {
@@ -1166,7 +1201,8 @@ public final class HookCore {
             mergeProbeUris(uris, urisFromSnapshotFile(context));
             java.util.List<TotpEntry> entries = new java.util.ArrayList<>();
             java.util.List<TotpEntry> fromBackup = FreeOtpStore.entriesFromProvisionedBackup(
-                    context, _package, _label);
+                    context, freeOtpBackupMasterAesKey(), context.getClassLoader(),
+                    _package, _label);
             log("freeotp provisioned backup parsed " + fromBackup.size() + " entries");
             entries.addAll(fromBackup);
             entries.addAll(readFreeOtpPlusDatabase(context));

@@ -215,10 +215,21 @@ public final class FreeOtpStore {
      * JSON plus a raw HMAC key captured in-process (import, backup decrypt, etc.).
      */
     /**
-     * Decrypts FreeOTP 2.x {@code tokenBackup} rows using the in-process AndroidKeyStore
-     * {@code masterKey} entry (AES/GCM). Skips when backup was never provisioned.
+     * Decrypts FreeOTP 2.x {@code tokenBackup} rows. Backup {@link EncryptedKey} blobs are
+     * encrypted with the Keystore {@code masterKey} handle but decrypted in-app with the same
+     * software AES bytes returned by {@code MasterKey#decrypt(password)} — using the Keystore key
+     * in {@code Cipher.DECRYPT_MODE} throws {@code InvalidKeyException} ({@code PURPOSE_ENCRYPT}).
      */
     public static List<TotpEntry> entriesFromProvisionedBackup(Context context,
+                                                               String sourcePackage,
+                                                               String sourceLabel) {
+        return entriesFromProvisionedBackup(
+                context, null, null, sourcePackage, sourceLabel);
+    }
+
+    public static List<TotpEntry> entriesFromProvisionedBackup(Context context,
+                                                               SecretKey softwareAesMaster,
+                                                               ClassLoader appClassLoader,
                                                                String sourcePackage,
                                                                String sourceLabel) {
         if (context == null) {
@@ -228,72 +239,101 @@ public final class FreeOtpStore {
         if (!isBackupProvisioned(backups)) {
             return Collections.emptyList();
         }
+        SecretKey aesMaster = softwareAesMaster;
+        if (aesMaster == null) {
+            aesMaster = loadKeystoreMasterAes();
+        }
+        if (aesMaster == null) {
+            return Collections.emptyList();
+        }
         List<TotpEntry> out = new ArrayList<>();
-        try {
-            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
-            keyStore.load(null);
-            java.security.Key master = keyStore.getKey(KEYSTORE_MASTER_ALIAS, null);
-            if (!(master instanceof SecretKey)) {
-                return out;
+        for (Map.Entry<String, ?> row : backups.getAll().entrySet()) {
+            String uuid = row.getKey();
+            if (BACKUP_MASTER_JSON_KEY.equals(uuid) || uuid.endsWith("-token")) {
+                continue;
             }
-            SecretKey aesMaster = (SecretKey) master;
-            for (Map.Entry<String, ?> row : backups.getAll().entrySet()) {
-                String uuid = row.getKey();
-                if (BACKUP_MASTER_JSON_KEY.equals(uuid) || uuid.endsWith("-token")) {
-                    continue;
-                }
-                if (!(row.getValue() instanceof String)) {
-                    continue;
-                }
-                String tokenJson = backups.getString(uuid + "-token", null);
-                if (tokenJson == null || tokenJson.trim().isEmpty()) {
-                    continue;
-                }
-                try {
-                    JSONObject wrapper = new JSONObject((String) row.getValue());
-                    JSONObject enc = new JSONObject(wrapper.getString("key"));
-                    byte[] raw = decryptBackupHmacKey(enc, aesMaster);
-                    if (raw == null || raw.length == 0) {
-                        continue;
-                    }
-                    String secret = TotpGenerator.base32Encode(raw);
-                    TotpEntry entry = entryFromSerializedTokenJson(
-                            tokenJson, secret, sourcePackage, sourceLabel);
-                    if (entry != null) {
-                        out.add(entry);
-                    }
-                } catch (Exception ignored) {
-                }
+            if (!(row.getValue() instanceof String)) {
+                continue;
             }
-        } catch (Exception ignored) {
+            String tokenJson = backups.getString(uuid + "-token", null);
+            if (tokenJson == null || tokenJson.trim().isEmpty()) {
+                continue;
+            }
+            try {
+                JSONObject wrapper = new JSONObject((String) row.getValue());
+                JSONObject enc = new JSONObject(wrapper.getString("key"));
+                byte[] raw = decryptBackupHmacKey(enc, aesMaster, appClassLoader);
+                if (raw == null || raw.length == 0) {
+                    continue;
+                }
+                String secret = TotpGenerator.base32Encode(raw);
+                TotpEntry entry = entryFromSerializedTokenJson(
+                        tokenJson, secret, sourcePackage, sourceLabel);
+                if (entry != null) {
+                    out.add(entry);
+                }
+            } catch (Exception ignored) {
+            }
         }
         return out;
     }
 
-    static byte[] decryptBackupHmacKey(JSONObject encryptedKeyJson, SecretKey aesMaster)
+    private static SecretKey loadKeystoreMasterAes() {
+        try {
+            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+            keyStore.load(null);
+            java.security.Key master = keyStore.getKey(KEYSTORE_MASTER_ALIAS, null);
+            if (master instanceof SecretKey) {
+                return (SecretKey) master;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    static byte[] decryptBackupHmacKey(JSONObject encryptedKeyJson, SecretKey aesMaster,
+                                      ClassLoader appClassLoader) throws Exception {
+        if (appClassLoader != null) {
+            byte[] viaApp = decryptBackupHmacKeyViaApp(encryptedKeyJson, aesMaster, appClassLoader);
+            if (viaApp != null && viaApp.length > 0) {
+                return viaApp;
+            }
+        }
+        return decryptBackupHmacKeyJava(encryptedKeyJson, aesMaster);
+    }
+
+    /** Mirrors {@code org.fedorahosted.freeotp.encryptor.EncryptedKey#decrypt}. */
+    static byte[] decryptBackupHmacKeyViaApp(JSONObject encryptedKeyJson, SecretKey aesMaster,
+                                             ClassLoader cl) {
+        try {
+            String keyJson = encryptedKeyJson.toString();
+            Class<?> gsonClass = Class.forName("com.google.gson.Gson", false, cl);
+            Object gson = gsonClass.getDeclaredConstructor().newInstance();
+            Class<?> encClass = Class.forName(
+                    "org.fedorahosted.freeotp.encryptor.EncryptedKey", false, cl);
+            Object encKey = gsonClass.getMethod("fromJson", String.class, Class.class)
+                    .invoke(gson, keyJson, encClass);
+            java.lang.reflect.Method decrypt = encClass.getMethod("decrypt", SecretKey.class);
+            Object hmacKey = decrypt.invoke(encKey, aesMaster);
+            java.lang.reflect.Method encoded = hmacKey.getClass().getMethod("getEncoded");
+            return (byte[]) encoded.invoke(hmacKey);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static byte[] decryptBackupHmacKeyJava(JSONObject encryptedKeyJson, SecretKey aesMaster)
             throws Exception {
         String cipherAlg = encryptedKeyJson.getString("mCipher");
         byte[] cipherText = gsonBytes(encryptedKeyJson.get("mCipherText"));
         byte[] parameters = gsonBytes(encryptedKeyJson.get("mParameters"));
         String tokenAlg = encryptedKeyJson.getString("mToken");
-        try {
-            byte[] nonce = parseGcmNonce(parameters);
-            int tagBits = parseGcmTagBits(parameters);
-            Cipher cipher = Cipher.getInstance(cipherAlg);
-            cipher.init(Cipher.DECRYPT_MODE, aesMaster, new GCMParameterSpec(tagBits, nonce));
-            cipher.updateAAD(tokenAlg.getBytes(StandardCharsets.UTF_8));
-            return cipher.doFinal(cipherText);
-        } catch (Exception primary) {
-            Cipher cipher = Cipher.getInstance(cipherAlg);
-            cipher.init(Cipher.ENCRYPT_MODE, aesMaster);
-            java.security.AlgorithmParameters algorithmParameters =
-                    java.security.AlgorithmParameters.getInstance(
-                            cipher.getParameters().getAlgorithm());
-            algorithmParameters.init(parameters);
-            cipher.init(Cipher.DECRYPT_MODE, aesMaster, algorithmParameters);
-            cipher.updateAAD(tokenAlg.getBytes(StandardCharsets.UTF_8));
-            return cipher.doFinal(cipherText);
-        }
+        byte[] nonce = parseGcmNonce(parameters);
+        int tagBits = parseGcmTagBits(parameters);
+        Cipher cipher = Cipher.getInstance(cipherAlg);
+        cipher.init(Cipher.DECRYPT_MODE, aesMaster, new GCMParameterSpec(tagBits, nonce));
+        cipher.updateAAD(tokenAlg.getBytes(StandardCharsets.UTF_8));
+        return cipher.doFinal(cipherText);
     }
 
     /** Reads trailing tag-length integer from FreeOTP {@code mParameters} (default 128 bits). */

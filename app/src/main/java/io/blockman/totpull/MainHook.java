@@ -15,6 +15,7 @@ import java.util.List;
 
 import javax.crypto.Cipher;
 
+import io.blockman.totpull.format.FreeOtpStore;
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedInterface.Hooker;
@@ -242,6 +243,8 @@ public class MainHook extends XposedModule {
      */
     private void hookFreeOtp(ClassLoader cl) {
         hookFreeOtpEncryptedKeyDecrypt(cl);
+        hookFreeOtpMasterKeyDecrypt(cl);
+        hookFreeOtpKeyStoreMasterEntry(cl);
         hookFreeOtpTokenPairMethod(cl, "parse", String.class, "totpull-freeotp-parse-");
         hookFreeOtpTokenPairMethod(cl, "parseUnsafe", String.class, "totpull-freeotp-parse-str-");
         hookFreeOtpTokenPairMethod(cl, "parseUnsafe", Uri.class, "totpull-freeotp-parse-uri-");
@@ -299,13 +302,67 @@ public class MainHook extends XposedModule {
                 }
                 final String id = "totpull-freeotp-encryptedkey-" + (i++);
                 hook(method, id, chain -> {
+                    List<Object> args = chain.getArgs();
+                    if (!args.isEmpty() && args.get(0) != null) {
+                        HookCore.captureFreeOtpBackupMasterAes(args.get(0));
+                    }
                     Object result = chain.proceed();
+                    HookCore.captureFreeOtpBackupMasterAes(result);
                     HookCore.captureFreeOtpDecryptedHmacKey(result);
                     return result;
                 });
             }
         } catch (Throwable t) {
             moduleLog("FreeOTP EncryptedKey hook failed: " + t);
+        }
+    }
+
+    private void hookFreeOtpMasterKeyDecrypt(ClassLoader cl) {
+        try {
+            Class<?> master = Class.forName(
+                    "org.fedorahosted.freeotp.encryptor.MasterKey", false, cl);
+            for (Method method : methodsNamed(master, "decrypt")) {
+                if (method.getParameterTypes().length != 1
+                        || !String.class.equals(method.getParameterTypes()[0])) {
+                    continue;
+                }
+                final String id = "totpull-freeotp-masterkey-decrypt";
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    HookCore.captureFreeOtpBackupMasterAes(result);
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("FreeOTP MasterKey hook failed: " + t);
+        }
+    }
+
+  /** Observes {@code TokenPersistence#provision}/{@code restore} installing the software AES. */
+    private void hookFreeOtpKeyStoreMasterEntry(ClassLoader cl) {
+        try {
+            Class<?> keyStore = java.security.KeyStore.class;
+            int i = 0;
+            for (Method method : keyStore.getDeclaredMethods()) {
+                if (!"setEntry".equals(method.getName())
+                        || method.getParameterTypes().length != 3) {
+                    continue;
+                }
+                final String id = "totpull-freeotp-keystore-setentry-" + (i++);
+                hook(method, id, chain -> {
+                    List<Object> args = chain.getArgs();
+                    if (args.size() >= 2
+                            && FreeOtpStore.KEYSTORE_MASTER_ALIAS.equals(String.valueOf(args.get(0)))
+                            && args.get(1) instanceof java.security.KeyStore.SecretKeyEntry) {
+                        java.security.KeyStore.SecretKeyEntry entry =
+                                (java.security.KeyStore.SecretKeyEntry) args.get(1);
+                        HookCore.captureFreeOtpBackupMasterAes(entry.getSecretKey());
+                    }
+                    return chain.proceed();
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("FreeOTP KeyStore hook failed: " + t);
         }
     }
 
