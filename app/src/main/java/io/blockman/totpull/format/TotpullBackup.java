@@ -17,6 +17,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 import io.blockman.totpull.TotpEntry;
 import io.blockman.totpull.TotpGenerator;
+import io.blockman.totpull.TotpStore;
 
 /**
  * Lossless TOTPull private backup codec.
@@ -283,6 +284,8 @@ public final class TotpullBackup {
                     decoded.entries.add(TotpEntry.fromJson(o));
                 }
             }
+            // A backup can carry the same id twice; uniquify before the UI or vault sees it.
+            TotpStore.ensureUniqueIds(decoded.entries);
             return decoded;
         } catch (Exception e) {
             throw new TotpullException(Reason.BAD_FORMAT, "invalid TOTPull backup body", e);

@@ -1955,6 +1955,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                             toast(getString(R.string.probe_vault_unreadable));
                             return;
                         }
+                        TotpStore.uniquifyIncomingIds(all, selected);
                         all.addAll(selected);
                         if (!_store.save(all)) {
                             toast(getString(R.string.probe_save_failed));
@@ -2529,6 +2530,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     }
                     // Keep every answer as a separate row. De-duplication is a deliberate
                     // maintenance action in the manager, never something an import does silently.
+                    TotpStore.uniquifyIncomingIds(all, selected);
                     all.addAll(selected);
                     if (!_store.save(all)) {
                         toast(getString(R.string.probe_save_failed));
@@ -2890,6 +2892,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         // Selected rows already follow the backup order (the manager iterates the parsed
         // list, not its alphabetical view). An empty vault therefore lands 1:1; a merge
         // appends the imported rows in that same backup order.
+        TotpStore.uniquifyIncomingIds(current, selected);
         current.addAll(selected);
         if (!_store.save(current)) {
             toast(getString(R.string.probe_save_failed));
@@ -2949,6 +2952,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             toast(getString(R.string.probe_vault_unreadable));
             return;
         }
+        TotpStore.uniquifyIncomingIds(current, selected);
         current.addAll(selected);
         if (!_store.save(current)) {
             toast(getString(R.string.probe_save_failed));

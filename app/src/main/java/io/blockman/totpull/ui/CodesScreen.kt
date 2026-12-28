@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -182,6 +183,31 @@ private sealed class CodesConfirmDialog {
 private fun rowKey(row: CodesRow): String = when (row) {
     is HeaderRow -> "h:" + row.collapseKey
     is EntryRow -> "e:" + row.entry.id
+}
+
+/**
+ * Compose LazyColumn crashes if two items share a key. Vault repair should already
+ * uniquify entry ids; this is the last line of defence if a duplicate still appears.
+ */
+internal fun uniqueLazyKeys(baseKeys: List<String>): List<String> {
+    val seen = HashSet<String>()
+    val out = ArrayList<String>(baseKeys.size)
+    val dupCounts = HashMap<String, Int>()
+    for (base in baseKeys) {
+        if (seen.add(base)) {
+            out.add(base)
+            continue
+        }
+        var dupIndex = (dupCounts[base] ?: 0) + 1
+        var candidate = "$base#$dupIndex"
+        while (!seen.add(candidate)) {
+            dupIndex++
+            candidate = "$base#$dupIndex"
+        }
+        dupCounts[base] = dupIndex
+        out.add(candidate)
+    }
+    return out
 }
 
 // ---------------------------------------------------------------------------
@@ -1086,8 +1112,12 @@ private fun CodesPage(
         context, entries, query, sources, folders, types, sortMode, sortDesc, groupMode, collapsed
     )
     val computed = built.rows
+    val uniqueKeys = remember(computed) { uniqueLazyKeys(computed.map { rowKey(it) }) }
+    val uniqueKeysState = rememberUpdatedState(uniqueKeys)
     val rowsState = rememberUpdatedState(computed)
-    val rowsByKeyState = rememberUpdatedState(computed.associateBy { rowKey(it) })
+    val rowsByKeyState = rememberUpdatedState(
+        computed.indices.associate { uniqueKeys[it] to computed[it] }
+    )
 
     // Live countdown & auto-re-hide clock: repaints twice a second.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -1413,7 +1443,7 @@ private fun CodesPage(
                 if (info != null) {
                     info.offset.toFloat()
                 } else {
-                    val idx = rowsState.value.indexOfFirst { rowKey(it) == dragVisual.activeKey }
+                    val idx = uniqueKeysState.value.indexOfFirst { it == dragVisual.activeKey }
                     val listIdx = if (idx >= 0) idx + 1 else -1
                     when {
                         listIdx < 0 -> dragVisual.baseOffset
@@ -1438,8 +1468,8 @@ private fun CodesPage(
                 item(key = "__top_anchor__") {
                     Spacer(Modifier.height(4.dp))
                 }
-                itemsIndexed(computed, key = { _, row -> rowKey(row) }) { index, row ->
-                    val itemKey = rowKey(row)
+                itemsIndexed(computed, key = { index, _ -> uniqueKeys[index] }) { index, row ->
+                    val itemKey = uniqueKeys[index]
                     val dragging = dragVisual.activeKey == itemKey
                     val topPad = if (row is HeaderRow && index > 0) 12.dp else 0.dp
                     Box(
@@ -2714,10 +2744,22 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 640.dp)
+            .heightIn(
+                min = if (subPage != ImportSubPage.ROOT) 520.dp else 0.dp,
+                max = 640.dp
+            )
             .padding(horizontal = 20.dp)
     ) {
         AnimatedContent(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (subPage != ImportSubPage.ROOT) {
+                        Modifier.fillMaxHeight()
+                    } else {
+                        Modifier
+                    }
+                ),
             targetState = subPage,
             transitionSpec = {
                 val forward = targetState != ImportSubPage.ROOT
@@ -3104,21 +3146,20 @@ private fun ImportFileFormatsPage(
         UiBridge.host?.let { it.onImportFile() }
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight()
+            .imePadding()
+    ) {
         ImportSubPageHeader(
             title = stringResource(R.string.action_file),
             onBack = onBack
         )
-        ImportSearchBar(
-            query = query,
-            onQueryChange = onQueryChange,
-            hint = stringResource(R.string.import_file_search_hint)
-        )
-        Spacer(Modifier.height(12.dp))
         Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState())
         ) {
             ImportAutoDetectRow(onClick = pickFile)
@@ -3140,6 +3181,12 @@ private fun ImportFileFormatsPage(
             }
             Spacer(Modifier.height(8.dp))
         }
+        Spacer(Modifier.height(12.dp))
+        ImportSearchBar(
+            query = query,
+            onQueryChange = onQueryChange,
+            hint = stringResource(R.string.import_file_search_hint)
+        )
     }
 }
 
@@ -3305,21 +3352,20 @@ private fun ImportFromAppPage(
         }
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight()
+            .imePadding()
+    ) {
         ImportSubPageHeader(
             title = stringResource(R.string.action_from_app),
             onBack = onBack
         )
-        ImportSearchBar(
-            query = query,
-            onQueryChange = onQueryChange,
-            hint = stringResource(R.string.import_app_search_hint)
-        )
-        Spacer(Modifier.height(12.dp))
         Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState())
         ) {
             if (filtered.isEmpty()) {
@@ -3345,6 +3391,12 @@ private fun ImportFromAppPage(
             }
             Spacer(Modifier.height(8.dp))
         }
+        Spacer(Modifier.height(12.dp))
+        ImportSearchBar(
+            query = query,
+            onQueryChange = onQueryChange,
+            hint = stringResource(R.string.import_app_search_hint)
+        )
     }
 }
 

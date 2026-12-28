@@ -232,6 +232,87 @@ class TotpullBackupTest {
     }
 
     @Test
+    fun decodePlainUniquifiesDuplicateAndBlankEntryIds() {
+        val first = sampleEntry(
+            id = "dup-id",
+            name = "one",
+            issuer = "Alpha",
+            group = "",
+            note = "",
+            secret = "JBSWY3DPEHPK3PXP",
+            type = TotpEntry.TYPE_TOTP,
+            algorithm = "SHA1",
+            digits = 6,
+            period = 30,
+            counter = 0,
+            pin = "",
+            usageCount = 0,
+            lastUsedAt = 0L,
+            pinned = false,
+            sourcePackage = "",
+            sourceLabel = ""
+        )
+        val second = sampleEntry(
+            id = "dup-id",
+            name = "two",
+            issuer = "Beta",
+            group = "",
+            note = "",
+            secret = "JBSWY3DPEHPK3PXP",
+            type = TotpEntry.TYPE_TOTP,
+            algorithm = "SHA1",
+            digits = 6,
+            period = 30,
+            counter = 0,
+            pin = "",
+            usageCount = 0,
+            lastUsedAt = 0L,
+            pinned = false,
+            sourcePackage = "",
+            sourceLabel = ""
+        )
+        val third = sampleEntry(
+            id = "",
+            name = "three",
+            issuer = "Gamma",
+            group = "",
+            note = "",
+            secret = "JBSWY3DPEHPK3PXP",
+            type = TotpEntry.TYPE_TOTP,
+            algorithm = "SHA1",
+            digits = 6,
+            period = 30,
+            counter = 0,
+            pin = "",
+            usageCount = 0,
+            lastUsedAt = 0L,
+            pinned = false,
+            sourcePackage = "",
+            sourceLabel = ""
+        )
+
+        val json = TotpullBackup.encodePlain(listOf(first, second, third), null, null, "1.0")
+        val decoded = TotpullBackup.decodePlain(json)
+
+        assertEquals(3, decoded.entries.size)
+        assertEquals("dup-id", decoded.entries[0].id)
+        assertEquals("one", decoded.entries[0].name)
+        assertEquals("two", decoded.entries[1].name)
+        assertEquals("three", decoded.entries[2].name)
+        assertTrue(decoded.entries[1].id.isNotEmpty())
+        assertTrue(decoded.entries[2].id.isNotEmpty())
+        assertEquals(3, decoded.entries.map { it.id }.toSet().size)
+
+        val imported = ImportEngine.importText(json)
+        assertEquals("TOTPull Backup", imported.detectedFormat)
+        assertEquals(3, imported.entries.size)
+        assertEquals(3, imported.entries.map { it.id }.toSet().size)
+        assertEquals("one", imported.entries[0].name)
+        assertEquals("two", imported.entries[1].name)
+        assertEquals("three", imported.entries[2].name)
+    }
+
+    @Test
     fun importEngineDetectsPlaintextTotpullBackup() {
         val layout = TotpullBackup.LayoutState().apply {
             groupMode = "source"

@@ -14,6 +14,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -66,8 +70,76 @@ public class TotpStore {
             Log.e(TAG, "failed to load vault", e);
             result.clear();
             _readFailed = true;
+            return result;
+        }
+        // Duplicate ids crash Compose LazyColumn on every launch. Repair in memory first
+        // so the list can open even if the rewrite below fails. Persist outside the read
+        // catch so a write error cannot turn a readable vault into a failed load.
+        int repaired = ensureUniqueIds(result);
+        if (repaired > 0) {
+            save(result);
         }
         return result;
+    }
+
+    /**
+     * Assigns a fresh UUID to every entry whose {@code id} is null, empty, or already used
+     * earlier in {@code entries}. Returns how many ids were replaced. Safe to call from JVM
+     * unit tests: it does not touch the vault file or the Android keystore.
+     */
+    public static int ensureUniqueIds(List<TotpEntry> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return 0;
+        }
+        Set<String> seen = new HashSet<>();
+        int repaired = 0;
+        for (TotpEntry entry : entries) {
+            if (entry == null) {
+                continue;
+            }
+            String id = entry.id;
+            if (id == null || id.isEmpty() || !seen.add(id)) {
+                String fresh;
+                do {
+                    fresh = UUID.randomUUID().toString();
+                } while (!seen.add(fresh));
+                entry.id = fresh;
+                repaired++;
+            }
+        }
+        return repaired;
+    }
+
+    /**
+     * Makes every incoming id unique against {@code existing} and against earlier rows in
+     * {@code incoming}. Existing vault ids are left unchanged.
+     */
+    public static void uniquifyIncomingIds(List<TotpEntry> existing, List<TotpEntry> incoming) {
+        if (incoming == null || incoming.isEmpty()) {
+            return;
+        }
+        Set<String> seen = new HashSet<>();
+        if (existing != null) {
+            for (TotpEntry entry : existing) {
+                if (entry != null && entry.id != null && !entry.id.isEmpty()) {
+                    seen.add(entry.id);
+                }
+            }
+        }
+        for (TotpEntry entry : incoming) {
+            if (entry == null) {
+                continue;
+            }
+            String id = entry.id;
+            if (id == null || id.isEmpty() || seen.contains(id)) {
+                String fresh;
+                do {
+                    fresh = UUID.randomUUID().toString();
+                } while (seen.contains(fresh));
+                entry.id = fresh;
+            }
+            seen.add(entry.id);
+        }
     }
 
     /** True when the vault could not be read; {@link #save} refuses to run while it is set. */
@@ -123,6 +195,9 @@ public class TotpStore {
                 changed++;
             }
         }
+        // load() already rewrites duplicate ids; this second pass covers a vault that was
+        // opened through another path and keeps startup repair in one place.
+        changed += ensureUniqueIds(entries);
         if (changed > 0) {
             save(entries);
         }
