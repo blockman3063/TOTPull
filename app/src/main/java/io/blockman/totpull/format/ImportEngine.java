@@ -5,9 +5,11 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import io.blockman.totpull.AppStrings;
 import io.blockman.totpull.R;
@@ -119,8 +121,8 @@ public final class ImportEngine {
                 }
             }
 
-            if (t.contains("otpauth://") || t.contains("otpauth-migration://")) {
-                parseUriAnywhere(t, result);
+            if (t.contains("otpauth") || t.contains("otpauth-migration://")) {
+                parseUriAnywhere(unescapeEmbeddedUris(t), result);
                 if (!result.entries.isEmpty()) {
                     return result;
                 }
@@ -140,7 +142,7 @@ public final class ImportEngine {
             // plausible-looking fake secret, so every structured file imported as one.
             if (t.matches("[A-Za-z0-9+=\\-\\s]+")) {
                 String secret = TotpGenerator.normalizeAnySecret(t);
-                if (TotpGenerator.isValidBase32(secret)) {
+                if (TotpGenerator.isValidBareClipboardSecret(secret)) {
                     result.detectedFormat = AppStrings.get(R.string.format_bare_secret);
                     TotpEntry entry = new TotpEntry();
                     entry.secret = secret;
@@ -293,7 +295,12 @@ public final class ImportEngine {
                     } else {
                         result.detectedFormat = AppStrings.get(R.string.format_generic_json);
                         parseGenericEntries(entries, result);
+                        if (result.entries.isEmpty()) {
+                            tryGenericJsonWalker(root, result);
+                        }
                     }
+                } else {
+                    tryGenericJsonWalker(root, result);
                 }
                 return;
             }
@@ -315,10 +322,42 @@ public final class ImportEngine {
             } else {
                 result.detectedFormat = AppStrings.get(R.string.format_generic_json_array);
                 parseGenericEntries(array, result);
+                if (result.entries.isEmpty()) {
+                    tryGenericJsonWalker(array, result);
+                }
             }
         } catch (Exception e) {
             result.warnings.add(AppStrings.get(R.string.warn_json_parse));
         }
+    }
+
+  private static void tryGenericJsonWalker(Object root, Result result) {
+        Set<String> seen = new HashSet<>();
+        List<TotpEntry> found = new ArrayList<>();
+        ParserFields.walkGenericJson(root, seen, found);
+        if (found.isEmpty()) {
+            return;
+        }
+        if (result.detectedFormat.isEmpty()) {
+            result.detectedFormat = AppStrings.get(R.string.format_generic_json);
+        }
+        result.entries.addAll(found);
+    }
+
+    /** Unwrap common JSON/XML escaping so embedded otpauth URIs scan correctly. */
+    private static String unescapeEmbeddedUris(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        return text
+                .replace("\\/", "/")
+                .replace("\\u0026", "&")
+                .replace("\\u003d", "=")
+                .replace("\\u003A", ":")
+                .replace("\\u002f", "/")
+                .replace("&amp;", "&")
+                .replace("&#38;", "&")
+                .replace("&quot;", "\"");
     }
 
     /**
@@ -831,25 +870,10 @@ public final class ImportEngine {
             return;
         }
         for (int i = 0; i < entries.length(); i++) {
-            JSONObject o = entries.optJSONObject(i);
-            if (o == null) {
-                continue;
+            TotpEntry entry = ParserFields.entryFromGenericObject(entries.optJSONObject(i));
+            if (entry != null) {
+                result.entries.add(entry);
             }
-            String secret = TotpGenerator.normalizeAnySecret(
-                    o.optString("secret", o.optString("totp", "")));
-            if (!TotpGenerator.isValidBase32(secret)) {
-                continue;
-            }
-            TotpEntry entry = new TotpEntry();
-            entry.secret = secret;
-            entry.name = o.optString("name", o.optString("account", ""));
-            entry.issuer = o.optString("issuer", "");
-            entry.note = o.optString("note", o.optString("notes", ""));
-            entry.group = o.optString("group", "");
-            if (entry.issuer.isEmpty()) {
-                entry.issuer = entry.name;
-            }
-            result.entries.add(entry);
         }
     }
 
@@ -870,12 +894,23 @@ public final class ImportEngine {
             return false;
         }
         for (String h : splitCsv(lines[0], delimiter)) {
-            String column = h.trim().toLowerCase(Locale.ROOT);
-            if (column.contains("totp") || column.contains("otp") || column.contains("otpauth")) {
+            if (isOtpColumn(h.trim().toLowerCase(Locale.ROOT))) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean isOtpColumn(String column) {
+        if (column.isEmpty()) {
+            return false;
+        }
+        if (column.contains("totp") || column.contains("otpauth") || column.equals("otp")
+                || column.contains("otp_")) {
+            return true;
+        }
+        return column.equals("secret") || column.equals("seed") || column.equals("key")
+                || column.equals("uri") || column.contains("shared");
     }
 
     private static char detectDelimiter(String header) {
@@ -908,9 +943,7 @@ public final class ImportEngine {
 
         int otpIndex = -1;
         for (int i = 0; i < header.size(); i++) {
-            String column = header.get(i);
-            if (column.contains("totp") || column.contains("otpauth")
-                    || column.equals("otp") || column.contains("otp_")) {
+            if (isOtpColumn(header.get(i))) {
                 otpIndex = i;
                 break;
             }
@@ -919,8 +952,9 @@ public final class ImportEngine {
             return;
         }
 
-        int issuerIndex = firstIndexOf(header, "issuer", "name", "service", "title", "entry", "url");
-        int userIndex = firstIndexOf(header, "login_username", "username", "account", "user", "login");
+        int issuerIndex = firstIndexOf(header, "issuer", "service", "title", "entry", "url");
+        int userIndex = firstIndexOf(header, "login_username", "username", "account", "user",
+                "login", "name", "label");
         int notesIndex = firstIndexOf(header, "notes", "note", "comment");
         int groupIndex = firstIndexOf(header, "folder", "group", "category");
 

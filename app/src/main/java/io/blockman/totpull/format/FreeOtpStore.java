@@ -126,9 +126,9 @@ public final class FreeOtpStore {
                 o.optString("issuerAlt", ""));
         entry.name = firstNonEmpty(o.optString("label", ""), o.optString("labelAlt", ""));
         entry.algorithm = OtpAuth.normalizeAlgo(o.optString("algo", o.optString("algorithm", "SHA1")));
-        entry.digits = o.optInt("digits", 6);
-        entry.period = o.optInt("period", 30);
-        entry.counter = o.optLong("counter", 0);
+        entry.digits = ParserFields.flexibleInt(o, 6, "digits");
+        entry.period = ParserFields.flexibleInt(o, 30, "period");
+        entry.counter = ParserFields.flexibleLong(o, 0, "counter");
 
         String type = o.optString("type", "TOTP").toUpperCase(Locale.ROOT);
         if (type.contains("HOTP")) {
@@ -216,21 +216,7 @@ public final class FreeOtpStore {
 
     /** Accepts a Base32/Base64 string or FreeOTP's signed-byte JSON array. */
     public static String secretFromJson(Object secret) {
-        if (secret instanceof JSONArray) {
-            JSONArray array = (JSONArray) secret;
-            if (array.length() == 0) {
-                return "";
-            }
-            byte[] raw = new byte[array.length()];
-            for (int i = 0; i < array.length(); i++) {
-                raw[i] = (byte) array.optInt(i);
-            }
-            return TotpGenerator.base32Encode(raw);
-        }
-        if (secret == null || JSONObject.NULL.equals(secret)) {
-            return "";
-        }
-        return TotpGenerator.normalizeAnySecret(String.valueOf(secret));
+        return ParserFields.secretFromJsonValue(secret);
     }
 
     private static void applyFirstCategory(TotpEntry entry, JSONArray categories) {

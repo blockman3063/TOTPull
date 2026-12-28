@@ -181,16 +181,17 @@ public final class TotpGenerator {
         return (int) Math.max(0, Math.min(1000, left * 1000 / p));
     }
 
+    /** Minimum base32 length for structured imports (URI, JSON, XML stores). */
+    public static final int MIN_BASE32_LEN = 4;
+    /** Maximum base32 length accepted from any import path. */
+    public static final int MAX_BASE32_LEN = 128;
+
     public static boolean isValidBase32(String s) {
         if (s == null || s.isEmpty()) {
             return false;
         }
         String t = normalizeSecret(s);
-        // Unpadded base32 is exactly 8 characters per five bytes, but the final group is short:
-        // 16 bytes encode to 26 characters. Requiring a multiple of eight rejected perfectly good
-        // secrets (Google Authenticator uses 16-byte ones) while the decoder handles the tail
-        // fine. Length alone is not enough to call it a secret, so check the decoded size too.
-        if (t.length() < 16 || base32Decode(t).length < 10) {
+        if (t.length() < MIN_BASE32_LEN || t.length() > MAX_BASE32_LEN) {
             return false;
         }
         for (int i = 0; i < t.length(); i++) {
@@ -198,7 +199,30 @@ public final class TotpGenerator {
                 return false;
             }
         }
-        return true;
+        return base32Decode(t).length > 0;
+    }
+
+    /**
+     * Stricter check for a lone clipboard secret so prose words are not mistaken for seeds.
+     * Structured parsers use {@link #isValidBase32} directly.
+     */
+    public static boolean isValidBareClipboardSecret(String s) {
+        if (!isValidBase32(s)) {
+            return false;
+        }
+        String t = normalizeSecret(s);
+        if (t.length() >= 16 && base32Decode(t).length >= 10) {
+            return true;
+        }
+        boolean hasDigit = false;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c >= '2' && c <= '7') {
+                hasDigit = true;
+                break;
+            }
+        }
+        return hasDigit && t.length() >= MIN_BASE32_LEN;
     }
 
     public static byte[] base32Decode(String s) {
@@ -228,7 +252,16 @@ public final class TotpGenerator {
         if (s == null) {
             return "";
         }
-        return s.replace(" ", "").replace("-", "").replace("=", "").toUpperCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\uFEFF') {
+                continue;
+            }
+            sb.append(c);
+        }
+        return sb.toString().replace(" ", "").replace("-", "").replace("=", "")
+                .toUpperCase(Locale.ROOT);
     }
 
     /** RFC 4648 base32 without padding. */
@@ -264,7 +297,15 @@ public final class TotpGenerator {
         if (raw == null) {
             return "";
         }
-        String cleaned = raw.replace(" ", "").replace("-", "").replace("=", "").trim();
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            try {
+                org.json.JSONArray array = new org.json.JSONArray(trimmed);
+                return io.blockman.totpull.format.ParserFields.secretFromJsonValue(array);
+            } catch (Exception ignored) {
+            }
+        }
+        String cleaned = normalizeSecret(trimmed);
         if (cleaned.isEmpty()) {
             return "";
         }
@@ -276,7 +317,7 @@ public final class TotpGenerator {
                 allHex = false;
             }
         }
-        if (allHex && cleaned.length() >= 16) {
+        if (allHex && cleaned.length() >= 8) {
             byte[] bytes = new byte[cleaned.length() / 2];
             for (int i = 0; i < bytes.length; i++) {
                 bytes[i] = (byte) Integer.parseInt(cleaned.substring(i * 2, i * 2 + 2), 16);
