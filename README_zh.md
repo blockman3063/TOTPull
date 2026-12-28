@@ -15,9 +15,9 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 | Microsoft Authenticator<br>`com.azure.authenticator` | ✅ | — | ✅ | — | ❌ | ❌ |
 | Bitwarden<br>`com.x8bit.bitwarden` | — | — | — | — | ✅ | ⚠️ |
 | Stratum<br>`com.stratumauth.app` | — | — | — | — | ✅ JSON | ✅ otpauth / Steam |
-| FreeOTP<br>`org.fedorahosted.freeotp` | ✅ | — | ✅ | — | ✅ JSON | — |
+| FreeOTP<br>`org.fedorahosted.freeotp` | ⚠️ 1.x | — | ⚠️ 1.x | — | ✅ JSON | — |
 | FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | — | ✅ | — | ✅ JSON | — |
-| 2FAS Auth<br>`com.twofasapp` | ✅ | — | ✅ | — | ✅ `.2fas` | — |
+| 2FAS Auth<br>`com.twofasapp` | ⚠️ SQLCipher | — | ⚠️ SQLCipher | — | ✅ `.2fas` | — |
 | Authy<br>`com.authy.authy` | ⚠️ 已解密 | — | ⚠️ 已解密 | — | ⚠️ 转储 | — |
 | andOTP<br>`org.shadowice.flocke.andotp` | ⚠️ 未加密 | — | ⚠️ 未加密 | — | ✅ JSON | — |
 | Proton Authenticator<br>`proton.android.authenticator` | — | — | — | — | ✅ JSON | — |
@@ -25,11 +25,11 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 图例：
 
 - `✅` 该路径已完整适配。
-- `⚠️` 可用但需注意：Bitwarden 导入 Steam deeplink 会得到错误类型的验证码（steamguard-cli#468）；Authy 只能取出已经带有 `decryptedSecret` 的条目；andOTP 的 root / Xposed 读取仅在 `files/otp.json` 未加密时成功。
+- `⚠️` 可用但需注意：Bitwarden 导入 Steam deeplink 会得到错误类型的验证码（steamguard-cli#468）；Authy 只能取出已经带有 `decryptedSecret` 的条目；FreeOTP 2.x 把秘密包在 Android Keystore 里（`tokenStore.xml` 只有元数据）；2FAS Auth 6.1 的机内 `database-2fas` 使用 SQLCipher 加密；andOTP 0.9 的机内保险库是加密的 `files/secrets.dat`，因此 root / Xposed 读取仅在未加密的 `files/otp.json` 存在时成功。
 - `❌` 受目标应用自身限制：keystore 密文离开所属进程无法解密，或客户端没有导入 / 导出通道。
 - `—` 本软件尚未实现该路径（机内提取，或向该应用的专用导出）。
 
-对 Riot、Steam 和 Google Authenticator，root 只是模块已经解密并写下快照之后的快速通道。单靠 root 无法解开这些绑定 keystore 的存储。Microsoft Authenticator、Aegis（需保险库密码）、FreeOTP、FreeOTP+、2FAS、Authy，以及未加密的 andOTP，可以只靠 root、不启用模块来读取。
+对 Riot、Steam 和 Google Authenticator，root 只是模块已经解密并写下快照之后的快速通道。单靠 root 无法解开这些绑定 keystore 的存储。Microsoft Authenticator、Aegis（需保险库密码）、FreeOTP+ 3.8（`otp-token-db`）、旧版 FreeOTP 1.x 的 `tokens.xml`、Authy，以及未加密的 andOTP `otp.json`，可以只靠 root、不启用模块来读取。root 检测使用 **libsu**。按应用的 LSPosed 作用域通过 `XposedService.getScope()` 检测。
 
 ## 环境要求
 
@@ -54,7 +54,7 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 
 **不要**把 `io.blockman.totpull` 自己加进作用域：LSPosed 会拒绝 `module cannot target itself`，模块是否就绪是靠一次真实应答来判断的。Bitwarden、Stratum 和 Proton Authenticator 只作为文件导入来源，不是 LSPosed 目标。
 
-root 读取使用 `su -M`，这样 shell 才能看到各个应用的私有文件。Microsoft Authenticator、2FAS、FreeOTP / FreeOTP+、Authy、andOTP，以及加密的 Aegis 保险库，都可以这样导入，无需 Xposed 作用域。
+root 检测与文件读取走 **libsu**，并启用 mount-master，这样 shell 才能看到各个应用的私有文件。按应用的 LSPosed 作用域来自 `XposedService.getScope()`。Microsoft Authenticator、FreeOTP+、旧版 FreeOTP 的 `tokens.xml`、Authy、未加密的 andOTP，以及加密的 Aegis 保险库，都可以这样导入，无需 Xposed 作用域。
 
 ## 提取原理
 
@@ -71,22 +71,24 @@ Riot、Steam 和 Google Authenticator 用 Android keystore 中绑定各自 uid �
 **Aegis** 提供两条路径：
 
 - **模块直读** — 模块从 Aegis 进程读取已解锁的保险库。不需要密码，但导入当下 Aegis 必须已解锁（保险库已在内存中解密），且模块必须在 Aegis 的 LSPosed 作用域内。
-- **Root 读文件** — TOTPull 用 `su -M` 复制加密的 `files/aegis.json`，再用你输入的保险库密码解密。不需要 Xposed 作用域。仅绑定生物识别的备份无法用这种方式打开，请在 Aegis 里改用密码重新导出。
+- **Root 读文件** — TOTPull 通过 libsu 复制加密的 `files/aegis.json`，再用你输入的保险库密码解密。不需要 Xposed 作用域。仅绑定生物识别的备份无法用这种方式打开，请在 Aegis 里改用密码重新导出。
 
 **Microsoft Authenticator** 把 OATH 种子放在 `databases/PhoneFactor`，值为普通 Base64，没有 keystore 包装。**从应用导入**时提供两种通道：
 
 - **模块直读** — 模块进入作用域后，注入进程直接打开 `PhoneFactor`，再通过广播回复。不需要 root，LSPatch 下也可以。
-- **Root 读数据库** — TOTPull 用 `su -M` 复制数据库以及 WAL/SHM，再读取 `accounts.oath_secret_key`。
+- **Root 读数据库** — TOTPull 通过 libsu 复制数据库以及 WAL/SHM，再读取 `accounts.oath_secret_key`。
 
 两条路径都会把原始密钥从 base64 解码后再编码为 base32，并导入 8 位 SHA-1 的 TOTP 验证码。
 
-**FreeOTP / FreeOTP+** 把令牌存在 `shared_prefs/tokens.xml`。`tokenOrder` 是键名的 JSON 数组；其余字符串是令牌对象，其中 `secret` 是带符号的 Java 字节数组。root 直接读取这份 XML；模块则在进程内读取同一份 `tokens` SharedPreferences。不是 JSON 对象的 FreeOTP 2.x 加密块会被跳过。
+**FreeOTP+ 3.8** 把令牌放在 Room 数据库 `databases/otp-token-db` 的 `otp_tokens` 表。默认认证模式下 `secret` 以未加密 Base32 保存（`encryptionType=PLAIN_TEXT`）。root 通过 libsu 连同 WAL/SHM 复制该数据库；模块则在进程内打开同一数据库。若仍存在旧版 `tokens.xml`，也会继续读取。JSON 备份导入接受 FreeOTP 的带符号字节秘密。
 
-**2FAS Auth** 把服务存在 Room 数据库 `databases/database-2fas`（`local_services` 表，另有 `groups` 表）。root 会连同 WAL/SHM 一起复制该数据库；模块则在 2FAS 进程内打开同一数据库。秘密以普通字符串保存，因此读取机内数据库不需要额外密码。
+**FreeOTP 2.0.6** 仍支持旧版 1.x 的 `tokens.xml`：`tokenOrder` 是键名的 JSON 数组；其余字符串是令牌对象，其中 `secret` 是带符号的 Java 字节数组。FreeOTP 2.x 把 HMAC 密钥包在 Android Keystore 里，`shared_prefs/tokenStore.xml` 只保留元数据，因此机内 root / Xposed 提取无法取回这些秘密。JSON 备份导入仍然可用。
+
+**2FAS Auth 6.1** 把机内保险库存放在 Room 数据库 `databases/database-2fas`（`local_services` 表，另有 `groups` 表）。6.1 上该文件使用 SQLCipher 加密，因此平台 SQLite 无法打开复制出来的机内数据库。明文以及带密码的 `.2fas` 备份导入均已完整验证。
 
 **Authy** 把验证器令牌放在 `shared_prefs/com.authy.storage.tokens.authenticator.xml`，键 `com.authy.storage.tokens.authenticator.key` 的值是 JSON 数组。Authy 已经解开的令牌会带有作为 Base32 种子的 `decryptedSecret`。只含 `encryptedSecret` 的令牌会被跳过；如果全部仍处于加密状态，导入会失败。
 
-**andOTP** 把保险库放在 `files/otp.json`。未加密时是 JSON 数组。加密后是二进制；TOTPull 能识别这种情况并拒绝导入，但无法解开 andOTP 的密码包装。使用 root 或 Xposed 导入前，请先从 andOTP 导出未加密备份，或保持机内文件未加密。
+**andOTP 0.9** 把机内保险库存为加密的 `files/secrets.dat`。root / Xposed 机内读取仅在仍存在未加密的旧版 `files/otp.json` 时成功。加密存储是二进制；TOTPull 能识别这种情况并拒绝导入，但无法解开 andOTP 的密码包装。明文 JSON 备份导入已完整验证。
 
 **Proton Authenticator**、**Stratum** 和 **Bitwarden** 不是机内提取目标。导入它们导出的 JSON（以及 Bitwarden CSV）不需要 root，也不需要模块。
 

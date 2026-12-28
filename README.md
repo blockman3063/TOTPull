@@ -15,9 +15,9 @@ TOTPull is an Android vault that pulls TOTP (and compatible HOTP / Steam) seeds 
 | Microsoft Authenticator<br>`com.azure.authenticator` | ✅ | — | ✅ | — | ❌ | ❌ |
 | Bitwarden<br>`com.x8bit.bitwarden` | — | — | — | — | ✅ | ⚠️ |
 | Stratum<br>`com.stratumauth.app` | — | — | — | — | ✅ JSON | ✅ otpauth / Steam |
-| FreeOTP<br>`org.fedorahosted.freeotp` | ✅ | — | ✅ | — | ✅ JSON | — |
+| FreeOTP<br>`org.fedorahosted.freeotp` | ⚠️ 1.x | — | ⚠️ 1.x | — | ✅ JSON | — |
 | FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | — | ✅ | — | ✅ JSON | — |
-| 2FAS Auth<br>`com.twofasapp` | ✅ | — | ✅ | — | ✅ `.2fas` | — |
+| 2FAS Auth<br>`com.twofasapp` | ⚠️ SQLCipher | — | ⚠️ SQLCipher | — | ✅ `.2fas` | — |
 | Authy<br>`com.authy.authy` | ⚠️ decrypted | — | ⚠️ decrypted | — | ⚠️ dump | — |
 | andOTP<br>`org.shadowice.flocke.andotp` | ⚠️ unencrypted | — | ⚠️ unencrypted | — | ✅ JSON | — |
 | Proton Authenticator<br>`proton.android.authenticator` | — | — | — | — | ✅ JSON | — |
@@ -25,11 +25,11 @@ TOTPull is an Android vault that pulls TOTP (and compatible HOTP / Steam) seeds 
 Legend:
 
 - `✅` Fully supported for that path.
-- `⚠️` Works with a caveat: Bitwarden imports Steam deeplinks as the wrong code type (steamguard-cli#468); Authy only yields tokens that already carry `decryptedSecret`; andOTP root / Xposed reads succeed only when `files/otp.json` is unencrypted.
+- `⚠️` Works with a caveat: Bitwarden imports Steam deeplinks as the wrong code type (steamguard-cli#468); Authy only yields tokens that already carry `decryptedSecret`; FreeOTP 2.x wraps secrets in Android Keystore (`tokenStore.xml` is metadata-only); 2FAS Auth 6.1 encrypts the live `database-2fas` with SQLCipher; andOTP 0.9 stores the live vault as encrypted `files/secrets.dat`, so root / Xposed reads succeed only for unencrypted `files/otp.json`.
 - `❌` Blocked by the target app: keystore ciphertext cannot be decrypted outside the owning process, or the client has no import or export path.
 - `—` TOTPull has not implemented that path (on-device extraction, or a dedicated export into that app).
 
-Root on Riot, Steam, and Google Authenticator is only a fast transport after the module has already decrypted and written a snapshot. Root alone cannot unwrap those keystore-bound stores. Microsoft Authenticator, Aegis (with the vault password), FreeOTP, FreeOTP+, 2FAS, Authy, and unencrypted andOTP can be read with root and no module.
+Root on Riot, Steam, and Google Authenticator is only a fast transport after the module has already decrypted and written a snapshot. Root alone cannot unwrap those keystore-bound stores. Microsoft Authenticator, Aegis (with the vault password), FreeOTP+ 3.8 (`otp-token-db`), legacy FreeOTP 1.x `tokens.xml`, Authy, and unencrypted andOTP `otp.json` can be read with root and no module. Root detection uses **libsu**. Per-app LSPosed scope is detected with `XposedService.getScope()`.
 
 ## Requirements
 
@@ -54,7 +54,7 @@ Scope only the source packages listed in `app/src/main/resources/META-INF/xposed
 
 Do **not** add `io.blockman.totpull` itself: LSPosed rejects `module cannot target itself`, and module readiness is detected from a real answer instead. Bitwarden, Stratum, and Proton Authenticator are import-from-file sources and are not LSPosed targets.
 
-Root reads use `su -M` so the shell sees every app's private files. Microsoft Authenticator, 2FAS, FreeOTP / FreeOTP+, Authy, andOTP, and the encrypted Aegis vault can be imported this way with no Xposed scope.
+Root detection and file reads go through **libsu** with the mount-master flag so the shell sees every app's private files. Per-app LSPosed scope is read from `XposedService.getScope()`. Microsoft Authenticator, FreeOTP+, legacy FreeOTP `tokens.xml`, Authy, unencrypted andOTP, and the encrypted Aegis vault can be imported this way with no Xposed scope.
 
 ## How extraction works
 
@@ -71,22 +71,24 @@ After a successful module read, several sources also leave a `.totp_snapshot` in
 **Aegis** offers two transports:
 
 - **Module read** — the module reads the unlocked vault from the Aegis process. No password is needed, but Aegis must be unlocked (vault decrypted in memory) at the moment of import, and the module must be in Aegis's LSPosed scope.
-- **Root file read** — TOTPull copies the encrypted `files/aegis.json` with `su -M` and decrypts it with the vault password you type in. No Xposed scope is needed. Biometric-only backups cannot be opened this way; re-export from Aegis with a password.
+- **Root file read** — TOTPull copies the encrypted `files/aegis.json` through libsu and decrypts it with the vault password you type in. No Xposed scope is needed. Biometric-only backups cannot be opened this way; re-export from Aegis with a password.
 
 **Microsoft Authenticator** stores OATH seeds in `databases/PhoneFactor` as a plain Base64 blob, with no keystore wrapping. Two transports are offered in **From an app**:
 
 - **Module read** — with the module in scope, the injected process opens `PhoneFactor` directly and replies over the broadcast. No root is required, including under LSPatch.
-- **Root database read** — TOTPull copies the database plus WAL/SHM with `su -M` and reads `accounts.oath_secret_key`.
+- **Root database read** — TOTPull copies the database plus WAL/SHM through libsu and reads `accounts.oath_secret_key`.
 
 Both paths decode the raw key from base64, re-encode it to base32, and import 8-digit SHA-1 TOTP codes.
 
-**FreeOTP / FreeOTP+** keep tokens in `shared_prefs/tokens.xml`. `tokenOrder` is a JSON array of keys; each remaining string is a token object whose `secret` is a signed Java byte array. Root cats the XML; the module reads the same `tokens` SharedPreferences in-process. Encrypted FreeOTP 2.x blobs that are not JSON objects are skipped.
+**FreeOTP+ 3.8** keeps tokens in the Room database `databases/otp-token-db`, table `otp_tokens`. Default authentication stores `secret` as unencrypted Base32 (`encryptionType=PLAIN_TEXT`). Root copies the database with WAL/SHM through libsu; the module opens the same database in-process. Legacy `tokens.xml` is still read when present. JSON backup import accepts FreeOTP's signed-byte secrets.
 
-**2FAS Auth** stores services in the Room database `databases/database-2fas` (`local_services`, plus a `groups` table). Root copies the database with its WAL/SHM; the module opens the same database inside the 2FAS process. Secrets are stored as ordinary strings, so no extra password is required for the on-device database.
+**FreeOTP 2.0.6** still supports legacy 1.x `tokens.xml`: `tokenOrder` is a JSON array of keys; each remaining string is a token object whose `secret` is a signed Java byte array. FreeOTP 2.x wraps HMAC keys in Android Keystore and keeps only metadata in `shared_prefs/tokenStore.xml`, so on-device root / Xposed extraction cannot recover those secrets. JSON backup import still works.
+
+**2FAS Auth 6.1** stores the live vault in the Room database `databases/database-2fas` (`local_services`, plus a `groups` table). On 6.1 that file is SQLCipher-encrypted, so platform SQLite cannot open a copied on-device database. Plaintext and password-encrypted `.2fas` backup import are fully supported.
 
 **Authy** keeps authenticator tokens in `shared_prefs/com.authy.storage.tokens.authenticator.xml`, under the key `com.authy.storage.tokens.authenticator.key` as a JSON array. When Authy has already unwrapped a token, `decryptedSecret` is the Base32 seed. Tokens that only carry `encryptedSecret` are skipped; if every token is still encrypted, import fails.
 
-**andOTP** stores the vault at `files/otp.json`. A plaintext store is a JSON array. An encrypted store is binary; TOTPull can detect that case and refuse it, but it cannot decrypt andOTP's password wrapper. Export an unencrypted backup from andOTP, or keep the on-device file unencrypted, before using root or Xposed import.
+**andOTP 0.9** stores the live vault as encrypted `files/secrets.dat`. Root / Xposed on-device reads succeed only when a legacy unencrypted `files/otp.json` is present. An encrypted store is binary; TOTPull can detect that case and refuse it, but it cannot decrypt andOTP's password wrapper. Plaintext JSON backup import is fully supported.
 
 **Proton Authenticator**, **Stratum**, and **Bitwarden** are not on-device extraction targets. Import their exported JSON (and Bitwarden CSV) without root or a module.
 

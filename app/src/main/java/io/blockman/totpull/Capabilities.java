@@ -313,7 +313,7 @@ public final class Capabilities {
             String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
                     + "chmod 666 " + dstDir + "/"
                     + io.blockman.totpull.format.FreeOtpStore.PLUS_DATABASE + "* 2>/dev/null";
-            Shell result = su(cmd, 8000);
+            ShellResult result = su(cmd, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
                 return null;
