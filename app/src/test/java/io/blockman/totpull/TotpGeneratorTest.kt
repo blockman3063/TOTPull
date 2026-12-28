@@ -2,6 +2,7 @@ package io.blockman.totpull
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TotpGeneratorTest {
@@ -51,6 +52,21 @@ class TotpGeneratorTest {
             TotpGenerator.generateAt(steam, t1),
             TotpGenerator.generateNext(steam, t0)
         )
+    }
+
+    @Test
+    fun shortBase32SecretGeneratesTotp() {
+        val entry = TotpEntry().apply {
+            type = TotpEntry.TYPE_TOTP
+            secret = "GASDDAS"
+            algorithm = "SHA1"
+            digits = 6
+            period = 30
+        }
+        assertTrue(TotpGenerator.isValidBase32(entry.secret))
+        val code = TotpGenerator.generateTotp(entry, 1_700_000_000_000L)
+        assertEquals(6, code.length)
+        assertTrue(code.all { it.isDigit() })
     }
 
     @Test

@@ -3,9 +3,12 @@ package io.blockman.totpull;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.util.Log;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -68,6 +71,12 @@ public class MainHook extends XposedModule {
             hookRiot(cl);
         } else if (AEGIS.equals(pkg)) {
             hookAegis(cl);
+        } else if (ANDOTP.equals(pkg)) {
+            hookAndOtp(cl);
+        } else if (TWOFAS.equals(pkg)) {
+            hookTwoFas(cl);
+        } else if (FREEOTP.equals(pkg)) {
+            hookFreeOtp(cl);
         }
     }
 
@@ -164,6 +173,282 @@ public class MainHook extends XposedModule {
             }
         } catch (Throwable t) {
             moduleLog("Aegis onResume hook failed: " + t);
+        }
+    }
+
+    /**
+     * andOTP 0.9 decrypts {@code secrets.dat} through
+     * {@code org.shadowice.flocke.andotp.Utilities.EncryptionHelper#decrypt}; observe the JSON
+     * plaintext the app already derived from the keystore-wrapped key.
+     */
+    private void hookAndOtp(ClassLoader cl) {
+        Class<?> helper;
+        try {
+            helper = Class.forName(
+                    "org.shadowice.flocke.andotp.Utilities.EncryptionHelper", false, cl);
+        } catch (Throwable t) {
+            moduleLog("andOTP EncryptionHelper not found: " + t);
+            return;
+        }
+        int i = 0;
+        for (Method method : methodsNamed(helper, "decrypt")) {
+            final String id = "totpull-andotp-decrypt-" + (i++);
+            hook(method, id, chain -> {
+                Object result = chain.proceed();
+                if (result instanceof byte[]) {
+                    HookCore.captureAndOtpVaultBytes((byte[]) result);
+                }
+                return result;
+            });
+        }
+        try {
+            Class<?> activity = Class.forName(
+                    "org.shadowice.flocke.andotp.Activities.MainActivity", false, cl);
+            int j = 0;
+            for (Method method : methodsNamed(activity, "onResume")) {
+                final String id = "totpull-andotp-resume-" + (j++);
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    if (chain.getThisObject() instanceof Context) {
+                        HookCore.announceAndOtpIfReady((Context) chain.getThisObject());
+                    }
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("andOTP onResume hook failed: " + t);
+        }
+        try {
+            Class<?> dbHelper = Class.forName(
+                    "org.shadowice.flocke.andotp.Utilities.DatabaseHelper", false, cl);
+            int k = 0;
+            for (Method method : methodsNamed(dbHelper, "loadDatabase")) {
+                final String id = "totpull-andotp-loaddb-" + (k++);
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    HookCore.captureAndOtpLoadedEntries(result);
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("andOTP DatabaseHelper hook failed: " + t);
+        }
+    }
+
+    /**
+     * FreeOTP 2.0.6 imports otpauth secrets as {@link javax.crypto.spec.SecretKeySpec} then seals
+     * them in AndroidKeyStore ({@code KeyProtection.Builder(PURPOSE_SIGN)}). Observe {@code Token}
+     * import and {@code Adapter#add} while the raw key bytes still exist.
+     */
+    private void hookFreeOtp(ClassLoader cl) {
+        hookFreeOtpEncryptedKeyDecrypt(cl);
+        hookFreeOtpTokenPairMethod(cl, "parse", String.class, "totpull-freeotp-parse-");
+        hookFreeOtpTokenPairMethod(cl, "parseUnsafe", String.class, "totpull-freeotp-parse-str-");
+        hookFreeOtpTokenPairMethod(cl, "parseUnsafe", Uri.class, "totpull-freeotp-parse-uri-");
+        hookFreeOtpTokenPairMethod(cl, "compat", String.class, "totpull-freeotp-compat-");
+        try {
+            Class<?> adapter = Class.forName("org.fedorahosted.freeotp.main.Adapter", false, cl);
+            int i = 0;
+            for (Method method : methodsNamed(adapter, "add")) {
+                Class<?>[] params = method.getParameterTypes();
+                if (params.length != 2
+                        || !"javax.crypto.SecretKey".equals(params[0].getName())
+                        || !"org.fedorahosted.freeotp.Token".equals(params[1].getName())) {
+                    continue;
+                }
+                final String id = "totpull-freeotp-add-" + (i++);
+                hook(method, id, chain -> {
+                    List<Object> args = chain.getArgs();
+                    Object result = chain.proceed();
+                    if (args.size() >= 2) {
+                        HookCore.captureFreeOtpImport(args.get(0), args.get(1));
+                    }
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("FreeOTP Adapter hook failed: " + t);
+        }
+        try {
+            Class<?> activity = Class.forName(
+                    "org.fedorahosted.freeotp.main.Activity", false, cl);
+            int k = 0;
+            for (Method method : methodsNamed(activity, "onResume")) {
+                final String id = "totpull-freeotp-resume-" + (k++);
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    if (chain.getThisObject() instanceof Context) {
+                        HookCore.announceFreeOtpIfReady((Context) chain.getThisObject());
+                    }
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("FreeOTP onResume hook failed: " + t);
+        }
+    }
+
+    private void hookFreeOtpEncryptedKeyDecrypt(ClassLoader cl) {
+        try {
+            Class<?> enc = Class.forName(
+                    "org.fedorahosted.freeotp.encryptor.EncryptedKey", false, cl);
+            int i = 0;
+            for (Method method : methodsNamed(enc, "decrypt")) {
+                if (method.getParameterTypes().length != 1) {
+                    continue;
+                }
+                final String id = "totpull-freeotp-encryptedkey-" + (i++);
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    HookCore.captureFreeOtpDecryptedHmacKey(result);
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("FreeOTP EncryptedKey hook failed: " + t);
+        }
+    }
+
+    private void hookFreeOtpTokenPairMethod(ClassLoader cl, String methodName,
+                                          Class<?> paramType, String idPrefix) {
+        try {
+            Class<?> token = Class.forName("org.fedorahosted.freeotp.Token", false, cl);
+            Method method = token.getDeclaredMethod(methodName, paramType);
+            final String id = idPrefix + "0";
+            hook(method, id, chain -> {
+                Object result = chain.proceed();
+                captureFreeOtpPair(result);
+                return result;
+            });
+        } catch (Throwable t) {
+            moduleLog("FreeOTP " + methodName + " hook failed: " + t);
+        }
+    }
+
+    private static void captureFreeOtpPair(Object pair) {
+        if (pair == null) {
+            return;
+        }
+        try {
+            Method first = pair.getClass().getMethod("first");
+            Method second = pair.getClass().getMethod("second");
+            HookCore.captureFreeOtpImport(first.invoke(pair), second.invoke(pair));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 2FAS Auth 6.1 opens {@code database-2fas} through zetetic SQLCipher. Capture the Room
+     * passphrase from {@code GetDatabaseMasterKey#execute} and live {@code SQLiteDatabase} handles.
+     */
+    private void hookTwoFas(ClassLoader cl) {
+        try {
+            Class<?> masterKey = Class.forName(
+                    "com.twofasapp.storage.cipher.GetDatabaseMasterKey", false, cl);
+            int i = 0;
+            for (Method method : methodsNamed(masterKey, "execute")) {
+                if (method.getParameterTypes().length != 0) {
+                    continue;
+                }
+                final String id = "totpull-twofas-masterkey-" + (i++);
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    if (result instanceof String) {
+                        HookCore.setTwoFasPassphrase((String) result);
+                    }
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("2FAS GetDatabaseMasterKey hook failed: " + t);
+        }
+        try {
+            Class<?> factory = Class.forName(
+                    "net.zetetic.database.sqlcipher.SupportOpenHelperFactory", false, cl);
+            int i = 0;
+            for (Constructor<?> ctor : factory.getDeclaredConstructors()) {
+                final String id = "totpull-twofas-sqlcipher-factory-" + (i++);
+                hookConstructor(ctor, id, chain -> {
+                    List<Object> args = chain.getArgs();
+                    if (!args.isEmpty() && args.get(0) instanceof byte[]) {
+                        HookCore.setTwoFasPassphraseBytes((byte[]) args.get(0));
+                    }
+                    return chain.proceed();
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("2FAS SupportOpenHelperFactory hook failed: " + t);
+        }
+        try {
+            Class<?> sqlDb = Class.forName(
+                    "net.zetetic.database.sqlcipher.SQLiteDatabase", false, cl);
+            int i = 0;
+            for (Method method : sqlDb.getDeclaredMethods()) {
+                if (!"openDatabase".equals(method.getName())
+                        || !Modifier.isStatic(method.getModifiers())) {
+                    continue;
+                }
+                final String id = "totpull-twofas-opendb-" + (i++);
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    List<Object> args = chain.getArgs();
+                    if (!args.isEmpty() && args.get(0) instanceof String) {
+                        String path = (String) args.get(0);
+                        if (io.blockman.totpull.format.TwoFasSqlCipher.pathLooksLikeTwoFas(path)) {
+                            HookCore.rememberTwoFasSqlCipherDb(result);
+                            if (!HookCore.isTwoFasSqlCipherReadBusy()) {
+                                HookCore.captureTwoFasFromSqlCipherDb(result);
+                            }
+                        }
+                    }
+                    return result;
+                });
+            }
+            int j = 0;
+            for (Method method : methodsNamed(sqlDb, "rawQuery")) {
+                final String id = "totpull-twofas-rawquery-" + (j++);
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    Object db = chain.getThisObject();
+                    List<Object> args = chain.getArgs();
+                    String sql = args.isEmpty() || !(args.get(0) instanceof String)
+                            ? "" : (String) args.get(0);
+                    HookCore.rememberTwoFasSqlCipherDb(db);
+                    if (sql.contains("local_services") && !HookCore.isTwoFasSqlCipherReadBusy()) {
+                        HookCore.captureTwoFasFromSqlCipherDb(db);
+                    }
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("2FAS SQLCipher database hook failed: " + t);
+        }
+        try {
+            Class<?> activity = Class.forName("com.twofasapp.ui.main.MainActivity", false, cl);
+            int k = 0;
+            for (Method method : methodsNamed(activity, "onResume")) {
+                final String id = "totpull-twofas-resume-" + (k++);
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    if (chain.getThisObject() instanceof Context) {
+                        HookCore.announceTwoFasIfReady((Context) chain.getThisObject());
+                    }
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("2FAS onResume hook failed: " + t);
+        }
+    }
+
+    private void hookConstructor(Constructor<?> ctor, String id, Hooker hooker) {
+        try {
+            _handles.add(hook(ctor)
+                    .setId(id)
+                    .setExceptionMode(ExceptionMode.PASSTHROUGH)
+                    .intercept(hooker));
+        } catch (Throwable t) {
+            moduleLog("hook " + id + " failed: " + t);
         }
     }
 

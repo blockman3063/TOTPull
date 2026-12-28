@@ -87,6 +87,46 @@ public final class AndOtpStore {
         return uris;
     }
 
+    /** True when {@code plain} looks like decrypted vault JSON (array or wrapped object). */
+    public static boolean looksLikeDecryptedVault(byte[] plain) {
+        if (plain == null || plain.length < 8) {
+            return false;
+        }
+        int start = 0;
+        if (plain.length >= 3 && plain[0] == (byte) 0xEF && plain[1] == (byte) 0xBB
+                && plain[2] == (byte) 0xBF) {
+            start = 3;
+        }
+        while (start < plain.length && plain[start] <= ' ') {
+            start++;
+        }
+        if (start >= plain.length) {
+            return false;
+        }
+        byte lead = plain[start];
+        return lead == '[' || lead == '{';
+    }
+
+    public static org.json.JSONArray urisFromDecryptedVault(byte[] plain) {
+        org.json.JSONArray uris = new org.json.JSONArray();
+        if (!looksLikeDecryptedVault(plain)) {
+            return uris;
+        }
+        String text;
+        try {
+            text = new String(plain, "UTF-8");
+        } catch (Throwable ignored) {
+            return uris;
+        }
+        for (TotpEntry entry : parse(text)) {
+            String uri = OtpAuth.fromEntry(entry);
+            if (uri != null) {
+                uris.put(uri);
+            }
+        }
+        return uris;
+    }
+
     private static TotpEntry fromObject(JSONObject o) {
         if (o == null) {
             return null;

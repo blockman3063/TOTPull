@@ -15,17 +15,17 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 | Microsoft Authenticator<br>`com.azure.authenticator` | ✅ | — | ✅ | — | ❌ | ❌ |
 | Bitwarden<br>`com.x8bit.bitwarden` | — | — | — | — | ✅ | ⚠️ |
 | Stratum<br>`com.stratumauth.app` | — | — | — | — | ✅ JSON | ✅ otpauth / Steam |
-| FreeOTP<br>`org.fedorahosted.freeotp` | ⚠️ 1.x | — | ⚠️ 1.x | — | ✅ JSON | — |
+| FreeOTP<br>`org.fedorahosted.freeotp` | ⚠️ 1.x | — | ⚠️ 2.x | — | ✅ JSON | — |
 | FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | — | ✅ | — | ✅ JSON | — |
-| 2FAS Auth<br>`com.twofasapp` | ⚠️ SQLCipher | — | ⚠️ SQLCipher | — | ✅ `.2fas` | — |
+| 2FAS Auth<br>`com.twofasapp` | ⚠️ SQLCipher | — | ✅ | — | ✅ `.2fas` | — |
 | Authy<br>`com.authy.authy` | ⚠️ 已解密 | — | ⚠️ 已解密 | — | ⚠️ 转储 | — |
-| andOTP<br>`org.shadowice.flocke.andotp` | ⚠️ 未加密 | — | ⚠️ 未加密 | — | ✅ JSON | — |
+| andOTP<br>`org.shadowice.flocke.andotp` | ⚠️ 未加密 | — | ✅ 解锁 | — | ✅ JSON | — |
 | Proton Authenticator<br>`proton.android.authenticator` | — | — | — | — | ✅ JSON | — |
 
 图例：
 
 - `✅` 该路径已完整适配。
-- `⚠️` 可用但需注意：Bitwarden 导入 Steam deeplink 会得到错误类型的验证码（steamguard-cli#468）；Authy 只能取出已经带有 `decryptedSecret` 的条目；FreeOTP 2.x 把秘密包在 Android Keystore 里（`tokenStore.xml` 只有元数据）；2FAS Auth 6.1 的机内 `database-2fas` 使用 SQLCipher 加密；andOTP 0.9 的机内保险库是加密的 `files/secrets.dat`，因此 root / Xposed 读取仅在未加密的 `files/otp.json` 存在时成功。
+- `⚠️` 可用但需注意：Bitwarden 导入 Steam deeplink 会得到错误类型的验证码（steamguard-cli#468）；Authy 只能取出已经带有 `decryptedSecret` 的条目；FreeOTP 的 root 只读旧版 1.x `tokens.xml`，模块可解密已 provision 的 2.x `tokenBackup.xml` 并捕获新加令牌，但早已以 `PURPOSE_SIGN` 硬件密钥封存、从未 provision 的 2.x 令牌仍无法导出；2FAS Auth 6.1 的 `database-2fas` 使用 SQLCipher，单靠复制文件无法用平台 SQLite 打开；andOTP 0.9 的机内保险库是加密的 `files/secrets.dat`，root 仅在仍存在未加密的 `files/otp.json` 时成功。
 - `❌` 受目标应用自身限制：keystore 密文离开所属进程无法解密，或客户端没有导入 / 导出通道。
 - `—` 本软件尚未实现该路径（机内提取，或向该应用的专用导出）。
 
@@ -82,13 +82,13 @@ Riot、Steam 和 Google Authenticator 用 Android keystore 中绑定各自 uid �
 
 **FreeOTP+ 3.8** 把令牌放在 Room 数据库 `databases/otp-token-db` 的 `otp_tokens` 表。默认认证模式下 `secret` 以未加密 Base32 保存（`encryptionType=PLAIN_TEXT`）。root 通过 libsu 连同 WAL/SHM 复制该数据库；模块则在进程内打开同一数据库。若仍存在旧版 `tokens.xml`，也会继续读取。JSON 备份导入接受 FreeOTP 的带符号字节秘密。
 
-**FreeOTP 2.0.6** 仍支持旧版 1.x 的 `tokens.xml`：`tokenOrder` 是键名的 JSON 数组；其余字符串是令牌对象，其中 `secret` 是带符号的 Java 字节数组。FreeOTP 2.x 把 HMAC 密钥包在 Android Keystore 里，`shared_prefs/tokenStore.xml` 只保留元数据，因此机内 root / Xposed 提取无法取回这些秘密。JSON 备份导入仍然可用。
+**FreeOTP 2.0.6** 仍支持旧版 1.x 的 `tokens.xml`：`tokenOrder` 是键名的 JSON 数组；其余字符串是令牌对象，其中 `secret` 是带符号的 Java 字节数组。root 导入只覆盖这一 1.x 布局。FreeOTP 2.x 把 HMAC 密钥包在 Android Keystore 里，`shared_prefs/tokenStore.xml` 只保留元数据，因此单靠 root 无法从磁盘取回 2.x 秘密。模块进入作用域后，TOTPull 会在进程内用 Keystore `masterKey`（AES/GCM）解开 `shared_prefs/tokenBackup.xml` 里已 provision 的行，并 hook `Token.parse` / `Adapter.add` 捕获安装后新加的令牌，再写入 `.totp_snapshot`。早已在磁盘上、但从未 provision 的令牌仍绑定为不可导出的 `PURPOSE_SIGN` 硬件密钥。JSON 备份导入仍然可用。
 
-**2FAS Auth 6.1** 把机内保险库存放在 Room 数据库 `databases/database-2fas`（`local_services` 表，另有 `groups` 表）。6.1 上该文件使用 SQLCipher 加密，因此平台 SQLite 无法打开复制出来的机内数据库。明文以及带密码的 `.2fas` 备份导入均已完整验证。
+**2FAS Auth 6.1** 把机内保险库存放在 Room 数据库 `databases/database-2fas`（`local_services` 表，另有 `groups` 表）。6.1 上该文件使用 SQLCipher 加密，因此平台 SQLite 无法打开复制出来的机内数据库；root 导入会在 SQLCipher 文件头处停止。模块进入作用域后，TOTPull 会 hook `GetDatabaseMasterKey.execute`、`SupportOpenHelperFactory` 以及应用自带的 SQLCipher `SQLiteDatabase`，在进程内读取实时数据库并写入 `.totp_snapshot`。明文以及带密码的 `.2fas` 备份导入均已完整验证。
 
 **Authy** 把验证器令牌放在 `shared_prefs/com.authy.storage.tokens.authenticator.xml`，键 `com.authy.storage.tokens.authenticator.key` 的值是 JSON 数组。Authy 已经解开的令牌会带有作为 Base32 种子的 `decryptedSecret`。只含 `encryptedSecret` 的令牌会被跳过；如果全部仍处于加密状态，导入会失败。
 
-**andOTP 0.9** 把机内保险库存为加密的 `files/secrets.dat`。root / Xposed 机内读取仅在仍存在未加密的旧版 `files/otp.json` 时成功。加密存储是二进制；TOTPull 能识别这种情况并拒绝导入，但无法解开 andOTP 的密码包装。明文 JSON 备份导入已完整验证。
+**andOTP 0.9** 把机内保险库存为加密的 `files/secrets.dat`，Keystore 材料在 `files/otp.key`。root 机内读取仅在仍存在未加密的旧版 `files/otp.json` 时成功；加密存储是二进制，root 导入会拒绝。andOTP 已解锁且模块在作用域内时，TOTPull 会在进程内 hook `EncryptionHelper.decrypt` 捕获解密后的保险库，并写入 `.totp_snapshot`。明文 JSON 备份导入已完整验证。
 
 **Proton Authenticator**、**Stratum** 和 **Bitwarden** 不是机内提取目标。导入它们导出的 JSON（以及 Bitwarden CSV）不需要 root，也不需要模块。
 

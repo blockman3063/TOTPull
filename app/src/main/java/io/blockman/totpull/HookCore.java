@@ -32,6 +32,7 @@ import io.blockman.totpull.format.AndOtpStore;
 import io.blockman.totpull.format.AuthyStore;
 import io.blockman.totpull.format.FreeOtpStore;
 import io.blockman.totpull.format.OtpAuth;
+import io.blockman.totpull.format.TwoFasSqlCipher;
 import io.blockman.totpull.format.TwoFasStore;
 
 
@@ -97,6 +98,8 @@ public final class HookCore {
 
     /** Guards against re-entering the hooked accessors while we read the store ourselves. */
     private static final ThreadLocal<Boolean> BUSY = new ThreadLocal<>();
+    /** Avoids rawQuery hooks firing while our own SQLCipher reads run. */
+    private static final ThreadLocal<Boolean> TWO_FAS_BUSY = new ThreadLocal<>();
 
     /** Name of the file the vault app reads through root. Lives in the source app's files dir. */
     private static final String SNAPSHOT_NAME = ".totp_snapshot";
@@ -131,6 +134,21 @@ public final class HookCore {
     private static volatile org.json.JSONArray _aegisUris = new org.json.JSONArray();
     private static long _lastAegisAnnounce;
     private static boolean _aegisCipherHookSeen;
+
+    /** otpauth URIs captured when andOTP decrypts {@code files/secrets.dat}. */
+    private static volatile org.json.JSONArray _andOtpUris = new org.json.JSONArray();
+    private static long _lastAndOtpAnnounce;
+
+    /** otpauth URIs captured when FreeOTP 2.x imports or decrypts HMAC keys in-process. */
+    private static volatile org.json.JSONArray _freeOtpUris = new org.json.JSONArray();
+    private static long _lastFreeOtpAnnounce;
+
+    /** SQLCipher passphrase and URIs observed inside 2FAS Auth 6.1. */
+    private static volatile org.json.JSONArray _twoFasUris = new org.json.JSONArray();
+    private static long _lastTwoFasAnnounce;
+    private static volatile String _twoFasPassphrase;
+    private static volatile byte[] _twoFasPassphraseBytes;
+    private static volatile WeakReference<Object> _twoFasSqlCipherDb;
 
     /**
      * Reads Aegis's decrypted in-memory vault instead of its encrypted file.
@@ -204,7 +222,7 @@ public final class HookCore {
             return null;
         }
         String secret = normalizeSecret(info.optString("secret", ""));
-        if (secret.length() < 16) {
+        if (!TotpGenerator.isValidBase32(secret)) {
             return null;
         }
         String name = entry.optString("name", "");
@@ -255,6 +273,191 @@ public final class HookCore {
         _lastAegisAnnounce = now;
         announce(context);
         answerOpenRound(context);
+    }
+
+    /**
+     * Observes plaintext produced when andOTP unwraps or decrypts {@code secrets.dat}
+     * inside {@link org.shadowice.flocke.andotp.Utilities.EncryptionHelper#decrypt}.
+     */
+    /**
+     * Observes decrypted vault rows returned from {@code DatabaseHelper#loadDatabase}.
+     */
+    public static void captureAndOtpLoadedEntries(Object entries) {
+        if (!(entries instanceof java.util.List)) {
+            return;
+        }
+        java.util.List<?> list = (java.util.List<?>) entries;
+        if (list.isEmpty()) {
+            return;
+        }
+        try {
+            org.json.JSONArray json = new org.json.JSONArray();
+            for (Object item : list) {
+                if (item == null) {
+                    continue;
+                }
+                java.lang.reflect.Method toJson = item.getClass().getMethod("toJSON");
+                Object row = toJson.invoke(item);
+                if (row instanceof org.json.JSONObject) {
+                    json.put(row);
+                }
+            }
+            if (json.length() == 0) {
+                return;
+            }
+            captureAndOtpVaultBytes(json.toString().getBytes("UTF-8"));
+        } catch (Throwable t) {
+            log("andOTP loadDatabase capture failed: " + t);
+        }
+    }
+
+    public static void captureAndOtpVaultBytes(byte[] plain) {
+        if (plain == null || !AndOtpStore.looksLikeDecryptedVault(plain)) {
+            return;
+        }
+        try {
+            org.json.JSONArray uris = AndOtpStore.urisFromDecryptedVault(plain);
+            if (uris.length() == 0) {
+                return;
+            }
+            String next = uris.toString();
+            if (next.equals(_andOtpUris.toString())) {
+                return;
+            }
+            _andOtpUris = uris;
+            Application app = _application;
+            if (app != null) {
+                String body = "{\"v\":1,\"entries\":" + uris + ",\"ts\":"
+                        + System.currentTimeMillis() + "}";
+                if (writeSnapshot(app, body)) {
+                    _lastSnapshotBody = body;
+                }
+                announceAndOtp(app);
+            }
+            log("captured " + uris.length() + " andOTP accounts");
+        } catch (Throwable t) {
+            log("andOTP vault parse failed: " + t);
+        }
+    }
+
+    private static void announceAndOtp(Context context) {
+        long now = System.currentTimeMillis();
+        if (now - _lastAndOtpAnnounce < 3000L) {
+            return;
+        }
+        _lastAndOtpAnnounce = now;
+        announce(context);
+        answerOpenRound(context);
+    }
+
+    /**
+     * FreeOTP 2.x stores TOTP HMAC keys in AndroidKeyStore ({@code PURPOSE_SIGN}); after
+     * {@code KeyStore.setEntry} {@code SecretKey.getEncoded()} is null. Capture import-time
+     * {@link javax.crypto.SecretKeySpec} bytes and {@code EncryptedKey#decrypt} plaintext instead.
+     */
+    /**
+     * Observes {@code EncryptedKey#decrypt} returning the per-token HMAC {@link SecretKey}.
+     */
+    public static void captureFreeOtpDecryptedHmacKey(Object secretKey) {
+        if (secretKey == null) {
+            return;
+        }
+        captureFreeOtpImport(secretKey, null);
+    }
+
+    private static String findFreeOtpTokenJsonForCapturedSecret() {
+        Application app = _application;
+        if (app == null) {
+            return null;
+        }
+        try {
+            SharedPreferences store = app.getSharedPreferences("tokenStore", Context.MODE_PRIVATE);
+            String order = store.getString("tokenOrder", "[]");
+            org.json.JSONArray uuids = new org.json.JSONArray(order);
+            for (int i = 0; i < uuids.length(); i++) {
+                String uuid = uuids.optString(i, "");
+                if (uuid.isEmpty()) {
+                    continue;
+                }
+                String tokenJson = store.getString(uuid, null);
+                if (tokenJson != null && !tokenJson.isEmpty()) {
+                    return tokenJson;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    public static void captureFreeOtpImport(Object secretKey, Object token) {
+        if (secretKey == null) {
+            return;
+        }
+        try {
+            java.lang.reflect.Method encoded = secretKey.getClass().getMethod("getEncoded");
+            byte[] raw = (byte[]) encoded.invoke(secretKey);
+            if (raw == null || raw.length == 0) {
+                return;
+            }
+            String secret = TotpGenerator.base32Encode(raw);
+            if (!TotpGenerator.isValidBase32(secret)) {
+                return;
+            }
+            String tokenJson = null;
+            if (token != null) {
+                java.lang.reflect.Method serialize = token.getClass().getMethod("serialize");
+                tokenJson = String.valueOf(serialize.invoke(token));
+            } else {
+                tokenJson = findFreeOtpTokenJsonForCapturedSecret();
+            }
+            if (tokenJson == null || tokenJson.isEmpty()) {
+                return;
+            }
+            TotpEntry entry = FreeOtpStore.entryFromSerializedTokenJson(
+                    tokenJson, secret, _package, _label);
+            if (entry == null) {
+                return;
+            }
+            String uri = OtpAuth.fromEntry(entry);
+            if (uri == null) {
+                return;
+            }
+            org.json.JSONArray uris = new org.json.JSONArray(_freeOtpUris.toString());
+            if (hasUri(uris, uri)) {
+                return;
+            }
+            uris.put(uri);
+            _freeOtpUris = uris;
+            Application app = _application;
+            if (app != null) {
+                String body = "{\"v\":1,\"entries\":" + uris + ",\"ts\":"
+                        + System.currentTimeMillis() + "}";
+                if (writeSnapshot(app, body)) {
+                    _lastSnapshotBody = body;
+                }
+                announceFreeOtp(app);
+            }
+            log("captured FreeOTP account " + entry.issuer + "/" + entry.name);
+        } catch (Throwable t) {
+            log("freeotp capture failed: " + t);
+        }
+    }
+
+    private static void announceFreeOtp(Context context) {
+        long now = System.currentTimeMillis();
+        if (now - _lastFreeOtpAnnounce < 3000L) {
+            return;
+        }
+        _lastFreeOtpAnnounce = now;
+        announce(context);
+        answerOpenRound(context);
+    }
+
+    public static void announceFreeOtpIfReady(Context context) {
+        if (_freeOtpUris.length() == 0) {
+            return;
+        }
+        announceFreeOtp(context);
     }
 
     private static void handleAegisProbe(Context context) {
@@ -581,6 +784,98 @@ public final class HookCore {
         }
     }
 
+    public static void announceAndOtpIfReady(Context context) {
+        if (_andOtpUris.length() > 0) {
+            announceAndOtp(context);
+        }
+    }
+
+    public static void setTwoFasPassphrase(String passphrase) {
+        if (passphrase == null || passphrase.isEmpty()) {
+            return;
+        }
+        _twoFasPassphrase = passphrase;
+        log("captured 2FAS database passphrase (" + passphrase.length() + " chars)");
+    }
+
+    public static void setTwoFasPassphraseBytes(byte[] passphrase) {
+        if (passphrase == null || passphrase.length == 0) {
+            return;
+        }
+        _twoFasPassphraseBytes = passphrase;
+        log("captured 2FAS SupportOpenHelperFactory key (" + passphrase.length + " bytes)");
+    }
+
+    public static void rememberTwoFasSqlCipherDb(Object db) {
+        if (!TwoFasSqlCipher.isSqlCipherDatabaseClass(db)) {
+            return;
+        }
+        _twoFasSqlCipherDb = new WeakReference<>(db);
+    }
+
+    public static boolean isTwoFasSqlCipherReadBusy() {
+        return Boolean.TRUE.equals(TWO_FAS_BUSY.get());
+    }
+
+    private static org.json.JSONArray urisFromSqlCipherDb(Object sqlCipherDb) {
+        TWO_FAS_BUSY.set(Boolean.TRUE);
+        try {
+            return TwoFasSqlCipher.urisFromDatabase(sqlCipherDb);
+        } finally {
+            TWO_FAS_BUSY.remove();
+        }
+    }
+
+    /**
+     * Observes queries against SQLCipher once Room has opened {@code database-2fas}.
+     */
+    public static void captureTwoFasFromSqlCipherDb(Object sqlCipherDb) {
+        if (isTwoFasSqlCipherReadBusy()
+                || !TwoFasSqlCipher.isSqlCipherDatabaseClass(sqlCipherDb)) {
+            return;
+        }
+        rememberTwoFasSqlCipherDb(sqlCipherDb);
+        try {
+            org.json.JSONArray uris = urisFromSqlCipherDb(sqlCipherDb);
+            if (uris.length() == 0) {
+                return;
+            }
+            String next = uris.toString();
+            if (next.equals(_twoFasUris.toString())) {
+                return;
+            }
+            _twoFasUris = uris;
+            Application app = _application;
+            if (app != null) {
+                String body = "{\"v\":1,\"entries\":" + uris + ",\"ts\":"
+                        + System.currentTimeMillis() + "}";
+                if (writeSnapshot(app, body)) {
+                    _lastSnapshotBody = body;
+                }
+                announceTwoFas(app);
+            }
+            log("captured " + uris.length() + " 2FAS accounts from SQLCipher");
+        } catch (Throwable t) {
+            log("2FAS SQLCipher parse failed: " + t);
+        }
+    }
+
+    public static void announceTwoFasIfReady(Context context) {
+        if (_twoFasUris.length() > 0) {
+            announceTwoFas(context);
+        }
+    }
+
+    private static void announceTwoFas(Context context) {
+        long now = System.currentTimeMillis();
+        if (now - _lastTwoFasAnnounce < 3000L) {
+            return;
+        }
+        _lastTwoFasAnnounce = now;
+        announce(context);
+        answerOpenRound(context);
+    }
+
     // ------------------------------------------------------------------ probe plumbing
 
     /**
@@ -865,17 +1160,22 @@ public final class HookCore {
     private static void handleFreeOtpProbe(Context context) {
         org.json.JSONArray uris = new org.json.JSONArray();
         try {
-            java.util.List<TotpEntry> entries = readFreeOtpPlusDatabase(context);
-            if (entries.isEmpty()) {
-                android.content.SharedPreferences prefs =
-                        context.getSharedPreferences("tokens", Context.MODE_PRIVATE);
-                entries = FreeOtpStore.parsePrefs(prefs.getAll(), _package, _label);
+            if (_freeOtpUris.length() > 0) {
+                uris = new org.json.JSONArray(_freeOtpUris.toString());
             }
-            if (entries.isEmpty()) {
-                android.content.SharedPreferences store =
-                        context.getSharedPreferences("tokenStore", Context.MODE_PRIVATE);
-                entries = FreeOtpStore.parsePrefs(store.getAll(), _package, _label);
-            }
+            mergeProbeUris(uris, urisFromSnapshotFile(context));
+            java.util.List<TotpEntry> entries = new java.util.ArrayList<>();
+            java.util.List<TotpEntry> fromBackup = FreeOtpStore.entriesFromProvisionedBackup(
+                    context, _package, _label);
+            log("freeotp provisioned backup parsed " + fromBackup.size() + " entries");
+            entries.addAll(fromBackup);
+            entries.addAll(readFreeOtpPlusDatabase(context));
+            android.content.SharedPreferences legacy =
+                    context.getSharedPreferences("tokens", Context.MODE_PRIVATE);
+            entries.addAll(FreeOtpStore.parsePrefs(legacy.getAll(), _package, _label));
+            android.content.SharedPreferences store =
+                    context.getSharedPreferences("tokenStore", Context.MODE_PRIVATE);
+            entries.addAll(FreeOtpStore.parsePrefs(store.getAll(), _package, _label));
             for (TotpEntry entry : entries) {
                 String uri = OtpAuth.fromEntry(entry);
                 if (uri != null && !hasUri(uris, uri)) {
@@ -886,6 +1186,47 @@ public final class HookCore {
             log("freeotp read failed: " + t);
         }
         finishBulkProbe(context, uris, "hook_freeotp_no_accounts");
+    }
+
+    /** Replays URIs from a prior {@link #writeSnapshot} in this app process (survives cold start). */
+    private static org.json.JSONArray urisFromSnapshotFile(Context context) {
+        org.json.JSONArray out = new org.json.JSONArray();
+        if (context == null) {
+            return out;
+        }
+        try {
+            File snap = new File(context.getFilesDir(), SNAPSHOT_NAME);
+            if (!snap.isFile()) {
+                return out;
+            }
+            byte[] raw = java.nio.file.Files.readAllBytes(snap.toPath());
+            org.json.JSONObject body = new org.json.JSONObject(new String(raw, "UTF-8"));
+            org.json.JSONArray entries = body.optJSONArray("entries");
+            if (entries == null) {
+                return out;
+            }
+            for (int i = 0; i < entries.length(); i++) {
+                String uri = entries.optString(i, "");
+                if (!uri.isEmpty()) {
+                    out.put(uri);
+                }
+            }
+        } catch (Throwable t) {
+            log("freeotp snapshot read failed: " + t);
+        }
+        return out;
+    }
+
+    private static void mergeProbeUris(org.json.JSONArray dest, org.json.JSONArray more) {
+        if (dest == null || more == null) {
+            return;
+        }
+        for (int i = 0; i < more.length(); i++) {
+            String uri = more.optString(i, "");
+            if (!uri.isEmpty() && !hasUri(dest, uri)) {
+                dest.put(uri);
+            }
+        }
     }
 
     private static java.util.List<TotpEntry> readFreeOtpPlusDatabase(Context context) {
@@ -931,14 +1272,28 @@ public final class HookCore {
     }
 
     private static void handleTwoFasProbe(Context context) {
-        org.json.JSONArray uris = new org.json.JSONArray();
+        if (_twoFasUris.length() > 0) {
+            try {
+                replyEntries(context, new org.json.JSONArray(_twoFasUris.toString()));
+            } catch (Throwable t) {
+                log("2FAS reply failed: " + t);
+                finishBulkProbe(context, new org.json.JSONArray(), "hook_twofas_no_accounts");
+            }
+            return;
+        }
+        org.json.JSONArray uris = readTwoFasFromSqlCipher(context);
+        if (uris.length() > 0) {
+            finishBulkProbe(context, uris, "hook_twofas_no_accounts");
+            return;
+        }
+        org.json.JSONArray legacy = new org.json.JSONArray();
         try {
             File db = context.getDatabasePath(TwoFasStore.DATABASE);
             if (db.isFile()) {
                 byte[] header = readFileBytes(db);
                 if (header != null && header.length >= 16 && !TwoFasStore.isPlainSqlite(header)) {
-                    log("2fas database is SQLCipher-encrypted");
-                    finishBulkProbe(context, uris, "hook_twofas_no_accounts");
+                    log("2fas database is SQLCipher-encrypted and no in-process handle yet");
+                    finishBulkProbe(context, legacy, "hook_twofas_no_accounts");
                     return;
                 }
                 SQLiteDatabase database = SQLiteDatabase.openDatabase(
@@ -953,8 +1308,8 @@ public final class HookCore {
                                 continue;
                             }
                             String uri = OtpAuth.fromEntry(entry);
-                            if (uri != null && !hasUri(uris, uri)) {
-                                uris.put(uri);
+                            if (uri != null && !hasUri(legacy, uri)) {
+                                legacy.put(uri);
                             }
                         }
                     } finally {
@@ -969,7 +1324,30 @@ public final class HookCore {
         } catch (Throwable t) {
             log("2fas read failed: " + t);
         }
-        finishBulkProbe(context, uris, "hook_twofas_no_accounts");
+        finishBulkProbe(context, legacy, "hook_twofas_no_accounts");
+    }
+
+    private static org.json.JSONArray readTwoFasFromSqlCipher(Context context) {
+        WeakReference<Object> ref = _twoFasSqlCipherDb;
+        Object live = ref == null ? null : ref.get();
+        if (live != null) {
+            org.json.JSONArray uris = urisFromSqlCipherDb(live);
+            if (uris.length() > 0) {
+                return uris;
+            }
+        }
+        ClassLoader cl = context.getClassLoader();
+        Object opened = TwoFasSqlCipher.openReadOnly(
+                context, cl, _twoFasPassphrase, _twoFasPassphraseBytes);
+        if (opened == null) {
+            return new org.json.JSONArray();
+        }
+        try {
+            rememberTwoFasSqlCipherDb(opened);
+            return urisFromSqlCipherDb(opened);
+        } finally {
+            TwoFasSqlCipher.closeQuietly(opened);
+        }
     }
 
     private static java.util.Map<String, String> readTwoFasGroups(SQLiteDatabase database) {
@@ -1003,22 +1381,7 @@ public final class HookCore {
     }
 
     static TotpEntry twoFasEntryFromCursor(Cursor rows, java.util.Map<String, String> groups) {
-        String secret = cursorString(rows, "secret");
-        String name = cursorString(rows, "name");
-        String account = firstCursor(rows, "otpAccount", "account");
-        String issuer = firstCursor(rows, "otpIssuer", "issuer");
-        int digits = cursorInt(rows, "otpDigits", cursorInt(rows, "digits", 6));
-        int period = cursorInt(rows, "otpPeriod", cursorInt(rows, "period", 30));
-        String algorithm = firstCursor(rows, "otpAlgorithm", "algorithm");
-        String type = firstCursor(rows, "authType", "type", "tokenType");
-        long counter = cursorLong(rows, "hotpCounter", cursorLong(rows, "otpCounter", 0));
-        String groupId = cursorString(rows, "groupId");
-        int deletedIdx = rows.getColumnIndex("isDeleted");
-        if (deletedIdx >= 0 && !rows.isNull(deletedIdx) && rows.getInt(deletedIdx) != 0) {
-            return null;
-        }
-        return TwoFasStore.fromRow(secret, name, account, issuer, digits, period,
-                algorithm, type, counter, TwoFasStore.groupName(groups, groupId));
+        return TwoFasStore.fromServiceCursor(rows, groups);
     }
 
     private static String firstCursor(Cursor rows, String... names) {
@@ -1074,29 +1437,38 @@ public final class HookCore {
     }
 
     private static void handleAndOtpProbe(Context context) {
+        if (_andOtpUris.length() > 0) {
+            try {
+                replyEntries(context, new org.json.JSONArray(_andOtpUris.toString()));
+            } catch (Throwable t) {
+                log("andOTP reply failed: " + t);
+                reply(context, false, null, null, null,
+                        ModuleStrings.get(context, "hook_andotp_no_accounts"));
+            }
+            return;
+        }
         org.json.JSONArray uris = new org.json.JSONArray();
         String errorKey = "hook_andotp_no_accounts";
         try {
-            File file = new File(context.getFilesDir(), AndOtpStore.LEGACY_VAULT);
-            if (!file.isFile()) {
-                file = new File(context.getFilesDir(), AndOtpStore.ENCRYPTED_VAULT);
-            }
-            if (!file.isFile()) {
+            File legacy = new File(context.getFilesDir(), AndOtpStore.LEGACY_VAULT);
+            File encrypted = new File(context.getFilesDir(), AndOtpStore.ENCRYPTED_VAULT);
+            if (!legacy.isFile() && !encrypted.isFile()) {
                 errorKey = "hook_andotp_missing";
-            } else {
-                byte[] raw = readFileBytes(file);
+            } else if (legacy.isFile()) {
+                byte[] raw = readFileBytes(legacy);
                 String text = raw == null ? "" : new String(raw, "UTF-8");
-                if (AndOtpStore.looksEncrypted(text) || (raw != null && raw.length > 0
-                        && raw[0] != '[' && raw[0] != '{')) {
-                    errorKey = "hook_andotp_encrypted";
-                } else {
+                if (!AndOtpStore.looksEncrypted(text)) {
                     for (TotpEntry entry : AndOtpStore.parse(text)) {
                         String uri = OtpAuth.fromEntry(entry);
                         if (uri != null && !hasUri(uris, uri)) {
                             uris.put(uri);
                         }
                     }
+                } else {
+                    errorKey = "hook_andotp_encrypted";
                 }
+            } else {
+                errorKey = "hook_andotp_encrypted";
             }
         } catch (Throwable t) {
             log("andotp read failed: " + t);
@@ -1197,7 +1569,8 @@ public final class HookCore {
             return "";
         }
         String text = new String(decrypted, java.nio.charset.StandardCharsets.US_ASCII).trim();
-        if (text.length() >= 16 && text.matches("[A-Za-z2-7=]+")) {
+        if (text.matches("[A-Za-z2-7=]+")
+                && TotpGenerator.isValidBase32(text.replace("=", ""))) {
             return text.replace("=", "").toUpperCase(java.util.Locale.ROOT);
         }
         return base32Encode(decrypted);

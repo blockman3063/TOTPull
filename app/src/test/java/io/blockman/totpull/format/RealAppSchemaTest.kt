@@ -36,6 +36,47 @@ class RealAppSchemaTest {
     }
 
     @Test
+    fun shortBase32SecretAcceptedAcrossStores() {
+        val shortSecret = "GASDDAS"
+        assertTrue(TotpGenerator.isValidBase32(shortSecret))
+        assertFalse(TotpGenerator.isValidBareClipboardSecret(shortSecret))
+        assertEquals(shortSecret.length, TotpGenerator.normalizeSecret(shortSecret).length)
+
+        val fromPlus = FreeOtpStore.fromOtpTokenRow(
+            shortSecret,
+            "IT-Tools",
+            "GASDDAS",
+            "TOTP",
+            "SHA1",
+            6,
+            30,
+            0,
+            "PLAIN_TEXT",
+            "[]",
+            FreeOtpStore.PACKAGE_FREEOTP_PLUS,
+            "FreeOTP+"
+        )
+        assertTrue(fromPlus != null)
+        assertEquals(shortSecret, fromPlus!!.secret)
+
+        val twoFas = TwoFasStore.fromRow(
+            shortSecret, "IT-Tools", "GASDDAS", "", 6, 30, "SHA1", "TOTP", 0, ""
+        )
+        assertTrue(twoFas != null)
+        assertEquals(shortSecret, twoFas!!.secret)
+
+        val andOtpJson = """[{"secret":"$shortSecret","issuer":"IT-Tools","label":"GASDDAS","digits":6,"type":"TOTP","algorithm":"SHA1","period":30,"tags":[]}]"""
+        val andOtp = AndOtpStore.parse(andOtpJson)
+        assertEquals(1, andOtp.size)
+        assertEquals(shortSecret, andOtp[0].secret)
+
+        val uri = "otpauth://totp/IT-Tools:GASDDAS?secret=$shortSecret&issuer=IT-Tools"
+        val imported = ImportEngine.importText(uri)
+        assertEquals(1, imported.entries.size)
+        assertEquals(shortSecret, imported.entries[0].secret)
+    }
+
+    @Test
     fun freeOtpPlus38RoomRowUsesPlaintextBase32() {
         val entry = FreeOtpStore.fromOtpTokenRow(
             "JBSWY3DPEHPK3PXP",
@@ -126,6 +167,11 @@ class RealAppSchemaTest {
         assertEquals("secrets.dat", AndOtpStore.ENCRYPTED_VAULT)
         assertTrue(AndOtpStore.looksEncrypted("\u00de\u00d2?\u00ca encrypted-secrets"))
         assertFalse(AndOtpStore.looksEncrypted(json))
+
+        val decryptedBytes = json.toByteArray(Charsets.UTF_8)
+        assertTrue(AndOtpStore.looksLikeDecryptedVault(decryptedBytes))
+        assertEquals(1, AndOtpStore.urisFromDecryptedVault(decryptedBytes).length())
+        assertFalse(AndOtpStore.looksLikeDecryptedVault(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)))
     }
 
     @Test
@@ -143,6 +189,40 @@ class RealAppSchemaTest {
         val imported = ImportEngine.importText(xml)
         assertTrue(imported.entries.isEmpty())
         assertTrue(imported.warnings.any { it.contains("FreeOTP 2.x") })
+    }
+
+    @Test
+    fun freeOtp206GcmNonceParsesFromAsn1Parameters() {
+        val parameters = byteArrayOf(
+            0x30, 0x11, 0x04, 0x0c,
+            0xd7.toByte(), 0xf6.toByte(), 0x38, 0x39, 0xf7.toByte(), 0x1b, 0x54, 0xb4.toByte(),
+            0x13, 0x46, 0x93.toByte(), 0x61,
+            0x02, 0x01, 0x10
+        )
+        val nonce = FreeOtpStore.parseGcmNonce(parameters)
+        assertEquals(12, nonce.size)
+    }
+
+    @Test
+    fun freeOtp206BackupProvisionedFalseForNullPrefs() {
+        assertFalse(FreeOtpStore.isBackupProvisioned(null))
+    }
+
+    @Test
+    fun freeOtp206SerializedTokenJsonWithCapturedSecretImports() {
+        val tokenJson = """
+            {"issuerExt":"Test","label":"user@example.com","type":"TOTP","algo":"SHA1","digits":6,"period":30}
+        """.trimIndent()
+        val entry = FreeOtpStore.entryFromSerializedTokenJson(
+            tokenJson,
+            "JBSWY3DPEHPK3PXP",
+            FreeOtpStore.PACKAGE_FREEOTP,
+            "FreeOTP"
+        )
+        assertTrue(entry != null)
+        assertEquals("JBSWY3DPEHPK3PXP", entry!!.secret)
+        assertEquals("Test", entry.issuer)
+        assertEquals("user@example.com", entry.name)
     }
 
     @Test

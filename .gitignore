@@ -19,3 +19,6 @@ local.properties
 # UI automation debug leftovers (screenshots / view dumps)
 /*.png
 /*.xml
+
+# Pulled APKs and device automation dumps (keep under Orca chat-scratch)
+.artifacts/

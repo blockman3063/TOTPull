@@ -140,7 +140,7 @@ public final class ImportEngine {
             // plausible-looking fake secret, so every structured file imported as one.
             if (t.matches("[A-Za-z0-9+=\\-\\s]+")) {
                 String secret = TotpGenerator.normalizeAnySecret(t);
-                if (TotpGenerator.isValidBase32(secret)) {
+                if (TotpGenerator.isValidBareClipboardSecret(secret)) {
                     result.detectedFormat = AppStrings.get(R.string.format_bare_secret);
                     TotpEntry entry = new TotpEntry();
                     entry.secret = secret;

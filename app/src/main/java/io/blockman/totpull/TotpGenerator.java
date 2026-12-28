@@ -19,6 +19,14 @@ public final class TotpGenerator {
             1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000,
     };
 
+    /** Minimum unpadded Base32 length for secrets from structured vaults and otpauth URIs. */
+    public static final int MIN_BASE32_CHARS = 4;
+    /** Minimum decoded key length for structured secrets (RFC 4226 allows very short test keys). */
+    public static final int MIN_BASE32_KEY_BYTES = 1;
+    /** Stricter gate for clipboard bare-text import so short English words are not treated as secrets. */
+    public static final int BARE_MIN_BASE32_CHARS = 16;
+    public static final int BARE_MIN_KEY_BYTES = 10;
+
     private TotpGenerator() {
     }
 
@@ -182,15 +190,19 @@ public final class TotpGenerator {
     }
 
     public static boolean isValidBase32(String s) {
+        return isValidBase32(s, MIN_BASE32_CHARS, MIN_BASE32_KEY_BYTES);
+    }
+
+    /**
+     * True when {@code s} is valid RFC 4648 Base32 (A–Z, 2–7), optionally spaced or padded.
+     * Used for otpauth URIs, app vault rows, and code generation.
+     */
+    public static boolean isValidBase32(String s, int minChars, int minKeyBytes) {
         if (s == null || s.isEmpty()) {
             return false;
         }
         String t = normalizeSecret(s);
-        // Unpadded base32 is exactly 8 characters per five bytes, but the final group is short:
-        // 16 bytes encode to 26 characters. Requiring a multiple of eight rejected perfectly good
-        // secrets (Google Authenticator uses 16-byte ones) while the decoder handles the tail
-        // fine. Length alone is not enough to call it a secret, so check the decoded size too.
-        if (t.length() < 16 || base32Decode(t).length < 10) {
+        if (t.length() < minChars) {
             return false;
         }
         for (int i = 0; i < t.length(); i++) {
@@ -198,7 +210,12 @@ public final class TotpGenerator {
                 return false;
             }
         }
-        return true;
+        return base32Decode(t).length >= minKeyBytes;
+    }
+
+    /** Stricter check for unstructured clipboard text (see {@link #BARE_MIN_BASE32_CHARS}). */
+    public static boolean isValidBareClipboardSecret(String s) {
+        return isValidBase32(s, BARE_MIN_BASE32_CHARS, BARE_MIN_KEY_BYTES);
     }
 
     public static byte[] base32Decode(String s) {

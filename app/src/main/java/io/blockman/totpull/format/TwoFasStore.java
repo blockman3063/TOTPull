@@ -1,5 +1,7 @@
 package io.blockman.totpull.format;
 
+import android.database.Cursor;
+
 import java.util.Locale;
 import java.util.Map;
 
@@ -74,5 +76,59 @@ public final class TwoFasStore {
         }
         String name = groups.get(groupId);
         return name == null ? "" : name;
+    }
+
+    /** One {@code local_services} row from an open 2FAS database cursor. */
+    public static TotpEntry fromServiceCursor(Cursor rows, Map<String, String> groups) {
+        String secret = cursorString(rows, "secret");
+        String name = cursorString(rows, "name");
+        String account = firstCursor(rows, "otpAccount", "account");
+        String issuer = firstCursor(rows, "otpIssuer", "issuer");
+        int digits = cursorInt(rows, "otpDigits", cursorInt(rows, "digits", 6));
+        int period = cursorInt(rows, "otpPeriod", cursorInt(rows, "period", 30));
+        String algorithm = firstCursor(rows, "otpAlgorithm", "algorithm");
+        String type = firstCursor(rows, "authType", "type", "tokenType");
+        long counter = cursorLong(rows, "hotpCounter", cursorLong(rows, "otpCounter", 0));
+        String groupId = cursorString(rows, "groupId");
+        int deletedIdx = rows.getColumnIndex("isDeleted");
+        if (deletedIdx >= 0 && !rows.isNull(deletedIdx) && rows.getInt(deletedIdx) != 0) {
+            return null;
+        }
+        return fromRow(secret, name, account, issuer, digits, period,
+                algorithm, type, counter, groupName(groups, groupId));
+    }
+
+    private static String firstCursor(Cursor rows, String... names) {
+        for (String name : names) {
+            String value = cursorString(rows, name);
+            if (value != null && !value.isEmpty()) {
+                return value;
+            }
+        }
+        return "";
+    }
+
+    private static String cursorString(Cursor rows, String column) {
+        int idx = rows.getColumnIndex(column);
+        if (idx < 0 || rows.isNull(idx)) {
+            return "";
+        }
+        return rows.getString(idx);
+    }
+
+    private static int cursorInt(Cursor rows, String column, int fallback) {
+        int idx = rows.getColumnIndex(column);
+        if (idx < 0 || rows.isNull(idx)) {
+            return fallback;
+        }
+        return rows.getInt(idx);
+    }
+
+    private static long cursorLong(Cursor rows, String column, long fallback) {
+        int idx = rows.getColumnIndex(column);
+        if (idx < 0 || rows.isNull(idx)) {
+            return fallback;
+        }
+        return rows.getLong(idx);
     }
 }

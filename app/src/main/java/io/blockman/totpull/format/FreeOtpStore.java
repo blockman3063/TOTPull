@@ -1,14 +1,26 @@
 package io.blockman.totpull.format;
 
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Base64;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+
+import javax.crypto.Cipher;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 import io.blockman.totpull.TotpEntry;
 import io.blockman.totpull.TotpGenerator;
@@ -33,7 +45,22 @@ public final class FreeOtpStore {
     public static final String PLUS_DATABASE = "otp-token-db";
     public static final String PLUS_TABLE = "otp_tokens";
 
+    /** FreeOTP 2.x encrypted backup SharedPreferences (not written until {@code provision}). */
+    public static final String BACKUP_PREFS = "tokenBackup";
+    public static final String BACKUP_MASTER_JSON_KEY = "masterKey";
+    /** AndroidKeyStore alias FreeOTP uses for AES/GCM backup wrapping. */
+    public static final String KEYSTORE_MASTER_ALIAS = "masterKey";
+
     private FreeOtpStore() {
+    }
+
+    /**
+     * True when the user completed backup setup ({@code TokenPersistence#provision}).
+     * Only then does {@code Adapter.add} persist {@link #BACKUP_PREFS} ciphertext entries.
+     */
+    public static boolean isBackupProvisioned(SharedPreferences backupPrefs) {
+        return backupPrefs != null
+                && backupPrefs.getString(BACKUP_MASTER_JSON_KEY, null) != null;
     }
 
     public static boolean isFreeOtpPackage(String packageName) {
@@ -181,6 +208,204 @@ public final class FreeOtpStore {
             return null;
         }
         return fromTokenJson(token, sourcePackage, sourceLabel);
+    }
+
+    /**
+     * Builds a {@link TotpEntry} from FreeOTP 2.x {@link org.fedorahosted.freeotp.Token#serialize()}
+     * JSON plus a raw HMAC key captured in-process (import, backup decrypt, etc.).
+     */
+    /**
+     * Decrypts FreeOTP 2.x {@code tokenBackup} rows using the in-process AndroidKeyStore
+     * {@code masterKey} entry (AES/GCM). Skips when backup was never provisioned.
+     */
+    public static List<TotpEntry> entriesFromProvisionedBackup(Context context,
+                                                               String sourcePackage,
+                                                               String sourceLabel) {
+        if (context == null) {
+            return Collections.emptyList();
+        }
+        SharedPreferences backups = context.getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE);
+        if (!isBackupProvisioned(backups)) {
+            return Collections.emptyList();
+        }
+        List<TotpEntry> out = new ArrayList<>();
+        try {
+            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+            keyStore.load(null);
+            java.security.Key master = keyStore.getKey(KEYSTORE_MASTER_ALIAS, null);
+            if (!(master instanceof SecretKey)) {
+                return out;
+            }
+            SecretKey aesMaster = (SecretKey) master;
+            for (Map.Entry<String, ?> row : backups.getAll().entrySet()) {
+                String uuid = row.getKey();
+                if (BACKUP_MASTER_JSON_KEY.equals(uuid) || uuid.endsWith("-token")) {
+                    continue;
+                }
+                if (!(row.getValue() instanceof String)) {
+                    continue;
+                }
+                String tokenJson = backups.getString(uuid + "-token", null);
+                if (tokenJson == null || tokenJson.trim().isEmpty()) {
+                    continue;
+                }
+                try {
+                    JSONObject wrapper = new JSONObject((String) row.getValue());
+                    JSONObject enc = new JSONObject(wrapper.getString("key"));
+                    byte[] raw = decryptBackupHmacKey(enc, aesMaster);
+                    if (raw == null || raw.length == 0) {
+                        continue;
+                    }
+                    String secret = TotpGenerator.base32Encode(raw);
+                    TotpEntry entry = entryFromSerializedTokenJson(
+                            tokenJson, secret, sourcePackage, sourceLabel);
+                    if (entry != null) {
+                        out.add(entry);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    static byte[] decryptBackupHmacKey(JSONObject encryptedKeyJson, SecretKey aesMaster)
+            throws Exception {
+        String cipherAlg = encryptedKeyJson.getString("mCipher");
+        byte[] cipherText = gsonBytes(encryptedKeyJson.get("mCipherText"));
+        byte[] parameters = gsonBytes(encryptedKeyJson.get("mParameters"));
+        String tokenAlg = encryptedKeyJson.getString("mToken");
+        try {
+            byte[] nonce = parseGcmNonce(parameters);
+            int tagBits = parseGcmTagBits(parameters);
+            Cipher cipher = Cipher.getInstance(cipherAlg);
+            cipher.init(Cipher.DECRYPT_MODE, aesMaster, new GCMParameterSpec(tagBits, nonce));
+            cipher.updateAAD(tokenAlg.getBytes(StandardCharsets.UTF_8));
+            return cipher.doFinal(cipherText);
+        } catch (Exception primary) {
+            Cipher cipher = Cipher.getInstance(cipherAlg);
+            cipher.init(Cipher.ENCRYPT_MODE, aesMaster);
+            java.security.AlgorithmParameters algorithmParameters =
+                    java.security.AlgorithmParameters.getInstance(
+                            cipher.getParameters().getAlgorithm());
+            algorithmParameters.init(parameters);
+            cipher.init(Cipher.DECRYPT_MODE, aesMaster, algorithmParameters);
+            cipher.updateAAD(tokenAlg.getBytes(StandardCharsets.UTF_8));
+            return cipher.doFinal(cipherText);
+        }
+    }
+
+    /** Reads trailing tag-length integer from FreeOTP {@code mParameters} (default 128 bits). */
+    static int parseGcmTagBits(byte[] parameters) {
+        try {
+            if (parameters == null || parameters.length < 3) {
+                return 128;
+            }
+            for (int i = parameters.length - 3; i >= 0; i--) {
+                if ((parameters[i] & 0xff) == 0x02 && (parameters[i + 1] & 0xff) == 0x01) {
+                    return (parameters[i + 2] & 0xff) * 8;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 128;
+    }
+
+    /**
+     * Extracts the GCM IV from FreeOTP's {@code mParameters} ASN.1 blob. Matches Aegis
+     * {@code FreeOtpImporter#parseNonce} so decryption works across Conscrypt versions.
+     */
+    static byte[] parseGcmNonce(byte[] parameters) throws java.io.IOException {
+        if (parameters == null || parameters.length < 4) {
+            throw new java.io.IOException("empty GCM parameters");
+        }
+        int index = 0;
+        if ((parameters[index] & 0xff) == 0x04) {
+            return readDerOctetString(parameters, index);
+        }
+        if ((parameters[index] & 0xff) == 0x30) {
+            int pos = index + 1;
+            int child = index + 1 + derLengthBytes(parameters[pos]);
+            if (child < parameters.length && (parameters[child] & 0xff) == 0x04) {
+                return readDerOctetString(parameters, child);
+            }
+        }
+        throw new java.io.IOException("GCM nonce not found in parameters");
+    }
+
+    private static byte[] readDerOctetString(byte[] data, int offset) throws java.io.IOException {
+        if ((data[offset] & 0xff) != 0x04) {
+            throw new java.io.IOException("expected OCTET STRING");
+        }
+        int pos = offset + 1;
+        int len = readDerLength(data, pos);
+        int header = (pos - offset) + derLengthBytes(data[pos]);
+        int start = offset + header;
+        if (start + len > data.length) {
+            throw new java.io.IOException("truncated octets");
+        }
+        byte[] out = new byte[len];
+        System.arraycopy(data, start, out, 0, len);
+        return out;
+    }
+
+    private static int readDerLength(byte[] data, int offset) throws java.io.IOException {
+        if (offset >= data.length) {
+            throw new java.io.IOException("truncated length");
+        }
+        int first = data[offset] & 0xff;
+        if (first < 0x80) {
+            return first;
+        }
+        int count = first & 0x7f;
+        if (count == 0 || offset + count >= data.length) {
+            throw new java.io.IOException("invalid DER length");
+        }
+        int len = 0;
+        for (int i = 1; i <= count; i++) {
+            len = (len << 8) | (data[offset + i] & 0xff);
+        }
+        return len;
+    }
+
+    private static int derLengthBytes(int firstLengthByte) {
+        int first = firstLengthByte & 0xff;
+        if (first < 0x80) {
+            return 1;
+        }
+        return 1 + (first & 0x7f);
+    }
+
+    static byte[] gsonBytes(Object value) {
+        if (value instanceof JSONArray) {
+            JSONArray array = (JSONArray) value;
+            byte[] raw = new byte[array.length()];
+            for (int i = 0; i < array.length(); i++) {
+                raw[i] = (byte) array.optInt(i);
+            }
+            return raw;
+        }
+        if (value == null || JSONObject.NULL.equals(value)) {
+            return new byte[0];
+        }
+        String text = String.valueOf(value);
+        return Base64.decode(text, Base64.DEFAULT);
+    }
+
+    public static TotpEntry entryFromSerializedTokenJson(String tokenJson, String secretBase32,
+                                                        String sourcePackage, String sourceLabel) {
+        if (tokenJson == null || tokenJson.trim().isEmpty()
+                || secretBase32 == null || secretBase32.isEmpty()) {
+            return null;
+        }
+        try {
+            JSONObject token = new JSONObject(tokenJson);
+            token.put("secret", secretBase32);
+            return fromTokenJson(token, sourcePackage, sourceLabel);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     /** True when {@code xml} is FreeOTP 2.x {@code tokenStore.xml} metadata without secrets. */
