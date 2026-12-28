@@ -48,7 +48,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -108,6 +109,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -119,10 +121,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.TotpGenerator
@@ -2744,9 +2749,13 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(
-                min = if (subPage != ImportSubPage.ROOT) 520.dp else 0.dp,
-                max = 640.dp
+            .then(
+                if (subPage != ImportSubPage.ROOT) {
+                    // Pin Level-2 height so the sheet header stays put when the IME opens.
+                    Modifier.heightIn(min = 520.dp, max = 640.dp)
+                } else {
+                    Modifier.heightIn(max = 640.dp)
+                }
             )
             .padding(horizontal = 20.dp)
     ) {
@@ -2998,6 +3007,26 @@ private fun ImportSubPageHeader(
     }
 }
 
+/**
+ * Extra bottom lift for Import Level-2 search chrome.
+ * [FlSheetContainer] already applies navigation-bar padding, so subtract that
+ * inset from the live IME height and keep an 8.dp gap above the keyboard.
+ */
+@Composable
+private fun rememberImportSearchImeLift(): Dp {
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val rootInsets = ViewCompat.getRootWindowInsets(view)
+    val navBottomPx = rootInsets
+        ?.getInsets(WindowInsetsCompat.Type.navigationBars())
+        ?.bottom
+        ?: 0
+    val liftPx = (imeBottomPx - navBottomPx).coerceAtLeast(0)
+    val lift = with(density) { liftPx.toDp() }
+    return if (imeBottomPx > 0) lift + 8.dp else 0.dp
+}
+
 @Composable
 private fun ImportSearchBar(
     query: String,
@@ -3146,11 +3175,11 @@ private fun ImportFileFormatsPage(
         UiBridge.host?.let { it.onImportFile() }
     }
 
+    val imeLift = rememberImportSearchImeLift()
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .fillMaxHeight()
-            .imePadding()
     ) {
         ImportSubPageHeader(
             title = stringResource(R.string.action_file),
@@ -3160,7 +3189,8 @@ private fun ImportFileFormatsPage(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.Bottom
         ) {
             ImportAutoDetectRow(onClick = pickFile)
             Spacer(Modifier.height(10.dp))
@@ -3187,6 +3217,7 @@ private fun ImportFileFormatsPage(
             onQueryChange = onQueryChange,
             hint = stringResource(R.string.import_file_search_hint)
         )
+        Spacer(Modifier.height(imeLift))
     }
 }
 
@@ -3352,11 +3383,11 @@ private fun ImportFromAppPage(
         }
     }
 
+    val imeLift = rememberImportSearchImeLift()
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .fillMaxHeight()
-            .imePadding()
     ) {
         ImportSubPageHeader(
             title = stringResource(R.string.action_from_app),
@@ -3366,7 +3397,8 @@ private fun ImportFromAppPage(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.Bottom
         ) {
             if (filtered.isEmpty()) {
                 ImportEmptySearchState(stringResource(R.string.import_no_matching_apps))
@@ -3397,6 +3429,7 @@ private fun ImportFromAppPage(
             onQueryChange = onQueryChange,
             hint = stringResource(R.string.import_app_search_hint)
         )
+        Spacer(Modifier.height(imeLift))
     }
 }
 
@@ -3771,10 +3804,12 @@ private fun MoveFolderSheetContent(
         onDone()
     }
 
+    val imeLift = rememberImportSearchImeLift()
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
+            .padding(bottom = imeLift)
     ) {
         BasicText(
             text = stringResource(R.string.action_move_folder),
