@@ -21,6 +21,14 @@
     <string name="import_aegis_biometric_only">This backup is bound to biometrics only. Re-export it from Aegis with a password</string>
     <string name="import_aegis_bad_format">This file is not a valid encrypted Aegis backup</string>
     <string name="import_aegis_unsupported">Unsupported Aegis backup version</string>
+    <string name="import_totpull_title">Decrypt TOTPull backup</string>
+    <string name="import_totpull_wrong_password">Incorrect password</string>
+    <string name="import_totpull_bad_format">This file is not a valid TOTPull backup</string>
+    <string name="import_totpull_unsupported">Unsupported TOTPull backup version</string>
+    <string name="import_totpull_restore_title">Restore layout and order?</string>
+    <string name="import_totpull_restore_message">This TOTPull backup also contains grouping, sorting, collapsed sections, custom vault order, and display preferences.</string>
+    <string name="import_totpull_restore_layout">Restore layout and order</string>
+    <string name="import_totpull_entries_only">Entries only</string>
     <string name="action_add">Add</string>
     <string name="copied">Copied %1$s</string>
     <string name="entry_menu_desc">Drag to reorder / share</string>
@@ -393,6 +401,8 @@
     <string name="transfer_already_in_vault">Already in vault</string>
     <string name="transfer_new_only">New only</string>
     <string name="transfer_warnings">%1$d skipped or warned</string>
+    <string name="export_totpull_encrypted">TOTPull encrypted backup (.totpull)</string>
+    <string name="export_totpull_plain">TOTPull plaintext backup (.totpull.json)</string>
     <string name="export_aegis_encrypted">Aegis encrypted JSON</string>
     <string name="export_save_file">Save to file</string>
     <string name="export_share">Share</string>

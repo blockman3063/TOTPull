@@ -3,15 +3,20 @@ package io.blockman.totpull.ui;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
 /**
- * Remembers the codes-page sort, sort direction, and grouping across launches. Display
- * preferences only; the vault order itself still lives in the encrypted store.
+ * Remembers the codes-page sort, sort direction, grouping and collapsed sections across
+ * launches. Display preferences only; the vault order itself still lives in the encrypted store.
  */
 public final class ListPrefs {
     private static final String PREFS = "list_prefs";
     private static final String KEY_SORT = "sort_mode";
     private static final String KEY_SORT_DESC = "sort_desc";
     private static final String KEY_GROUP = "group_mode";
+    private static final String KEY_COLLAPSED = "collapsed_sections";
 
     private ListPrefs() {
     }
@@ -44,6 +49,21 @@ public final class ListPrefs {
 
     public static void setGroupMode(Context context, String value) {
         prefs(context).edit().putString(KEY_GROUP, groupModeValue(value)).apply();
+    }
+
+    public static Set<String> collapsedSections(Context context) {
+        Set<String> stored = prefs(context).getStringSet(KEY_COLLAPSED, null);
+        if (stored == null || stored.isEmpty()) {
+            return new LinkedHashSet<>();
+        }
+        return new LinkedHashSet<>(stored);
+    }
+
+    public static void setCollapsedSections(Context context, Set<String> sections) {
+        Set<String> copy = sections == null
+                ? Collections.emptySet()
+                : new LinkedHashSet<>(sections);
+        prefs(context).edit().putStringSet(KEY_COLLAPSED, copy).apply();
     }
 
     private static String sortModeValue(String value) {

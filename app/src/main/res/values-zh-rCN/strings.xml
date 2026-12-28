@@ -21,6 +21,14 @@
     <string name="import_aegis_biometric_only">这份备份只绑定了生物识别，请在 Aegis 里改用密码重新导出</string>
     <string name="import_aegis_bad_format">文件不是有效的 Aegis 加密备份</string>
     <string name="import_aegis_unsupported">不支持的 Aegis 备份版本</string>
+    <string name="import_totpull_title">解密 TOTPull 备份</string>
+    <string name="import_totpull_wrong_password">密码不正确</string>
+    <string name="import_totpull_bad_format">文件不是有效的 TOTPull 备份</string>
+    <string name="import_totpull_unsupported">不支持的 TOTPull 备份版本</string>
+    <string name="import_totpull_restore_title">同时恢复布局和顺序？</string>
+    <string name="import_totpull_restore_message">这份 TOTPull 备份还包含分组、排序、折叠状态、自定义保险库顺序和显示偏好。</string>
+    <string name="import_totpull_restore_layout">恢复布局和顺序</string>
+    <string name="import_totpull_entries_only">仅导入条目</string>
     <string name="action_add">添加</string>
     <string name="copied">已复制 %1$s</string>
     <string name="entry_menu_desc">拖动排序 / 分享</string>
@@ -393,6 +401,8 @@
     <string name="transfer_already_in_vault">已在保险库</string>
     <string name="transfer_new_only">仅选新增</string>
     <string name="transfer_warnings">%1$d 条跳过或异常</string>
+    <string name="export_totpull_encrypted">TOTPull 加密备份（.totpull）</string>
+    <string name="export_totpull_plain">TOTPull 明文备份（.totpull.json）</string>
     <string name="export_aegis_encrypted">Aegis 加密 JSON</string>
     <string name="export_save_file">保存到文件</string>
     <string name="export_share">分享</string>

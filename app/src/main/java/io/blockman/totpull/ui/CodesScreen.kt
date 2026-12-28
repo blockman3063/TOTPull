@@ -1182,6 +1182,7 @@ private fun CodesPage(
                                             }
                                         }
                                     }
+                                    ListPrefs.setCollapsedSections(context, UiBridge.collapsed.toSet())
                                 }
                             )
                         }
@@ -3402,6 +3403,7 @@ private fun SheetOptionRow(
 @Composable
 private fun GroupHeader(row: HeaderRow) {
     val colors = FlTheme.colors
+    val context = LocalContext.current
     val countText = stringResource(R.string.entry_count, row.count)
     val rotation by animateFloatAsState(
         targetValue = if (row.collapsed) 0f else 90f,
@@ -3415,7 +3417,7 @@ private fun GroupHeader(row: HeaderRow) {
             .clip(RoundedCornerShape(12.dp))
             .combinedClickable(
                 enabled = UiBridge.drag.activeKey == null && !UiBridge.drag.settling,
-                onClick = { toggleCollapse(row.collapseKey) },
+                onClick = { toggleCollapse(context, row.collapseKey) },
                 onLongClick = {
                     if (row.folder) {
                         UiBridge.host?.onFolderEdit(row.key)
@@ -3479,12 +3481,13 @@ private fun GroupHeader(row: HeaderRow) {
     }
 }
 
-private fun toggleCollapse(key: String) {
+private fun toggleCollapse(context: Context, key: String) {
     if (UiBridge.collapsed.contains(key)) {
         UiBridge.collapsed.remove(key)
     } else {
         UiBridge.collapsed.add(key)
     }
+    ListPrefs.setCollapsedSections(context, UiBridge.collapsed.toSet())
 }
 
 private data class CodeTransitionState(
