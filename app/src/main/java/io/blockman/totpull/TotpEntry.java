@@ -194,17 +194,18 @@ public class TotpEntry {
             return null;
         }
 
-        android.net.Uri uri;
-        try {
-            uri = android.net.Uri.parse(s);
-        } catch (Exception e) {
+        // Parse without android.net.Uri so JVM unit tests can exercise ImportEngine.
+        String rest = s.substring("otpauth://".length());
+        int slash = rest.indexOf('/');
+        if (slash <= 0) {
             return null;
         }
-        if (uri == null) {
-            return null;
-        }
+        String host = rest.substring(0, slash);
+        String pathAndQuery = rest.substring(slash + 1);
+        int q = pathAndQuery.indexOf('?');
+        String rawPath = q < 0 ? pathAndQuery : pathAndQuery.substring(0, q);
+        String query = q < 0 ? "" : pathAndQuery.substring(q + 1);
 
-        String host = uri.getHost();
         String entryType;
         if ("totp".equals(host)) {
             entryType = TYPE_TOTP;
@@ -216,7 +217,7 @@ public class TotpEntry {
             return null;
         }
 
-        String secret = uri.getQueryParameter("secret");
+        String secret = queryParam(query, "secret");
         if (secret == null) {
             return null;
         }
@@ -225,7 +226,7 @@ public class TotpEntry {
             return null;
         }
 
-        String label = uri.getPath();
+        String label = decodeUri(rawPath);
         if (label != null && label.startsWith("/")) {
             label = label.substring(1);
         }
@@ -237,25 +238,25 @@ public class TotpEntry {
             name = parts.length > 1 ? parts[1] : "";
         }
 
-        String issuerParam = uri.getQueryParameter("issuer");
+        String issuerParam = queryParam(query, "issuer");
         if (issuerParam != null && issuerParam.length() > 0 && issuer.isEmpty()) {
             issuer = issuerParam;
         }
 
-        String algorithm = uri.getQueryParameter("algorithm");
+        String algorithm = queryParam(query, "algorithm");
         int digits = TYPE_STEAM.equals(entryType) ? 5 : 6;
         int period = 30;
         long counter = 0;
         try {
-            String d = uri.getQueryParameter("digits");
+            String d = queryParam(query, "digits");
             if (d != null) {
                 digits = Integer.parseInt(d);
             }
-            String p = uri.getQueryParameter("period");
+            String p = queryParam(query, "period");
             if (p != null) {
                 period = Integer.parseInt(p);
             }
-            String c = uri.getQueryParameter("counter");
+            String c = queryParam(query, "counter");
             if (c != null) {
                 counter = Long.parseLong(c);
             }
@@ -287,5 +288,32 @@ public class TotpEntry {
             e.issuer = e.name;
         }
         return e;
+    }
+
+    private static String queryParam(String query, String key) {
+        if (query == null || query.isEmpty() || key == null) {
+            return null;
+        }
+        String[] parts = query.split("&");
+        for (String part : parts) {
+            int eq = part.indexOf('=');
+            String name = eq < 0 ? part : part.substring(0, eq);
+            if (!key.equals(decodeUri(name))) {
+                continue;
+            }
+            return eq < 0 ? "" : decodeUri(part.substring(eq + 1));
+        }
+        return null;
+    }
+
+    private static String decodeUri(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8");
+        } catch (Exception e) {
+            return value;
+        }
     }
 }

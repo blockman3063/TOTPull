@@ -54,7 +54,12 @@ import io.blockman.totpull.TotpEntry;
 import io.blockman.totpull.TotpGenerator;
 import io.blockman.totpull.TotpStore;
 import io.blockman.totpull.format.AegisVault;
+import io.blockman.totpull.format.AndOtpStore;
+import io.blockman.totpull.format.AuthyStore;
+import io.blockman.totpull.format.FreeOtpStore;
 import io.blockman.totpull.format.ImportEngine;
+import io.blockman.totpull.format.TwoFasStore;
+import io.blockman.totpull.format.TwoFasVault;
 
 /**
  * All business logic lives here; every piece of UI is Compose (see CodesScreen.kt) and talks
@@ -95,6 +100,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
      */
     private static final String AEGIS_PACKAGE = "com.beemdevelopment.aegis";
     private static final String AZURE_PACKAGE = "com.azure.authenticator";
+    private static final String FREEOTP_PACKAGE = "org.fedorahosted.freeotp";
+    private static final String FREEOTP_PLUS_PACKAGE = "org.liberty.android.freeotpplus";
+    private static final String TWOFAS_PACKAGE = "com.twofasapp";
+    private static final String AUTHY_PACKAGE = "com.authy.authy";
+    private static final String ANDOTP_PACKAGE = "org.shadowice.flocke.andotp";
 
     static final ExtractTarget[] EXTRACT_TARGETS = {
             new ExtractTarget("com.riotgames.mobile.leagueconnect", "Riot Mobile"),
@@ -102,6 +112,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             new ExtractTarget("com.google.android.apps.authenticator2", "Google Authenticator"),
             new ExtractTarget(AEGIS_PACKAGE, "Aegis"),
             new ExtractTarget(AZURE_PACKAGE, "Microsoft Authenticator"),
+            new ExtractTarget(FREEOTP_PACKAGE, "FreeOTP"),
+            new ExtractTarget(FREEOTP_PLUS_PACKAGE, "FreeOTP+"),
+            new ExtractTarget(TWOFAS_PACKAGE, "2FAS"),
+            new ExtractTarget(AUTHY_PACKAGE, "Authy"),
+            new ExtractTarget(ANDOTP_PACKAGE, "andOTP"),
     };
 
     static final class ExtractTarget {
@@ -709,8 +724,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     public List<ExtractTargetInfo> extractTargets() {
         List<ExtractTargetInfo> out = new ArrayList<>(EXTRACT_TARGETS.length);
         for (ExtractTarget target : EXTRACT_TARGETS) {
-            boolean supportsRoot = AEGIS_PACKAGE.equals(target.packageName)
-                    || AZURE_PACKAGE.equals(target.packageName);
+            boolean supportsRoot = supportsRootExtract(target.packageName);
             out.add(new ExtractTargetInfo(
                     target.packageName,
                     target.label(this),
@@ -1562,8 +1576,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             // Every target answers the module broadcast; Aegis and Microsoft
             // Authenticator also expose an independent root route.
             lsposed[i] = true;
-            root[i] = AEGIS_PACKAGE.equals(EXTRACT_TARGETS[i].packageName)
-                    || AZURE_PACKAGE.equals(EXTRACT_TARGETS[i].packageName);
+            root[i] = supportsRootExtract(EXTRACT_TARGETS[i].packageName);
         }
         new MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.probe_title)
@@ -1777,6 +1790,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             showAzureRouteDialog(target);
             return;
         }
+        if (supportsRootExtract(target.packageName)) {
+            showGenericRouteDialog(target);
+            return;
+        }
         if (_pendingProbe != null) {
             return;
         }
@@ -1839,6 +1856,196 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 }
             });
         }).start();
+    }
+
+    private static boolean supportsRootExtract(String packageName) {
+        return AEGIS_PACKAGE.equals(packageName)
+                || AZURE_PACKAGE.equals(packageName)
+                || FREEOTP_PACKAGE.equals(packageName)
+                || FREEOTP_PLUS_PACKAGE.equals(packageName)
+                || TWOFAS_PACKAGE.equals(packageName)
+                || AUTHY_PACKAGE.equals(packageName)
+                || ANDOTP_PACKAGE.equals(packageName);
+    }
+
+    /** Module read vs Root read for apps whose private files are plaintext on disk. */
+    private void showGenericRouteDialog(ExtractTarget target) {
+        boolean database = TWOFAS_PACKAGE.equals(target.packageName);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.route_app_title, target.label(this)))
+                .setAdapter(iconRowAdapter(
+                        new String[]{getString(R.string.route_module_read),
+                                getString(database ? R.string.route_root_db : R.string.route_root_file)},
+                        new boolean[]{true, false},
+                        new boolean[]{false, true}), (dialog, which) -> {
+                    if (which == 0) {
+                        probeViaBroadcast(target);
+                    } else {
+                        readTargetByRoot(target);
+                    }
+                })
+                .show();
+    }
+
+    private void readTargetByRoot(ExtractTarget target) {
+        new Thread(() -> {
+            int rootState = Capabilities.detectRoot(this);
+            if (rootState != Capabilities.ROOT_GRANTED) {
+                runOnUiThread(() -> toast(rootState == Capabilities.ROOT_TIMEOUT
+                        ? getString(R.string.root_timeout_hint)
+                        : getString(R.string.root_needed_app, target.label(this))));
+                return;
+            }
+            List<TotpEntry> entries = null;
+            String error = null;
+            try {
+                if (FreeOtpStore.isFreeOtpPackage(target.packageName)) {
+                    String xml = Capabilities.readFreeOtpTokens(target.packageName);
+                    if (xml == null) {
+                        error = getString(R.string.app_data_unreadable,
+                                target.label(this), Capabilities.lastDiagnostic);
+                    } else {
+                        entries = FreeOtpStore.parseTokensXml(xml, target.packageName,
+                                target.label(this));
+                    }
+                } else if (TWOFAS_PACKAGE.equals(target.packageName)) {
+                    File db = Capabilities.copyTwoFasDatabase(this);
+                    entries = db == null ? null : readTwoFasAccounts(db);
+                    if (entries == null) {
+                        error = getString(R.string.app_data_unreadable,
+                                target.label(this), Capabilities.lastDiagnostic);
+                    }
+                } else if (AUTHY_PACKAGE.equals(target.packageName)) {
+                    String xml = Capabilities.readAuthyTokens();
+                    if (xml == null) {
+                        error = getString(R.string.app_data_unreadable,
+                                target.label(this), Capabilities.lastDiagnostic);
+                    } else if (AuthyStore.looksEncrypted(xml)) {
+                        error = getString(R.string.authy_encrypted);
+                    } else {
+                        entries = AuthyStore.parseXml(xml);
+                    }
+                } else if (ANDOTP_PACKAGE.equals(target.packageName)) {
+                    String json = Capabilities.readAndOtpJson();
+                    if (json == null) {
+                        error = getString(R.string.andotp_missing, Capabilities.lastDiagnostic);
+                    } else if (AndOtpStore.looksEncrypted(json)) {
+                        error = getString(R.string.andotp_encrypted);
+                    } else {
+                        entries = AndOtpStore.parse(json);
+                    }
+                }
+            } catch (Exception e) {
+                error = getString(R.string.app_data_unreadable,
+                        target.label(this), String.valueOf(e.getMessage()));
+            }
+            final List<TotpEntry> parsed = entries;
+            final String failure = error;
+            runOnUiThread(() -> {
+                if (failure != null) {
+                    toast(failure);
+                } else if (parsed == null || parsed.isEmpty()) {
+                    toast(getString(R.string.probe_empty, target.label(this)));
+                } else {
+                    applyExtractedEntries(target, parsed);
+                }
+            });
+        }).start();
+    }
+
+    private List<TotpEntry> readTwoFasAccounts(File db) {
+        List<TotpEntry> out = new ArrayList<>();
+        SQLiteDatabase sql = null;
+        Cursor groupsCursor = null;
+        Cursor rows = null;
+        try {
+            sql = SQLiteDatabase.openDatabase(db.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+            java.util.Map<String, String> groups = new java.util.HashMap<>();
+            try {
+                groupsCursor = sql.rawQuery("SELECT id, name FROM groups", null);
+                int idIdx = groupsCursor.getColumnIndex("id");
+                int nameIdx = groupsCursor.getColumnIndex("name");
+                while (groupsCursor.moveToNext()) {
+                    if (idIdx >= 0 && nameIdx >= 0) {
+                        groups.put(groupsCursor.getString(idIdx), groupsCursor.getString(nameIdx));
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            rows = sql.rawQuery("SELECT * FROM local_services", null);
+            while (rows.moveToNext()) {
+                TotpEntry entry = twoFasEntryFromCursor(rows, groups);
+                if (entry != null) {
+                    out.add(entry);
+                }
+            }
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (groupsCursor != null) {
+                groupsCursor.close();
+            }
+            if (rows != null) {
+                rows.close();
+            }
+            if (sql != null) {
+                sql.close();
+            }
+        }
+        return out;
+    }
+
+    private static TotpEntry twoFasEntryFromCursor(Cursor rows, java.util.Map<String, String> groups) {
+        String secret = cursorString(rows, "secret");
+        String name = cursorString(rows, "name");
+        String account = firstCursor(rows, "otpAccount", "account");
+        String issuer = firstCursor(rows, "otpIssuer", "issuer");
+        int digits = cursorInt(rows, "otpDigits", 6);
+        int period = cursorInt(rows, "otpPeriod", 30);
+        String algorithm = firstCursor(rows, "otpAlgorithm", "algorithm");
+        String type = firstCursor(rows, "authType", "type", "tokenType");
+        long counter = cursorLong(rows, "hotpCounter", cursorLong(rows, "otpCounter", 0));
+        String groupId = cursorString(rows, "groupId");
+        int deletedIdx = rows.getColumnIndex("isDeleted");
+        if (deletedIdx >= 0 && !rows.isNull(deletedIdx) && rows.getInt(deletedIdx) != 0) {
+            return null;
+        }
+        return TwoFasStore.fromRow(secret, name, account, issuer, digits, period,
+                algorithm, type, counter, TwoFasStore.groupName(groups, groupId));
+    }
+
+    private static String firstCursor(Cursor rows, String... names) {
+        for (String name : names) {
+            String value = cursorString(rows, name);
+            if (value != null && !value.isEmpty()) {
+                return value;
+            }
+        }
+        return "";
+    }
+
+    private static String cursorString(Cursor rows, String column) {
+        int idx = rows.getColumnIndex(column);
+        if (idx < 0 || rows.isNull(idx)) {
+            return "";
+        }
+        return rows.getString(idx);
+    }
+
+    private static int cursorInt(Cursor rows, String column, int fallback) {
+        int idx = rows.getColumnIndex(column);
+        if (idx < 0 || rows.isNull(idx)) {
+            return fallback;
+        }
+        return rows.getInt(idx);
+    }
+
+    private static long cursorLong(Cursor rows, String column, long fallback) {
+        int idx = rows.getColumnIndex(column);
+        if (idx < 0 || rows.isNull(idx)) {
+            return fallback;
+        }
+        return rows.getLong(idx);
     }
 
     /** Azure has two transports: module read (no root) or root database read. */
@@ -1980,6 +2187,16 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (incoming.isEmpty()) {
             return false;
         }
+        applyExtractedEntries(target, incoming);
+        return true;
+    }
+
+    /** Confirms a parsed batch in the transfer manager, preserving group/note when present. */
+    private void applyExtractedEntries(ExtractTarget target, List<TotpEntry> incoming) {
+        for (TotpEntry entry : incoming) {
+            entry.sourcePackage = target.packageName;
+            entry.sourceLabel = target.label(this);
+        }
         // Nothing touches the vault yet; the manager decides which rows come in. Returning
         // true even when the user declines: the snapshot was parsed fine, so falling back to
         // the broadcast probe would only pull the same batch again.
@@ -2004,7 +2221,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     reload();
                     toast(getString(R.string.import_ok, target.label(this), selected.size()));
                 });
-        return true;
     }
 
     /**
@@ -2228,6 +2444,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             askAegisPassword(text);
             return;
         }
+        if (TwoFasVault.isEncrypted(text)) {
+            askTwoFasPassword(text);
+            return;
+        }
         ImportEngine.Result result = ImportEngine.importText(text);
         if (result.isEmpty()) {
             toast(getString(R.string.import_failed));
@@ -2341,6 +2561,57 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             return getString(R.string.import_aegis_unsupported);
         }
         return getString(R.string.import_aegis_bad_format);
+    }
+
+    private void askTwoFasPassword(String text) {
+        View view = getLayoutInflater().inflate(R.layout.dialog_aegis_password, null);
+        EditText input = view.findViewById(R.id.aegis_password);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.import_twofas_title)
+                .setView(view)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    String typed = input.getText().toString();
+                    char[] password = typed.toCharArray();
+                    decryptTwoFas(text, password);
+                })
+                .show();
+    }
+
+    private void decryptTwoFas(String text, char[] password) {
+        View progressView = getLayoutInflater().inflate(R.layout.dialog_aegis_working, null);
+        final androidx.appcompat.app.AlertDialog progress = new MaterialAlertDialogBuilder(this)
+                .setView(progressView)
+                .setCancelable(false)
+                .show();
+
+        _importIo.execute(() -> {
+            String result = null;
+            TwoFasVault.Reason failure = null;
+            try {
+                result = TwoFasVault.decrypt(text, password);
+            } catch (TwoFasVault.TwoFasException e) {
+                failure = e.reason;
+            } catch (Exception e) {
+                failure = TwoFasVault.Reason.BAD_FORMAT;
+            } finally {
+                Arrays.fill(password, '\0');
+            }
+            final String decrypted = result;
+            final TwoFasVault.Reason error = failure;
+            runOnUiThread(() -> {
+                if (progress.isShowing()) {
+                    progress.dismiss();
+                }
+                if (decrypted != null) {
+                    applyImport(decrypted);
+                } else {
+                    toast(error == TwoFasVault.Reason.WRONG_PASSWORD
+                            ? getString(R.string.import_twofas_wrong_password)
+                            : getString(R.string.import_twofas_bad_format));
+                }
+            });
+        });
     }
 
     private void importFromClipboard() {

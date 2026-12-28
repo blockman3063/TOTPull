@@ -67,6 +67,11 @@ public class ProbeReceiver extends BroadcastReceiver {
             "com.google.android.apps.authenticator2",
             "com.beemdevelopment.aegis",
             "com.azure.authenticator",
+            "org.fedorahosted.freeotp",
+            "org.liberty.android.freeotpplus",
+            "com.twofasapp",
+            "com.authy.authy",
+            "org.shadowice.flocke.andotp",
     };
 
     @Override

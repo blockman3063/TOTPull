@@ -14,6 +14,11 @@
         <package android:name="com.google.android.apps.authenticator2" />
         <package android:name="com.beemdevelopment.aegis" />
         <package android:name="com.azure.authenticator" />
+        <package android:name="org.fedorahosted.freeotp" />
+        <package android:name="org.liberty.android.freeotpplus" />
+        <package android:name="com.twofasapp" />
+        <package android:name="com.authy.authy" />
+        <package android:name="org.shadowice.flocke.andotp" />
         <package android:name="me.weishu.kernelsu" />
         <package android:name="com.topjohnwu.magisk" />
         <!-- Deep-link export: find validators that accept otpauth / migration URIs. -->

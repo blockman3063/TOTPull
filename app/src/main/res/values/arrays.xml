@@ -12,5 +12,10 @@
         <item>com.google.android.apps.authenticator2</item>
         <item>com.beemdevelopment.aegis</item>
         <item>com.azure.authenticator</item>
+        <item>org.fedorahosted.freeotp</item>
+        <item>org.liberty.android.freeotpplus</item>
+        <item>com.twofasapp</item>
+        <item>com.authy.authy</item>
+        <item>org.shadowice.flocke.andotp</item>
     </string-array>
 </resources>

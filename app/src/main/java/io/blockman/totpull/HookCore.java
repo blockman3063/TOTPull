@@ -27,6 +27,12 @@ import java.util.Map;
 
 import javax.crypto.Cipher;
 
+import io.blockman.totpull.format.AndOtpStore;
+import io.blockman.totpull.format.AuthyStore;
+import io.blockman.totpull.format.FreeOtpStore;
+import io.blockman.totpull.format.OtpAuth;
+import io.blockman.totpull.format.TwoFasStore;
+
 
 /**
  * Runs inside Riot Mobile and answers on-demand extraction requests from the vault app.
@@ -55,6 +61,11 @@ public final class HookCore {
     private static final String AEGIS = "com.beemdevelopment.aegis";
     /** Microsoft Authenticator; OATH seeds are plain Base64 in its own SQLite database. */
     private static final String AZURE = "com.azure.authenticator";
+    private static final String FREEOTP = FreeOtpStore.PACKAGE_FREEOTP;
+    private static final String FREEOTP_PLUS = FreeOtpStore.PACKAGE_FREEOTP_PLUS;
+    private static final String TWOFAS = TwoFasStore.PACKAGE;
+    private static final String AUTHY = AuthyStore.PACKAGE;
+    private static final String ANDOTP = AndOtpStore.PACKAGE;
     private static final String SELF_PACKAGE = "io.blockman.totpull";
 
     /** Sent by the vault app when the user taps "import from app". */
@@ -622,6 +633,22 @@ public final class HookCore {
             handleAzureProbe(context);
             return;
         }
+        if (FREEOTP.equals(_package) || FREEOTP_PLUS.equals(_package)) {
+            handleFreeOtpProbe(context);
+            return;
+        }
+        if (TWOFAS.equals(_package)) {
+            handleTwoFasProbe(context);
+            return;
+        }
+        if (AUTHY.equals(_package)) {
+            handleAuthyProbe(context);
+            return;
+        }
+        if (ANDOTP.equals(_package)) {
+            handleAndOtpProbe(context);
+            return;
+        }
         log("probe received, instances=" + INSTANCES.size());
         String secret = null;
         String puuid = null;
@@ -791,6 +818,229 @@ public final class HookCore {
         if (uris.length() == 0) {
             reply(context, false, null, null, null,
                     ModuleStrings.get(context, "hook_azure_no_accounts"));
+            return;
+        }
+        Application app = _application;
+        if (app != null) {
+            String body = "{\"v\":1,\"entries\":" + uris + ",\"ts\":"
+                    + System.currentTimeMillis() + "}";
+            if (writeSnapshot(app, body)) {
+                _lastSnapshotBody = body;
+            }
+        }
+        replyEntries(context, uris);
+    }
+
+    private static void handleFreeOtpProbe(Context context) {
+        org.json.JSONArray uris = new org.json.JSONArray();
+        try {
+            android.content.SharedPreferences prefs =
+                    context.getSharedPreferences("tokens", Context.MODE_PRIVATE);
+            java.util.List<TotpEntry> entries = FreeOtpStore.parsePrefs(
+                    prefs.getAll(), _package, _label);
+            for (TotpEntry entry : entries) {
+                String uri = OtpAuth.fromEntry(entry);
+                if (uri != null && !hasUri(uris, uri)) {
+                    uris.put(uri);
+                }
+            }
+        } catch (Throwable t) {
+            log("freeotp read failed: " + t);
+        }
+        finishBulkProbe(context, uris, "hook_freeotp_no_accounts");
+    }
+
+    private static void handleTwoFasProbe(Context context) {
+        org.json.JSONArray uris = new org.json.JSONArray();
+        try {
+            File db = context.getDatabasePath(TwoFasStore.DATABASE);
+            if (db.isFile()) {
+                SQLiteDatabase database = SQLiteDatabase.openDatabase(
+                        db.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+                try {
+                    java.util.Map<String, String> groups = readTwoFasGroups(database);
+                    Cursor rows = queryTwoFasServices(database);
+                    try {
+                        while (rows != null && rows.moveToNext()) {
+                            TotpEntry entry = twoFasEntryFromCursor(rows, groups);
+                            if (entry == null) {
+                                continue;
+                            }
+                            String uri = OtpAuth.fromEntry(entry);
+                            if (uri != null && !hasUri(uris, uri)) {
+                                uris.put(uri);
+                            }
+                        }
+                    } finally {
+                        if (rows != null) {
+                            rows.close();
+                        }
+                    }
+                } finally {
+                    database.close();
+                }
+            }
+        } catch (Throwable t) {
+            log("2fas read failed: " + t);
+        }
+        finishBulkProbe(context, uris, "hook_twofas_no_accounts");
+    }
+
+    private static java.util.Map<String, String> readTwoFasGroups(SQLiteDatabase database) {
+        java.util.Map<String, String> groups = new java.util.HashMap<>();
+        Cursor cursor = null;
+        try {
+            cursor = database.rawQuery("select id, name from groups", null);
+            int idIdx = cursor.getColumnIndex("id");
+            int nameIdx = cursor.getColumnIndex("name");
+            while (cursor.moveToNext()) {
+                if (idIdx >= 0 && nameIdx >= 0) {
+                    groups.put(cursor.getString(idIdx), cursor.getString(nameIdx));
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return groups;
+    }
+
+    private static Cursor queryTwoFasServices(SQLiteDatabase database) {
+        try {
+            return database.rawQuery("select * from local_services", null);
+        } catch (Throwable t) {
+            log("2fas local_services query failed: " + t);
+            return null;
+        }
+    }
+
+    static TotpEntry twoFasEntryFromCursor(Cursor rows, java.util.Map<String, String> groups) {
+        String secret = cursorString(rows, "secret");
+        String name = cursorString(rows, "name");
+        String account = firstCursor(rows, "otpAccount", "account");
+        String issuer = firstCursor(rows, "otpIssuer", "issuer");
+        int digits = cursorInt(rows, "otpDigits", cursorInt(rows, "digits", 6));
+        int period = cursorInt(rows, "otpPeriod", cursorInt(rows, "period", 30));
+        String algorithm = firstCursor(rows, "otpAlgorithm", "algorithm");
+        String type = firstCursor(rows, "authType", "type", "tokenType");
+        long counter = cursorLong(rows, "hotpCounter", cursorLong(rows, "otpCounter", 0));
+        String groupId = cursorString(rows, "groupId");
+        int deletedIdx = rows.getColumnIndex("isDeleted");
+        if (deletedIdx >= 0 && !rows.isNull(deletedIdx) && rows.getInt(deletedIdx) != 0) {
+            return null;
+        }
+        return TwoFasStore.fromRow(secret, name, account, issuer, digits, period,
+                algorithm, type, counter, TwoFasStore.groupName(groups, groupId));
+    }
+
+    private static String firstCursor(Cursor rows, String... names) {
+        for (String name : names) {
+            String value = cursorString(rows, name);
+            if (value != null && !value.isEmpty()) {
+                return value;
+            }
+        }
+        return "";
+    }
+
+    private static String cursorString(Cursor rows, String column) {
+        int idx = rows.getColumnIndex(column);
+        if (idx < 0 || rows.isNull(idx)) {
+            return "";
+        }
+        return rows.getString(idx);
+    }
+
+    private static int cursorInt(Cursor rows, String column, int fallback) {
+        int idx = rows.getColumnIndex(column);
+        if (idx < 0 || rows.isNull(idx)) {
+            return fallback;
+        }
+        return rows.getInt(idx);
+    }
+
+    private static long cursorLong(Cursor rows, String column, long fallback) {
+        int idx = rows.getColumnIndex(column);
+        if (idx < 0 || rows.isNull(idx)) {
+            return fallback;
+        }
+        return rows.getLong(idx);
+    }
+
+    private static void handleAuthyProbe(Context context) {
+        org.json.JSONArray uris = new org.json.JSONArray();
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(
+                    "com.authy.storage.tokens.authenticator", Context.MODE_PRIVATE);
+            String json = prefs.getString(AuthyStore.PREFS_KEY, "");
+            for (TotpEntry entry : AuthyStore.parseJsonArray(json)) {
+                String uri = OtpAuth.fromEntry(entry);
+                if (uri != null && !hasUri(uris, uri)) {
+                    uris.put(uri);
+                }
+            }
+        } catch (Throwable t) {
+            log("authy read failed: " + t);
+        }
+        finishBulkProbe(context, uris, "hook_authy_no_accounts");
+    }
+
+    private static void handleAndOtpProbe(Context context) {
+        org.json.JSONArray uris = new org.json.JSONArray();
+        String errorKey = "hook_andotp_no_accounts";
+        try {
+            File file = new File(context.getFilesDir(), "otp.json");
+            if (!file.isFile()) {
+                errorKey = "hook_andotp_missing";
+            } else {
+                byte[] raw = readFileBytes(file);
+                String text = raw == null ? "" : new String(raw, "UTF-8");
+                if (AndOtpStore.looksEncrypted(text) || (raw != null && raw.length > 0
+                        && raw[0] != '[' && raw[0] != '{')) {
+                    errorKey = "hook_andotp_encrypted";
+                } else {
+                    for (TotpEntry entry : AndOtpStore.parse(text)) {
+                        String uri = OtpAuth.fromEntry(entry);
+                        if (uri != null && !hasUri(uris, uri)) {
+                            uris.put(uri);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            log("andotp read failed: " + t);
+        }
+        finishBulkProbe(context, uris, errorKey);
+    }
+
+    private static byte[] readFileBytes(File file) {
+        java.io.FileInputStream in = null;
+        try {
+            in = new java.io.FileInputStream(file);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[4096];
+            int read;
+            while ((read = in.read(chunk)) > 0) {
+                out.write(chunk, 0, read);
+            }
+            return out.toByteArray();
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void finishBulkProbe(Context context, org.json.JSONArray uris, String emptyKey) {
+        if (uris.length() == 0) {
+            reply(context, false, null, null, null, ModuleStrings.get(context, emptyKey));
             return;
         }
         Application app = _application;
