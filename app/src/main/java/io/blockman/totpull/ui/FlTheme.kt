@@ -12,7 +12,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -43,7 +42,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -71,7 +69,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -1160,24 +1157,20 @@ private const val DOCK_LIFT_STIFFNESS = 400f
 private const val DOCK_LIFT_RATIO = 0.8f
 private const val DOCK_JELLY_STIFFNESS = 100f
 private const val DOCK_JELLY_RATIO = 0.4f
-private const val DOCK_PRESS_STIFFNESS = 311f
-private const val DOCK_PRESS_RATIO = 0.593f
-private const val DOCK_TRACK_STIFFNESS = 900f
-private const val DOCK_TRACK_RATIO = 1.0f
 private const val DOCK_LIFT_SNAP = 0.975f
 private const val DOCK_LIFT_RELEASE = 0.06f
 private const val DOCK_OVERDRAG = 0.35f
-private const val DOCK_PULL_LIMIT = 7f / 32f
 private const val DOCK_LENS_MAGNIFY = 0.16f
 private const val DOCK_FLING_PROJECTION_SEC = 0.10f
 
 /**
  * Exact 1:1 port of FlClash `prism_ui` `FloatingNavigationBar` + `_RenderLensTint` (`LensContent`),
- * paired with TOTPull's baseline 62dp circular primary `+` button:
+ * paired with TOTPull's baseline 62dp circular primary `+` button floating above the dock:
  * - Continuous press, tap, horizontal finger drag, and release flick (`pos + vel * 0.10f`)
  * - Analytical spring physics (`289/0.775` tap, `1024/0.9` drag, `400/0.8` lens lift, `100/0.4` jelly)
  * - Lifted lens grows `+8dp` horizontally & `+5dp` vertically per side with soft shadow & tonal lift
- * - Velocity/braking jelly stretch (`±20%` width, `1 - stretch * 1.4` height) & dock over-edge stretch
+ * - Velocity/braking jelly stretch (`±20%` width, `1 - stretch * 1.4` height) on the sliding lens
+ * - Rigid outer pill frame with a constant 2-tab width; `+` overlays above the dock's right end
  * - Dual-layer EvenOdd/Inner `LensContent` clip: outside in `onSurfaceSecondary` (1.0x),
  *   inside clipped to the moving lens pill in `primary` magnified by `1 + 0.16 * lift`!
  */
@@ -1202,8 +1195,8 @@ fun FlFloatingDock(
 
     val dockHeight = 62.dp
     val dockInnerPad = 4.dp
+    val addGapAboveDock = 12.dp
     val dockInnerPadPx = with(density) { dockInnerPad.toPx() }
-    val growthRefPx = with(density) { 16.dp.toPx() }
     val lensGrowXPx = with(density) { 8.dp.toPx() }
     val lensGrowYPx = with(density) { 5.dp.toPx() }
     val lensShadowBlurPx = with(density) { 10.dp.toPx() }
@@ -1216,20 +1209,15 @@ fun FlFloatingDock(
     val lensSpring = remember { ContinuousSpring(clampedTab.toFloat()) }
     val liftSpring = remember { ContinuousSpring(0f) }
     val jellySpring = remember { ContinuousSpring(0f, defaultRest = 3e-3f) }
-    val swellSpring = remember { ContinuousSpring(0f) }
-    val stretchSpring = remember { ContinuousSpring(0f) }
 
     // Observable snapshot states ticked only while springs move
     var lensPos by remember { mutableFloatStateOf(clampedTab.toFloat()) }
     var liftVal by remember { mutableFloatStateOf(0f) }
     var jellyVal by remember { mutableFloatStateOf(0f) }
-    var swellVal by remember { mutableFloatStateOf(0f) }
-    var stretchVal by remember { mutableFloatStateOf(0f) }
 
     // Physics state flags (mutable refs accessed by both pointer handler & frame loop)
     val pointerDownRef = remember { booleanArrayOf(false) }
     val droppingLiftRef = remember { booleanArrayOf(false) }
-    val releasingSwellRef = remember { booleanArrayOf(false) }
     val physicsWake = remember { Channel<Unit>(Channel.CONFLATED) }
 
     fun wakePhysics() {
@@ -1253,10 +1241,7 @@ fun FlFloatingDock(
             while (lensSpring.isActive ||
                 liftSpring.isActive ||
                 jellySpring.isActive ||
-                swellSpring.isActive ||
-                stretchSpring.isActive ||
-                droppingLiftRef[0] ||
-                releasingSwellRef[0]
+                droppingLiftRef[0]
             ) {
                 withFrameNanos { frameNanos ->
                     val dt = if (lastNanos < 0L) 1f / 60f else ((frameNanos - lastNanos) / 1_000_000_000.0).toFloat()
@@ -1264,8 +1249,6 @@ fun FlFloatingDock(
 
                     lensSpring.step(dt)
                     liftSpring.step(dt)
-                    swellSpring.step(dt)
-                    stretchSpring.step(dt)
 
                     // Exact `_wobble()` jelly stretch & braking squash from `navigation_dock.dart:1216`
                     val vel = lensSpring.velocity
@@ -1287,37 +1270,15 @@ fun FlFloatingDock(
                         liftSpring.springTo(0f, DOCK_LIFT_STIFFNESS, DOCK_LIFT_RATIO)
                     }
 
-                    // Exact ElasticPress tap-snap rule for dock bar swell
-                    if (releasingSwellRef[0] && !pointerDownRef[0] && swellSpring.value >= DOCK_LIFT_SNAP) {
-                        releasingSwellRef[0] = false
-                        swellSpring.springTo(0f, DOCK_PRESS_STIFFNESS, DOCK_PRESS_RATIO)
-                    }
-
                     lensPos = lensSpring.value
                     liftVal = liftSpring.value
                     jellyVal = jellySpring.value
-                    swellVal = swellSpring.value
-                    stretchVal = stretchSpring.value
                 }
             }
         }
     }
 
-    // Add button slot animation
-    val dockSpring = spring<Dp>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMediumLow
-    )
-    val addSlotWidth by animateDpAsState(
-        targetValue = if (showAdd) dockHeight else 0.dp,
-        animationSpec = dockSpring,
-        label = "flDockAddSlotWidth"
-    )
-    val addGap by animateDpAsState(
-        targetValue = if (showAdd) 12.dp else 0.dp,
-        animationSpec = dockSpring,
-        label = "flDockAddGap"
-    )
+    // Add button appear/disappear animation (scale + alpha); dock width stays constant
     val addAlpha by animateFloatAsState(
         targetValue = if (showAdd) 1f else 0f,
         animationSpec = tween(durationMillis = 180),
@@ -1340,33 +1301,78 @@ fun FlFloatingDock(
     val outsideClipPath = remember { Path() }
     val insideClipPath = remember { Path() }
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 21.dp, end = 21.dp, bottom = 14.dp)
+            .padding(start = 21.dp, end = 21.dp, bottom = 14.dp),
+        horizontalAlignment = Alignment.End
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            // Floating 2-tab pill dock with unclipped lifted lens & dual-layer LensContent
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(dockHeight)
-                    .graphicsLayer {
-                        val w = max(1f, size.width)
-                        val h = max(1f, size.height)
-                        val longest = max(w, h)
-                        val growth = min(0.25f, growthRefPx / longest)
-                        val swell = 1f + growth * swellVal
-                        scaleX = swell * (1f + abs(stretchVal) / w * 0.5f)
-                        scaleY = swell
-                        translationX = stretchVal
+        // Circular primary '+' floats above the dock's right end; slot stays reserved so the bar never jumps
+        Box(
+            modifier = Modifier
+                .requiredSize(dockHeight)
+                .graphicsLayer {
+                    alpha = addAlpha
+                    scaleX = addVisibilityScale
+                    scaleY = addVisibilityScale
+                }
+                .flElasticPress(enabled = showAdd)
+                .shadow(
+                    elevation = if (showAdd) 18.dp else 0.dp,
+                    shape = CircleShape,
+                    ambientColor = shadowColor,
+                    spotColor = shadowColor
+                )
+                .clip(CircleShape)
+                .background(colors.primary)
+                .flPressSurface(enabled = showAdd, shape = CircleShape)
+                .clickable(
+                    enabled = showAdd,
+                    role = Role.Button,
+                    interactionSource = addInteraction,
+                    indication = null,
+                    onClick = onAdd
+                )
+                .then(
+                    if (showAdd) {
+                        Modifier.semantics { contentDescription = "+" }
+                    } else {
+                        Modifier.clearAndSetSemantics {}
                     }
-                    .drawBehind {
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            val plusColor = colors.onPrimary
+            Canvas(modifier = Modifier.size(22.dp)) {
+                val stroke = 2.4.dp.toPx()
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                drawLine(
+                    color = plusColor,
+                    start = Offset(cx, 0f),
+                    end = Offset(cx, size.height),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = plusColor,
+                    start = Offset(0f, cy),
+                    end = Offset(size.width, cy),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(addGapAboveDock))
+
+        // Floating 2-tab pill dock with unclipped lifted lens & dual-layer LensContent
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(dockHeight)
+                .drawBehind {
                         val r = size.height * 0.5f
                         barPath.reset()
                         barPath.addRoundRect(
@@ -1427,9 +1433,7 @@ fun FlFloatingDock(
 
                             pointerDownRef[0] = true
                             droppingLiftRef[0] = false
-                            releasingSwellRef[0] = false
 
-                            swellSpring.springTo(1f, DOCK_PRESS_STIFFNESS, DOCK_PRESS_RATIO)
                             liftSpring.springTo(1f, DOCK_LIFT_STIFFNESS, DOCK_LIFT_RATIO)
                             lensSpring.springTo(pressedIndex.toFloat(), DOCK_TRAVEL_STIFFNESS, DOCK_TRAVEL_RATIO)
                             wakePhysics()
@@ -1455,12 +1459,6 @@ fun FlFloatingDock(
                                 }
                                 if (dragging) {
                                     change.consume()
-                                    val w = size.width.toFloat()
-                                    val h = size.height.toFloat()
-                                    val overshoot = change.position.x - change.position.x.coerceIn(0f, w)
-                                    val pull = rubberBand(overshoot, min(w, h) * DOCK_PULL_LIMIT)
-                                    stretchSpring.springTo(pull, DOCK_TRACK_STIFFNESS, DOCK_TRACK_RATIO)
-
                                     val pos = positionAt(change.position.x)
                                     lensSpring.springTo(pos, DOCK_FOLLOW_STIFFNESS, DOCK_FOLLOW_RATIO)
                                     val idx = indexAt(pos)
@@ -1495,7 +1493,6 @@ fun FlFloatingDock(
 
                             val targetIndex = if (committed) pressedIndex else clampedTabState.value
                             lensSpring.springTo(targetIndex.toFloat(), DOCK_TRAVEL_STIFFNESS, DOCK_TRAVEL_RATIO)
-                            stretchSpring.springTo(0f, DOCK_PRESS_STIFFNESS, DOCK_PRESS_RATIO)
 
                             droppingLiftRef[0] = true
                             if (liftSpring.value >= DOCK_LIFT_SNAP &&
@@ -1503,12 +1500,6 @@ fun FlFloatingDock(
                             ) {
                                 droppingLiftRef[0] = false
                                 liftSpring.springTo(0f, DOCK_LIFT_STIFFNESS, DOCK_LIFT_RATIO)
-                            }
-
-                            releasingSwellRef[0] = true
-                            if (swellSpring.value >= DOCK_LIFT_SNAP) {
-                                releasingSwellRef[0] = false
-                                swellSpring.springTo(0f, DOCK_PRESS_STIFFNESS, DOCK_PRESS_RATIO)
                             }
 
                             wakePhysics()
@@ -1686,73 +1677,7 @@ fun FlFloatingDock(
                     )
                 }
             }
-
-            // Smoothly animated matching 62dp circular primary '+' button slot
-            if (addGap > 0.dp) {
-                Spacer(modifier = Modifier.width(addGap))
-            }
-            if (addSlotWidth > 0.dp) {
-                val animatingSlot = addSlotWidth < dockHeight - 0.5.dp
-                Box(
-                    modifier = Modifier
-                        .width(addSlotWidth)
-                        .height(dockHeight)
-                        .then(if (animatingSlot) Modifier.clipToBounds() else Modifier),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .requiredSize(dockHeight)
-                            .graphicsLayer {
-                                alpha = addAlpha
-                                scaleX = addVisibilityScale
-                                scaleY = addVisibilityScale
-                            }
-                            .flElasticPress(enabled = showAdd)
-                            .shadow(
-                                elevation = if (showAdd) 18.dp else 0.dp,
-                                shape = CircleShape,
-                                ambientColor = shadowColor,
-                                spotColor = shadowColor
-                            )
-                            .clip(CircleShape)
-                            .background(colors.primary)
-                            .flPressSurface(enabled = showAdd, shape = CircleShape)
-                            .clickable(
-                                enabled = showAdd,
-                                role = Role.Button,
-                                interactionSource = addInteraction,
-                                indication = null,
-                                onClick = onAdd
-                            )
-                            .semantics { contentDescription = "+" },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val plusColor = colors.onPrimary
-                        Canvas(modifier = Modifier.size(22.dp)) {
-                            val stroke = 2.4.dp.toPx()
-                            val cx = size.width / 2f
-                            val cy = size.height / 2f
-                            drawLine(
-                                color = plusColor,
-                                start = Offset(cx, 0f),
-                                end = Offset(cx, size.height),
-                                strokeWidth = stroke,
-                                cap = StrokeCap.Round
-                            )
-                            drawLine(
-                                color = plusColor,
-                                start = Offset(0f, cy),
-                                end = Offset(size.width, cy),
-                                strokeWidth = stroke,
-                                cap = StrokeCap.Round
-                            )
-                        }
-                    }
-                }
-            }
         }
-    }
 }
 
 @Composable

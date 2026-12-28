@@ -726,7 +726,7 @@ fun MainScreen() {
                 }
             }
 
-            // FlClash floating 62dp pill NavigationDock + circular primary '+' button
+            // FlClash floating 62dp pill NavigationDock with '+' floating above its right end
             val effectiveDockTab = dockPreviewTab ?: tab
             FlFloatingDock(
                 selectedTab = effectiveDockTab,
@@ -1516,7 +1516,7 @@ private fun CodesPage(
                                 start = 16.dp,
                                 end = 16.dp,
                                 top = topPad,
-                                bottom = if (index == computed.lastIndex) 124.dp else 0.dp
+                                bottom = if (index == computed.lastIndex) 200.dp else 0.dp
                             )
                     ) {
                         when (row) {
