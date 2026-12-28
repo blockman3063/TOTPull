@@ -8,6 +8,8 @@ import java.net.URLEncoder;
 import java.util.Locale;
 import java.util.UUID;
 
+import io.blockman.totpull.format.OtpAuth;
+
 /**
  * One OTP account. The field set mirrors what Aegis exposes in its editor, so entries can move
  * between the two apps without losing information.
@@ -207,13 +209,16 @@ public class TotpEntry {
         String rawPath = q < 0 ? pathAndQuery : pathAndQuery.substring(0, q);
         String query = q < 0 ? "" : pathAndQuery.substring(q + 1);
 
+        String hostLower = host.toLowerCase(Locale.ROOT);
         String entryType;
-        if ("totp".equals(host)) {
+        if ("totp".equals(hostLower)) {
             entryType = TYPE_TOTP;
-        } else if ("hotp".equals(host)) {
+        } else if ("hotp".equals(hostLower)) {
             entryType = TYPE_HOTP;
-        } else if ("steam".equals(host)) {
+        } else if ("steam".equals(hostLower)) {
             entryType = TYPE_STEAM;
+        } else if (hostLower.contains("motp") || hostLower.contains("yandex")) {
+            return null;
         } else {
             return null;
         }
@@ -222,7 +227,7 @@ public class TotpEntry {
         if (secret == null) {
             return null;
         }
-        secret = TotpGenerator.normalizeSecret(secret);
+        secret = TotpGenerator.normalizeAnySecret(secret);
         if (secret.isEmpty() || !TotpGenerator.isValidBase32(secret)) {
             return null;
         }
@@ -243,26 +248,17 @@ public class TotpEntry {
         if (issuerParam != null && issuerParam.length() > 0 && issuer.isEmpty()) {
             issuer = issuerParam;
         }
+        if (issuer.isEmpty() && name.isEmpty() && label != null) {
+            name = label;
+        }
 
-        String algorithm = queryParam(query, "algorithm");
+        String algorithm = OtpAuth.normalizeAlgo(queryParam(query, "algorithm"));
         int digits = TYPE_STEAM.equals(entryType) ? 5 : 6;
         int period = 30;
         long counter = 0;
-        try {
-            String d = queryParam(query, "digits");
-            if (d != null) {
-                digits = Integer.parseInt(d);
-            }
-            String p = queryParam(query, "period");
-            if (p != null) {
-                period = Integer.parseInt(p);
-            }
-            String c = queryParam(query, "counter");
-            if (c != null) {
-                counter = Long.parseLong(c);
-            }
-        } catch (NumberFormatException ignored) {
-        }
+        digits = parseUriInt(queryParam(query, "digits"), digits);
+        period = parseUriInt(queryParam(query, "period"), period);
+        counter = parseUriLong(queryParam(query, "counter"), counter);
 
         if (digits < 5 || digits > 8) {
             digits = TYPE_STEAM.equals(entryType) ? 5 : 6;
@@ -281,7 +277,7 @@ public class TotpEntry {
         e.issuer = issuer;
         e.secret = secret;
         e.type = entryType;
-        e.algorithm = algorithm == null ? "SHA1" : algorithm.toUpperCase(Locale.ROOT);
+        e.algorithm = algorithm == null || algorithm.isEmpty() ? "SHA1" : algorithm;
         e.digits = digits;
         e.period = period;
         e.counter = counter;
@@ -291,15 +287,46 @@ public class TotpEntry {
         return e;
     }
 
+    private static int parseUriInt(String raw, int defaultValue) {
+        if (raw == null || raw.isEmpty()) {
+            return defaultValue;
+        }
+        try {
+            if (raw.contains(".")) {
+                return (int) Double.parseDouble(raw);
+            }
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
+    }
+
+    private static long parseUriLong(String raw, long defaultValue) {
+        if (raw == null || raw.isEmpty()) {
+            return defaultValue;
+        }
+        try {
+            if (raw.contains(".")) {
+                return (long) Double.parseDouble(raw);
+            }
+            return Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
+    }
+
     private static String queryParam(String query, String key) {
         if (query == null || query.isEmpty() || key == null) {
             return null;
         }
+        String keyLower = key.toLowerCase(Locale.ROOT);
         String[] parts = query.split("&");
         for (String part : parts) {
             int eq = part.indexOf('=');
             String name = eq < 0 ? part : part.substring(0, eq);
-            if (!key.equals(decodeUri(name))) {
+            String decodedName = decodeUri(name);
+            if (decodedName == null
+                    || !keyLower.equals(decodedName.toLowerCase(Locale.ROOT))) {
                 continue;
             }
             return eq < 0 ? "" : decodeUri(part.substring(eq + 1));

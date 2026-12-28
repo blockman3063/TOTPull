@@ -131,19 +131,23 @@ public final class AndOtpStore {
         if (o == null) {
             return null;
         }
-        String secret = TotpGenerator.normalizeAnySecret(o.optString("secret", ""));
+        String secret = ParserFields.extractSecretField(o);
         if (!TotpGenerator.isValidBase32(secret)) {
             return null;
         }
         TotpEntry entry = new TotpEntry();
         entry.secret = secret;
-        entry.name = o.optString("label", "");
-        entry.issuer = o.optString("issuer", "");
-        entry.algorithm = OtpAuth.normalizeAlgo(o.optString("algorithm", "SHA1"));
-        entry.digits = o.optInt("digits", 6);
-        entry.period = o.optInt("period", 30);
-        entry.counter = o.optLong("counter", 0);
-        String type = o.optString("type", "TOTP").toUpperCase(Locale.ROOT);
+        entry.name = ParserFields.firstString(o, "label", "name", "account");
+        entry.issuer = ParserFields.firstString(o, "issuer", "issuerExt", "service");
+        entry.algorithm = OtpAuth.normalizeAlgo(ParserFields.firstString(o, "algorithm", "algo"));
+        entry.digits = ParserFields.flexibleInt(o, 6, "digits");
+        entry.period = ParserFields.flexibleInt(o, 30, "period");
+        entry.counter = ParserFields.flexibleLong(o, 0, "counter");
+        String type = ParserFields.firstString(o, "type", "tokenType", "otpType");
+        if (type.isEmpty()) {
+            type = "TOTP";
+        }
+        type = type.toUpperCase(Locale.ROOT);
         entry.type = type.contains("HOTP") ? TotpEntry.TYPE_HOTP : TotpEntry.TYPE_TOTP;
         if (!entry.isSupported()) {
             return null;

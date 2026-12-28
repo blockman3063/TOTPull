@@ -110,13 +110,16 @@ public final class AuthyStore {
         if (o == null) {
             return null;
         }
-        String secret = TotpGenerator.normalizeAnySecret(o.optString("decryptedSecret", ""));
+        String secret = ParserFields.extractSecretField(o);
+        if (secret.isEmpty()) {
+            secret = TotpGenerator.normalizeAnySecret(o.optString("decryptedSecret", ""));
+        }
         if (!TotpGenerator.isValidBase32(secret)) {
             return null;
         }
         TotpEntry entry = new TotpEntry();
         entry.secret = secret;
-        entry.digits = o.optInt("digits", 6);
+        entry.digits = ParserFields.flexibleInt(o, 6, "digits");
         if (entry.digits < 6 || entry.digits > 8) {
             entry.digits = 6;
         }

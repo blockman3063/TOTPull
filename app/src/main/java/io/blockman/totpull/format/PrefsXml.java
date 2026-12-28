@@ -16,6 +16,11 @@ public final class PrefsXml {
     private static final Pattern STRING_ENTRY = Pattern.compile(
             "<string\\s+name=\"([^\"]*)\"\\s*>(.*?)</string>",
             Pattern.DOTALL);
+    private static final Pattern SET_ENTRY = Pattern.compile(
+            "<set\\s+name=\"([^\"]*)\"\\s*>(.*?)</set>",
+            Pattern.DOTALL);
+    private static final Pattern SET_ITEM = Pattern.compile(
+            "<string\\s*>([^<]*)</string>");
 
     private PrefsXml() {
     }
@@ -28,6 +33,22 @@ public final class PrefsXml {
         Matcher matcher = STRING_ENTRY.matcher(xml);
         while (matcher.find()) {
             out.put(unescape(matcher.group(1)), unescape(matcher.group(2)));
+        }
+        Matcher setMatcher = SET_ENTRY.matcher(xml);
+        while (setMatcher.find()) {
+            String key = unescape(setMatcher.group(1));
+            if (out.containsKey(key)) {
+                continue;
+            }
+            StringBuilder items = new StringBuilder();
+            Matcher itemMatcher = SET_ITEM.matcher(setMatcher.group(2));
+            while (itemMatcher.find()) {
+                if (items.length() > 0) {
+                    items.append(',');
+                }
+                items.append(unescape(itemMatcher.group(1)));
+            }
+            out.put(key, items.toString());
         }
         return out;
     }
