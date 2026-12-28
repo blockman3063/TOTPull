@@ -120,8 +120,6 @@
     <string name="notif_text">Tap to return to TOTPull</string>
 
     <string name="cap_root_ok">Root: granted</string>
-    <string name="cap_open_manager">Root manager</string>
-    <string name="cap_no_manager">KernelSU or Magisk not found</string>
     <string name="cap_detect">Re-detect</string>
     <string name="cap_start">Get started</string>
     <string name="cap_detecting">Detecting…</string>

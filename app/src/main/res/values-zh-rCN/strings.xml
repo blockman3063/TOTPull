@@ -120,8 +120,6 @@
     <string name="notif_text">点按返回 TOTPull</string>
 
     <string name="cap_root_ok">Root：已获得</string>
-    <string name="cap_open_manager">授权管理器</string>
-    <string name="cap_no_manager">没找到 KernelSU 或 Magisk</string>
     <string name="cap_detect">重新检测</string>
     <string name="cap_start">开始使用</string>
     <string name="cap_detecting">正在检测…</string>

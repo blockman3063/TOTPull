@@ -109,7 +109,6 @@ object UiBridge {
 
         // ---- InfoPage listener callbacks (re-exported by the Compose wrapper) ----
 
-        fun onOpenRootManager()
         fun onFastPathChanged(enabled: Boolean)
 
         /** InfoPage "start" button: finish first-run setup and land on the codes page. */

@@ -159,8 +159,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /** null = not yet determined, TRUE = the module has usable data, FALSE = it does not. */
     private Boolean _moduleReady = null;
 
-    /** Set while we are waiting for the user to grant root in the manager's own UI. */
-    private boolean _awaitingRootGrant;
     private long _lastRootAttempt;
 
     /** Keeps the "vault is unreadable" warning to once per process. */
@@ -202,9 +200,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         // Swaps the View layout for Compose and binds this activity as the UiBridge.Host.
         AppUiKt.installUi(this, this);
 
-        // Module readiness survives restarts; only a probe can change it.
+        // Module readiness survives restarts; a live XposedService bind also proves it immediately.
         _moduleReady = Capabilities.cachedModuleReady(this);
         UiBridge.INSTANCE.setModuleReady(_moduleReady);
+        syncModuleReadyFromHookStatus();
         UiBridge.INSTANCE.setSetupDone(Capabilities.isSetupDone(this));
         reload();
 
@@ -400,11 +399,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     private static String folderOf(TotpEntry entry) {
         return entry.group == null ? "" : entry.group.trim();
-    }
-
-    @Override
-    public void onOpenRootManager() {
-        launchRootManager();
     }
 
     @Override
@@ -853,7 +847,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             }
         }
 
-        if (_moduleReady == null && Capabilities.hasRoot(this)) {
+        syncModuleReadyFromHookStatus();
+
+        if (_moduleReady == null && Capabilities.hasRoot(this) && !HookStatus.isActive()) {
             new Thread(() -> {
                 Boolean ready = Capabilities.snapshotExists(this);
                 runOnUiThread(() -> {
@@ -863,12 +859,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             }).start();
         }
 
-        // Back from the root manager (or the user granted it some other way): check again. The
-        // throttle keeps us from poking su on every resume on devices that have no root at all.
-        boolean fromManager = _awaitingRootGrant;
-        _awaitingRootGrant = false;
+        // Root can be granted while we were in the background. The throttle keeps us from poking
+        // su on every resume on devices that have no root at all.
         boolean stale = System.currentTimeMillis() - _lastRootAttempt > 60000;
-        if (!Capabilities.hasRoot(this) && (fromManager || (_tab == 1 && stale))) {
+        if (!Capabilities.hasRoot(this) && _tab == 1 && stale) {
             _lastRootAttempt = System.currentTimeMillis();
             new Thread(() -> {
                 Capabilities.forgetRoot(this);
@@ -899,6 +893,20 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         _moduleReady = ready;
         Capabilities.setModuleReady(this, ready);
         UiBridge.INSTANCE.setModuleReady(ready);
+    }
+
+    /**
+     * If the framework already bound {@code XposedService}, publish ready immediately so the
+     * settings page and extract gating cannot race {@link App#onCreate}.
+     */
+    private void syncModuleReadyFromHookStatus() {
+        if (!HookStatus.isActive()) {
+            return;
+        }
+        _moduleReady = Boolean.TRUE;
+        Capabilities.setModuleReady(this, Boolean.TRUE);
+        UiBridge.INSTANCE.setModuleReady(Boolean.TRUE);
+        UiBridge.INSTANCE.refreshInfo();
     }
 
     /** Single place that records first-run completion. */
@@ -1822,9 +1830,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     // ------------------------------------------------------------------ capabilities
 
-    private static final String KERNELSU_PACKAGE = "me.weishu.kernelsu";
-    private static final String MAGISK_PACKAGE = "com.topjohnwu.magisk";
-
     /**
      * Re-runs detection and repaints the info page.
      *
@@ -1845,37 +1850,12 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         }).start();
     }
 
-    /**
-     * Opens the root manager so the user can tick us in its superuser list.
-     *
-     * <p>Built from an explicit component rather than {@code getLaunchIntentForPackage}: package
-     * visibility rules make that return null for apps we merely declared in {@code <queries>},
-     * while an explicit component always resolves.
-     *
-     * @return true when a manager was actually launched, so we know to re-check on return
-     */
-    private boolean launchRootManager() {
-        String[][] candidates = {
-                {KERNELSU_PACKAGE, KERNELSU_PACKAGE + ".ui.MainActivity"},
-                {MAGISK_PACKAGE, MAGISK_PACKAGE + ".ui.MainActivity"},
-        };
-        for (String[] candidate : candidates) {
-            try {
-                Intent intent = new Intent();
-                intent.setComponent(new android.content.ComponentName(candidate[0], candidate[1]));
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(intent);
-                _awaitingRootGrant = true;
-                return true;
-            } catch (Throwable ignored) {
-            }
-        }
-        toast(getString(R.string.cap_no_manager));
-        return false;
-    }
-
     /** Only root can answer this; without it we leave {@link #_moduleReady} unknown. */
     private void refreshModuleStateBlocking() {
+        if (HookStatus.isActive()) {
+            setModuleReady(Boolean.TRUE);
+            return;
+        }
         if (!Capabilities.hasRoot(this)) {
             return;
         }

@@ -250,13 +250,6 @@ fun SettingsScreen(
                     UiBridge.host?.onFastPathChanged(enabled)
                 }
             )
-            if (!hasRoot) {
-                FlSectionDivider()
-                SettingsClickableRow(
-                    title = stringResource(R.string.cap_open_manager),
-                    onClick = { UiBridge.host?.onOpenRootManager() }
-                )
-            }
         }
 
         Spacer(Modifier.height(18.dp))

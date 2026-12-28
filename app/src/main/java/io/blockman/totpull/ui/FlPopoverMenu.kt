@@ -86,7 +86,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -372,7 +371,6 @@ fun FlClashPopoverMenu(
 
     val backPreviewProgress = remember { Animatable(0f) }
     val activeSubmenus = remember { mutableStateListOf<ActiveSubmenu>() }
-    var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
 
     // Latest measured rects in overlay-local coordinates for seamless mid-motion return capture
     val latestRootTargetRect = remember { arrayOf<Rect?>(null) }
@@ -604,23 +602,17 @@ fun FlClashPopoverMenu(
     val minTopPx = max(marginPx, statusTopPx + with(density) { 4.dp.toPx() })
 
     BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .onGloballyPositioned { coords ->
-                overlayOrigin = coords.positionInRoot()
-            }
+        modifier = modifier.fillMaxSize()
     ) {
         val overlayW = constraints.maxWidth.toFloat()
         val overlayH = constraints.maxHeight.toFloat()
 
-        val localAnchor = remember(anchorRect, overlayOrigin, overlayW, statusTopPx) {
+        // anchorRect is already in this overlay's layout-local space (same container as the
+        // page). Do not subtract positionInRoot(): that mixes graphicsLayer transforms with
+        // untransformed size and shifts the returning droplet while a sheet covers the page.
+        val localAnchor = remember(anchorRect, overlayW, statusTopPx) {
             if (anchorRect != null && anchorRect.width > 0f && anchorRect.height > 0f) {
-                Rect(
-                    left = anchorRect.left - overlayOrigin.x,
-                    top = anchorRect.top - overlayOrigin.y,
-                    right = anchorRect.right - overlayOrigin.x,
-                    bottom = anchorRect.bottom - overlayOrigin.y
-                )
+                anchorRect
             } else {
                 val right = (overlayW - marginPx).coerceAtLeast(defaultAnchorSizePx)
                 val top = statusTopPx + with(density) { 12.dp.toPx() }

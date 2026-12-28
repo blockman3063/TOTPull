@@ -85,6 +85,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -97,6 +98,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -221,6 +223,24 @@ fun MainScreen() {
     val menuExpandedState = rememberUpdatedState(menuExpanded)
     var menuAnimating by remember { mutableStateOf(false) }
     var menuAnchorRect by remember { mutableStateOf<Rect?>(null) }
+    val menuAnchorCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val menuOverlayCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+
+    fun publishMenuAnchor() {
+        val overlay = menuOverlayCoords[0]
+        val anchor = menuAnchorCoords[0]
+        if (overlay == null || anchor == null || !overlay.isAttached || !anchor.isAttached) {
+            return
+        }
+        // Layout-local coordinates ignore ancestor graphicsLayer transforms (sheet cover scale),
+        // so the droplet stays locked to the real `⋮` button while a sheet animates.
+        val local = overlay.localPositionOf(anchor, Offset.Zero)
+        val width = anchor.size.width.toFloat()
+        val height = anchor.size.height.toFloat()
+        if (width > 0f && height > 0f) {
+            menuAnchorRect = Rect(local.x, local.y, local.x + width, local.y + height)
+        }
+    }
 
     // Hoisted scroll states so switching tabs never loses scroll offset.
     val codesListState = rememberLazyListState()
@@ -438,6 +458,10 @@ fun MainScreen() {
                 .fillMaxSize()
                 .flSheetCover { sheetCoverProgress.floatValue }
                 .background(colors.page)
+                .onGloballyPositioned { coords ->
+                    menuOverlayCoords[0] = coords
+                    publishMenuAnchor()
+                }
         ) {
             Box(Modifier.fillMaxSize()) {
                 if (showCodesSlot) {
@@ -469,7 +493,10 @@ fun MainScreen() {
                             selectedIds = selectedIds,
                             multiBackProgress = multiBackProgress.value,
                             hideMenuAnchor = menuExpanded || menuAnimating,
-                            onMenuAnchorBoundsChanged = { menuAnchorRect = it },
+                            onMenuAnchorBoundsChanged = { coords ->
+                                menuAnchorCoords[0] = coords
+                                publishMenuAnchor()
+                            },
                             onOpenMenu = {
                                 if (!menuExpanded) {
                                     menuExpanded = true
@@ -1025,7 +1052,7 @@ private fun CodesPage(
     selectedIds: Set<String>,
     multiBackProgress: Float,
     hideMenuAnchor: Boolean,
-    onMenuAnchorBoundsChanged: (Rect) -> Unit,
+    onMenuAnchorBoundsChanged: (LayoutCoordinates) -> Unit,
     onOpenMenu: () -> Unit,
     onToggleSelect: (String) -> Unit,
     onEnterMultiSelect: (String) -> Unit,
@@ -1200,15 +1227,7 @@ private fun CodesPage(
                             size = 40.dp,
                             modifier = Modifier
                                 .onGloballyPositioned { coords ->
-                                    val pos = coords.positionInRoot()
-                                    onMenuAnchorBoundsChanged(
-                                        Rect(
-                                            pos.x,
-                                            pos.y,
-                                            pos.x + coords.size.width,
-                                            pos.y + coords.size.height
-                                        )
-                                    )
+                                    onMenuAnchorBoundsChanged(coords)
                                 }
                                 .pointerInput(Unit) {
                                     awaitEachGesture {

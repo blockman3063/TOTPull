@@ -25,8 +25,6 @@ import io.blockman.totpull.R;
 public class InfoPage {
     /** Callbacks back into the activity; this class owns no capability logic of its own. */
     public interface Listener {
-        void onOpenRootManager();
-
         void onFastPathChanged(boolean enabled);
 
         void onStart();
@@ -48,7 +46,6 @@ public class InfoPage {
     private final LinearLayout _groupFeature;
     private final LinearLayout _groupAbout;
     private final MaterialButton _btnStart;
-    private final MaterialButton _btnManager;
 
     /** Guards the switch listener while {@link #bind} is writing initial values. */
     private boolean _binding;
@@ -64,9 +61,7 @@ public class InfoPage {
         _groupFeature = root.findViewById(R.id.group_feature);
         _groupAbout = root.findViewById(R.id.group_about);
         _btnStart = root.findViewById(R.id.btn_start);
-        _btnManager = root.findViewById(R.id.btn_manager);
 
-        _btnManager.setOnClickListener(v -> _listener.onOpenRootManager());
         _btnStart.setOnClickListener(v -> _listener.onStart());
     }
 
@@ -79,9 +74,9 @@ public class InfoPage {
             boolean decided = Capabilities.isRootDecided(_activity);
             // Whether the module actually works here, from two independent signals:
             //  - moduleReady: a probe once succeeded, so the module answered from inside the
-            //    target app. This is the only signal that exists under LSPosed.
-            //  - HookStatus: the framework injected *this* app. LSPosed refuses to let a module
-            //    target its own package, so on LSPosed this stays false; LSPatch can still set it.
+            //    target app, or XposedService bound and cached readiness.
+            //  - HookStatus: LSPosed bound XposedService for this module. Self-hooking is
+            //    refused, so the service binder is the live activation signal.
             boolean moduleOk = Boolean.TRUE.equals(moduleReady) || HookStatus.isActive();
 
             bindStatus(root, state, decided, moduleOk);
@@ -90,7 +85,6 @@ public class InfoPage {
             bindAbout();
 
             _btnStart.setVisibility(setupDone ? View.GONE : View.VISIBLE);
-            _btnManager.setVisibility(root ? View.GONE : View.VISIBLE);
         } finally {
             _binding = false;
         }
