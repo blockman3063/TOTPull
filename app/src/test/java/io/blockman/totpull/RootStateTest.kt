@@ -2,37 +2,28 @@ package io.blockman.totpull
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class RootStateTest {
-    private fun state(exit: Int, output: String) =
-        Capabilities.rootStateOf(Capabilities.Shell(exit, output))
+    private val timeoutMs = Capabilities.SHELL_TIMEOUT_SECONDS * 1000L
 
     @Test
-    fun `uid 0 is granted`() {
-        assertEquals(
-            Capabilities.ROOT_GRANTED,
-            state(0, "uid=0(root) gid=0(root) groups=0(root) context=u:r:ksu:s0\n")
-        )
+    fun `root shell is granted, however long the consent took`() {
+        assertEquals(Capabilities.ROOT_GRANTED, Capabilities.rootStateOf(true, 80))
+        assertEquals(Capabilities.ROOT_GRANTED, Capabilities.rootStateOf(true, timeoutMs + 500))
     }
 
     @Test
-    fun `refusal and non-root shell are denied`() {
-        assertEquals(Capabilities.ROOT_DENIED, state(1, "Permission denied"))
-        assertEquals(Capabilities.ROOT_DENIED, state(0, "uid=10639(u0_a639) gid=10639(u0_a639)"))
+    fun `quick fallback to a plain shell is a denial`() {
+        assertEquals(Capabilities.ROOT_DENIED, Capabilities.rootStateOf(false, 80))
+        assertEquals(Capabilities.ROOT_DENIED, Capabilities.rootStateOf(false, timeoutMs - 1))
     }
 
     @Test
     fun `no answer is a timeout, not a denial`() {
-        assertEquals(Capabilities.ROOT_TIMEOUT, Capabilities.rootStateOf(null))
-    }
-
-    @Test
-    fun `su that cannot be started is denied, not a timeout`() {
-        val result = Capabilities.exec("/nonexistent/su", "id", 1000)
-        assertNotNull(result)
-        assertEquals(Capabilities.ROOT_DENIED, Capabilities.rootStateOf(result))
+        assertEquals(Capabilities.ROOT_TIMEOUT, Capabilities.rootStateOf(false, timeoutMs))
+        // libsu tries the mount-master su and then the plain one, each with its own timeout.
+        assertEquals(Capabilities.ROOT_TIMEOUT, Capabilities.rootStateOf(false, 2 * timeoutMs))
     }
 
     @Test

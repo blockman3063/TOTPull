@@ -14,6 +14,11 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven { url "https://api.xposed.info/" }
+        // Only libsu comes from here; keep every other lookup away from JitPack.
+        maven {
+            url "https://jitpack.io"
+            content { includeGroup "com.github.topjohnwu.libsu" }
+        }
     }
 }
 rootProject.name = "TOTPull"

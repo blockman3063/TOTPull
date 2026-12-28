@@ -222,6 +222,7 @@
     <string name="row_lsposed">LSPosed</string>
     <string name="row_lsposed_on">已就绪</string>
     <string name="row_lsposed_off">未就绪</string>
+    <string name="row_lsposed_detail">%1$s API %2$d · 已勾选 %3$d 个</string>
 
 
 
@@ -416,6 +417,8 @@
     <string name="app_not_installed">未安装</string>
     <string name="app_requires_xposed">需要 Xposed 模块</string>
     <string name="app_requires_xposed_or_root">需要 Xposed 或 Root 权限</string>
+    <string name="app_not_in_scope">未在 LSPosed 中勾选此应用</string>
+    <string name="app_not_in_scope_or_root">未在 LSPosed 勾选（或授权 Root）</string>
     <string name="folders_empty">还没有分组</string>
     <string name="folder_new">新建分组</string>
     <string name="folder_dissolve">解散分组</string>

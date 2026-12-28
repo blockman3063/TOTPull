@@ -163,14 +163,17 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /** null = not yet determined, TRUE = the module has usable data, FALSE = it does not. */
     private Boolean _moduleReady = null;
 
-    /** Minimum gap between automatic root checks while root is missing. */
-    private static final long ROOT_REFRESH_MS = 15_000L;
+    /**
+     * Minimum gap between automatic root checks while root is missing. Short, because coming back
+     * from the root manager with a fresh grant has to be noticed right away.
+     */
+    private static final long ROOT_REFRESH_MS = 3_000L;
 
     /**
-     * Elapsed-realtime of the last root check, 0 when this process has not checked yet. Static so
-     * that recreating the activity (theme, language) does not ask the root manager again.
+     * Elapsed-realtime of the last root answer, 0 when this process has none yet. Static so that
+     * recreating the activity (theme, language) does not ask the root manager again.
      */
-    private static long _lastRootAttempt;
+    private static volatile long _lastRootAttempt;
     private static final AtomicBoolean _rootChecking = new AtomicBoolean();
 
     /** The source app needed a restart to load the module and we had no root to do it. */
@@ -749,19 +752,24 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     @Override
     public List<ExtractTargetInfo> extractTargets() {
         List<ExtractTargetInfo> out = new ArrayList<>(EXTRACT_TARGETS.length);
-        boolean hasXposed = hasXposed();
-        boolean hasRoot = Capabilities.hasRoot(this);
+        // Asked once for the whole list: every query is a call into the framework.
+        Set<String> scope = HookStatus.getScopedPackages();
         for (ExtractTarget target : EXTRACT_TARGETS) {
-            boolean supportsRoot = supportsRootExtract(target.packageName);
-            out.add(new ExtractTargetInfo(
-                    target.packageName,
-                    target.label(this),
-                    isInstalled(target.packageName),
-                    supportsRoot,
-                    hasXposed,
-                    supportsRoot && hasRoot));
+            out.add(targetInfo(target, scope.contains(target.packageName)));
         }
         return out;
+    }
+
+    private ExtractTargetInfo targetInfo(ExtractTarget target, boolean inScope) {
+        boolean supportsRoot = supportsRootExtract(target.packageName);
+        return new ExtractTargetInfo(
+                target.packageName,
+                target.label(this),
+                isInstalled(target.packageName),
+                supportsRoot,
+                inScope,
+                supportsRoot && Capabilities.hasRoot(this),
+                HookStatus.isServiceBound());
     }
 
     @Override
@@ -1702,27 +1710,19 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         boolean[] enabled = new boolean[EXTRACT_TARGETS.length];
         boolean[] xposedAvailable = new boolean[EXTRACT_TARGETS.length];
         boolean[] rootAvailable = new boolean[EXTRACT_TARGETS.length];
-        boolean hasXposed = hasXposed();
-        boolean hasRoot = Capabilities.hasRoot(this);
+        List<ExtractTargetInfo> targets = extractTargets();
         for (int i = 0; i < EXTRACT_TARGETS.length; i++) {
-            ExtractTarget target = EXTRACT_TARGETS[i];
-            labels[i] = target.label(this);
+            ExtractTargetInfo info = targets.get(i);
+            labels[i] = info.getLabel();
             // Every target answers the module broadcast; several apps also expose an
             // independent root route.
             lsposed[i] = true;
-            boolean supportsRoot = supportsRootExtract(target.packageName);
-            root[i] = supportsRoot;
-            boolean installed = isInstalled(target.packageName);
-            xposedAvailable[i] = hasXposed;
-            rootAvailable[i] = supportsRoot && hasRoot;
-            enabled[i] = installed && (xposedAvailable[i] || rootAvailable[i]);
-            if (!installed) {
-                statuses[i] = getString(R.string.app_not_installed);
-            } else if (!enabled[i] && supportsRoot) {
-                statuses[i] = getString(R.string.app_requires_xposed_or_root);
-            } else if (!enabled[i]) {
-                statuses[i] = getString(R.string.app_requires_xposed);
-            }
+            root[i] = info.getSupportsRoot();
+            xposedAvailable[i] = info.getXposedAvailable();
+            rootAvailable[i] = info.getRootAvailable();
+            enabled[i] = info.getCanExtract();
+            ExtractBlock block = info.getBlock();
+            statuses[i] = block == null ? null : getString(block.getHintRes());
         }
         new MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.probe_title)
@@ -1818,32 +1818,32 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         icon.setAlpha(available ? 1f : 0.35f);
     }
 
-    /** Canonical Xposed / module readiness used by extract gating. */
-    private boolean hasXposed() {
-        return Boolean.TRUE.equals(_moduleReady) || HookStatus.isActive();
-    }
-
     /**
-     * Defense-in-depth: refuse extraction when the source app is missing or neither
-     * Xposed nor Root (for root-capable targets) is available.
+     * Defense-in-depth: refuse extraction when the source app is missing, or when it is neither
+     * in the module's scope nor readable with root.
      *
      * @return true when the caller must stop
      */
     private boolean refuseExtractIfUnprivileged(ExtractTarget target) {
-        if (!isInstalled(target.packageName)) {
-            toast(getString(R.string.probe_not_installed, target.label(this)));
-            return true;
-        }
-        if (hasXposed()) {
+        ExtractBlock block =
+                targetInfo(target, HookStatus.isPackageInScope(target.packageName)).getBlock();
+        if (block == null) {
             return false;
         }
-        if (supportsRootExtract(target.packageName) && Capabilities.hasRoot(this)) {
-            return false;
-        }
-        toast(getString(supportsRootExtract(target.packageName)
-                ? R.string.app_requires_xposed_or_root
-                : R.string.app_requires_xposed));
+        toast(block == ExtractBlock.NOT_INSTALLED
+                ? getString(R.string.probe_not_installed, target.label(this))
+                : getString(block.getHintRes()));
         return true;
+    }
+
+    /** Module route of a route dialog; the scope may have changed while the dialog was open. */
+    private void probeIfInScope(ExtractTarget target) {
+        if (HookStatus.isPackageInScope(target.packageName)) {
+            probeViaBroadcast(target);
+        } else {
+            toast(getString(HookStatus.isServiceBound()
+                    ? R.string.app_not_in_scope : R.string.app_requires_xposed));
+        }
     }
 
     // ------------------------------------------------------------------ capabilities
@@ -1858,7 +1858,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (!_rootChecking.compareAndSet(false, true)) {
             return;
         }
-        _lastRootAttempt = SystemClock.elapsedRealtime();
         if (userInitiated) {
             UiBridge.INSTANCE.setRootDetecting(true);
         }
@@ -1866,9 +1865,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         new Thread(() -> {
             try {
                 // The previous answer stays visible until the new one overwrites it.
-                int state = userInitiated
-                        ? Capabilities.detectRoot(this, Capabilities.ROOT_PROMPT_TIMEOUT)
-                        : Capabilities.detectRoot(this);
+                int state = Capabilities.detectRoot(this);
                 boolean granted = state == Capabilities.ROOT_GRANTED;
                 if (userInitiated || (granted && !before)) {
                     refreshModuleStateBlocking();
@@ -1882,6 +1879,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     }
                 });
             } finally {
+                // Counted from the answer: a consent prompt pauses and resumes this activity, and
+                // that resume must not ask all over again.
+                _lastRootAttempt = SystemClock.elapsedRealtime();
                 _rootChecking.set(false);
                 runOnUiThread(() -> {
                     UiBridge.INSTANCE.setRootDetecting(false);
@@ -1892,8 +1892,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     /**
-     * Root is granted and revoked in another app, so a cached answer is only a starting point.
-     * Verified once per process; while root is missing it is asked again on later resumes.
+     * Root is granted in another app. Asked once per process; while it is missing, every later
+     * resume asks again.
      */
     private void refreshRootIfDue() {
         boolean due = _lastRootAttempt == 0
@@ -2073,7 +2073,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     private void showRouteDialog(ExtractTarget target, int titleRes, int rootLabelRes,
             java.util.function.Consumer<ExtractTarget> rootAction) {
-        boolean xposed = hasXposed();
+        boolean xposed = HookStatus.isPackageInScope(target.packageName);
         boolean root = Capabilities.hasRoot(this);
         boolean[] enabled = new boolean[]{xposed, root};
         new MaterialAlertDialogBuilder(this)
@@ -2088,11 +2088,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                         new boolean[]{xposed, false},
                         new boolean[]{false, root}), (dialog, which) -> {
                     if (which == 0) {
-                        if (!hasXposed()) {
-                            toast(getString(R.string.app_requires_xposed));
-                            return;
-                        }
-                        probeViaBroadcast(target);
+                        probeIfInScope(target);
                     } else if (which == 1) {
                         if (!Capabilities.hasRoot(this)) {
                             toast(getString(R.string.app_requires_xposed_or_root));
@@ -2139,7 +2135,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /** Module read vs Root read for apps whose private files are plaintext on disk. */
     private void showGenericRouteDialog(ExtractTarget target) {
         boolean database = TWOFAS_PACKAGE.equals(target.packageName);
-        boolean xposed = hasXposed();
+        boolean xposed = HookStatus.isPackageInScope(target.packageName);
         boolean root = Capabilities.hasRoot(this);
         new MaterialAlertDialogBuilder(this)
                 .setTitle(getString(R.string.route_app_title, target.label(this)))
@@ -2153,11 +2149,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                         new boolean[]{xposed, false},
                         new boolean[]{false, root}), (dialog, which) -> {
                     if (which == 0) {
-                        if (!hasXposed()) {
-                            toast(getString(R.string.app_requires_xposed));
-                            return;
-                        }
-                        probeViaBroadcast(target);
+                        probeIfInScope(target);
                     } else if (which == 1) {
                         if (!Capabilities.hasRoot(this)) {
                             toast(getString(R.string.app_requires_xposed_or_root));

@@ -1,6 +1,9 @@
 package io.blockman.totpull.ui
 
+import io.blockman.totpull.HookStatus
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -73,6 +76,80 @@ class ExtractTargetInfoTest {
             assertFalse("${spec.label} root", target.rootAvailable)
             assertTrue("${spec.label} canExtract", target.canExtract)
         }
+    }
+
+    /** The framework is attached and exactly [scope] is ticked, as `XposedService` reports it. */
+    private fun scoped(
+        label: String,
+        scope: Set<String>,
+        hasRoot: Boolean = false,
+        installed: Boolean = true
+    ): ExtractTargetInfo {
+        val spec = targets.first { it.label == label }
+        return info(spec, installed, hasXposed = label in scope, hasRoot = hasRoot)
+            .copy(xposedServiceActive = true)
+    }
+
+    @Test
+    fun onlyTheScopedAppIsEnabled() {
+        val scope = setOf("Steam")
+
+        val steam = scoped("Steam", scope)
+        assertTrue(steam.xposedAvailable)
+        assertTrue(steam.canExtract)
+        assertNull(steam.block)
+
+        val riot = scoped("Riot Mobile", scope)
+        assertFalse(riot.xposedAvailable)
+        assertFalse(riot.canExtract)
+        assertEquals(ExtractBlock.NOT_IN_SCOPE, riot.block)
+    }
+
+    @Test
+    fun unscopedAppWithRootIsEnabledThroughRootOnly() {
+        val aegis = scoped("Aegis", scope = setOf("Steam"), hasRoot = true)
+        assertFalse("LSPosed badge stays dimmed", aegis.xposedAvailable)
+        assertTrue("Root badge is active", aegis.rootAvailable)
+        assertTrue(aegis.canExtract)
+        assertNull(aegis.block)
+    }
+
+    @Test
+    fun rootDoesNotUnlockAnUnscopedAppThatRootCannotRead() {
+        val riot = scoped("Riot Mobile", scope = setOf("Steam"), hasRoot = true)
+        assertFalse(riot.rootAvailable)
+        assertEquals(ExtractBlock.NOT_IN_SCOPE, riot.block)
+    }
+
+    @Test
+    fun blockReasonTellsScopeFromMissingFramework() {
+        assertEquals(ExtractBlock.NOT_IN_SCOPE_OR_ROOT, scoped("Aegis", emptySet()).block)
+
+        val riot = targets.first { it.label == "Riot Mobile" }
+        val aegis = targets.first { it.label == "Aegis" }
+        assertEquals(
+            ExtractBlock.NO_XPOSED,
+            info(riot, installed = true, hasXposed = false, hasRoot = false).block
+        )
+        assertEquals(
+            ExtractBlock.NO_XPOSED_OR_ROOT,
+            info(aegis, installed = true, hasXposed = false, hasRoot = false).block
+        )
+    }
+
+    @Test
+    fun missingAppIsReportedAsSuchEvenWhenScoped() {
+        val steam = scoped("Steam", scope = setOf("Steam"), installed = false)
+        assertFalse(steam.canExtract)
+        assertEquals(ExtractBlock.NOT_INSTALLED, steam.block)
+    }
+
+    @Test
+    fun nothingIsInScopeWithoutABoundService() {
+        assertFalse(HookStatus.isServiceBound())
+        assertTrue(HookStatus.getScopedPackages().isEmpty())
+        assertFalse(HookStatus.isPackageInScope("com.valvesoftware.android.steam.community"))
+        assertFalse(HookStatus.isPackageInScope(null))
     }
 
     @Test

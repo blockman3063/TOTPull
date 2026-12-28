@@ -60,6 +60,8 @@ android {
 dependencies {
     compileOnly 'io.github.libxposed:api:102.0.0'
     implementation 'io.github.libxposed:service:102.0.0'
+    // Root shell: finds su across Magisk / KernelSU / APatch and owns the shell process.
+    implementation 'com.github.topjohnwu.libsu:core:6.0.0'
     implementation 'androidx.appcompat:appcompat:1.4.1'
     implementation 'com.google.android.material:material:1.5.0'
     // QR rendering only (no camera / embedded UI); used to show Google Authenticator

@@ -1,29 +1,27 @@
 package io.blockman.totpull;
 
+import android.util.Log;
+
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
 import io.github.libxposed.service.XposedService;
 
 /**
- * Proof that an Xposed framework is attached to this module.
+ * What the Xposed framework says about this module, asked live.
  *
  * <p>LSPosed refuses to let a module hook its own package, so {@link MainHook} never runs inside
- * {@code io.blockman.totpull}. The live signal is {@link XposedService}: when LSPosed binds the
- * module, {@link App} records the service here and the settings page can report readiness without
- * waiting for a target-app probe.
+ * {@code io.blockman.totpull}. The signal is {@link XposedService} instead: the framework binds it
+ * to the module app, {@link App} records it here, and it also answers which apps the user ticked.
  *
- * <p>Deliberately root-free: the flag lives in this process, so reading it needs no {@code su},
- * no snapshot and no cooperation from the target app. That matters because a module can be
- * perfectly healthy while this app has no root at all (LSPatch, or root denied for us).
- *
- * <p>False is not proof of absence. Under LSPatch only the patched target app is injected, so the
- * service may never bind even though extraction still works - which is why the info page also
- * reports target-side readiness from a successful probe.
+ * <p>Two questions that must not be mixed up: {@link #isServiceBound} is about the framework,
+ * {@link #isPackageInScope} about one source app. An enabled module still never loads into an app
+ * outside its scope, so only the latter may enable an import.
  */
 public final class HookStatus {
-    /**
-     * Set when {@link XposedService} binds, so the copy of this class that the app actually reads
-     * reflects framework attachment even though LSPosed will not inject this package.
-     */
-    public static volatile boolean ACTIVE = false;
+    private static final String TAG = "TOTPull";
 
     /** Xposed API version reported by the framework, 0 when unknown. */
     public static volatile int API = 0;
@@ -34,27 +32,67 @@ public final class HookStatus {
     /** Live service binder, or null when the framework is not attached. */
     public static volatile XposedService SERVICE = null;
 
+    /** Last scope written to the log, so that repeated queries do not flood it. */
+    private static volatile Set<String> loggedScope;
+
     private HookStatus() {
     }
 
+    /** True while the framework has this module enabled and attached. */
+    public static boolean isServiceBound() {
+        return SERVICE != null;
+    }
+
     public static boolean isActive() {
-        return ACTIVE;
+        return isServiceBound();
+    }
+
+    /**
+     * Packages currently ticked for this module in the framework's manager. Never cached: the user
+     * edits the list in another app. Empty when the framework is absent or stopped answering.
+     */
+    public static Set<String> getScopedPackages() {
+        XposedService service = SERVICE;
+        if (service == null) {
+            return Collections.emptySet();
+        }
+        try {
+            List<String> scope = service.getScope();
+            Set<String> packages = scope == null
+                    ? Collections.emptySet() : new LinkedHashSet<>(scope);
+            if (!packages.equals(loggedScope)) {
+                loggedScope = packages;
+                Log.i(TAG, "XposedService scope=" + packages);
+            }
+            return packages;
+        } catch (Throwable t) {
+            // The framework can die between the check above and the call.
+            Log.w(TAG, "scope unavailable", t);
+            return Collections.emptySet();
+        }
+    }
+
+    /** True only when the framework is attached and this very app is in the module's scope. */
+    public static boolean isPackageInScope(String packageName) {
+        return packageName != null && getScopedPackages().contains(packageName);
     }
 
     /** Records a successful framework bind from {@link App}. */
     public static void onServiceBind(XposedService service) {
         SERVICE = service;
-        ACTIVE = true;
         API = service.getApiVersion();
         String name = service.getFrameworkName();
         FRAMEWORK = name == null ? "" : name;
     }
 
-    /** Drops the live binder after the framework disconnects. */
-    public static void onServiceDied() {
+    /** Drops the binder after the framework disconnects, unless a newer one replaced it. */
+    public static void onServiceDied(XposedService service) {
+        if (SERVICE != service) {
+            return;
+        }
         SERVICE = null;
-        ACTIVE = false;
         API = 0;
         FRAMEWORK = "";
+        loggedScope = null;
     }
 }

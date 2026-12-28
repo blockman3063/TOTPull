@@ -2697,13 +2697,7 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
                 targets.forEachIndexed { idx, target ->
                     if (idx > 0) FlSectionDivider()
                     val canExtract = target.canExtract
-                    val statusHint = when {
-                        !target.installed -> stringResource(R.string.app_not_installed)
-                        !canExtract && target.supportsRoot ->
-                            stringResource(R.string.app_requires_xposed_or_root)
-                        !canExtract -> stringResource(R.string.app_requires_xposed)
-                        else -> null
-                    }
+                    val statusHint = target.block?.let { stringResource(it.hintRes) }
                     val targetInteraction = remember { MutableInteractionSource() }
                     val targetPressed by targetInteraction.collectIsPressedAsState()
                     val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)

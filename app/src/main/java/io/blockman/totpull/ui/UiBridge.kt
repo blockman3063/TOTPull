@@ -1,5 +1,6 @@
 package io.blockman.totpull.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -7,20 +8,51 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.unit.dp
+import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
 
-/** Metadata about an app TOTPull can extract codes from, for UI pickers. */
+/** Why an app cannot be imported from right now, with the hint shown for it. */
+enum class ExtractBlock(@param:StringRes @get:StringRes val hintRes: Int) {
+    NOT_INSTALLED(R.string.app_not_installed),
+
+    /** The framework is on, this app is just not ticked for the module. */
+    NOT_IN_SCOPE(R.string.app_not_in_scope),
+    NOT_IN_SCOPE_OR_ROOT(R.string.app_not_in_scope_or_root),
+
+    /** No framework attached at all. */
+    NO_XPOSED(R.string.app_requires_xposed),
+    NO_XPOSED_OR_ROOT(R.string.app_requires_xposed_or_root)
+}
+
+/**
+ * Metadata about an app TOTPull can extract codes from, for UI pickers.
+ *
+ * [xposedAvailable] is about this very app being in the module's scope, while
+ * [xposedServiceActive] only says that the framework has the module enabled.
+ */
 data class ExtractTargetInfo @JvmOverloads constructor(
     val packageName: String,
     val label: String,
     val installed: Boolean,
     val supportsRoot: Boolean,
     val xposedAvailable: Boolean = false,
-    val rootAvailable: Boolean = false
+    val rootAvailable: Boolean = false,
+    val xposedServiceActive: Boolean = false
 ) {
     /** True when the app is present and at least one extraction transport is usable. */
     val canExtract: Boolean
         get() = installed && (xposedAvailable || rootAvailable)
+
+    /** Null exactly when [canExtract] is true. */
+    val block: ExtractBlock?
+        get() = when {
+            !installed -> ExtractBlock.NOT_INSTALLED
+            canExtract -> null
+            xposedServiceActive ->
+                if (supportsRoot) ExtractBlock.NOT_IN_SCOPE_OR_ROOT else ExtractBlock.NOT_IN_SCOPE
+            else ->
+                if (supportsRoot) ExtractBlock.NO_XPOSED_OR_ROOT else ExtractBlock.NO_XPOSED
+        }
 }
 
 /**

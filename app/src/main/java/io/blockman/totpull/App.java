@@ -17,6 +17,7 @@ public class App extends Application {
     public void onCreate() {
         super.onCreate();
         AppStrings.init(this);
+        Capabilities.initShell();
         // LSPosed rejects self-hooking, so module readiness cannot come from injecting this
         // process. The framework instead delivers an XposedService binder through our provider.
         XposedServiceHelper.registerListener(new XposedServiceHelper.OnServiceListener() {
@@ -29,12 +30,14 @@ public class App extends Application {
                     UiBridge.INSTANCE.refreshInfo();
                 });
                 Log.i(TAG, "XposedService bound: api=" + service.getApiVersion()
-                        + " framework=" + service.getFrameworkName());
+                        + " framework=" + service.getFrameworkName()
+                        + " scoped=" + HookStatus.getScopedPackages().size());
             }
 
             @Override
             public void onServiceDied(XposedService service) {
-                HookStatus.onServiceDied();
+                HookStatus.onServiceDied(service);
+                new Handler(Looper.getMainLooper()).post(UiBridge.INSTANCE::refreshInfo);
             }
         });
     }

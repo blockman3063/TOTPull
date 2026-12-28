@@ -13,6 +13,8 @@ import io.blockman.totpull.ui.MainActivity
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,10 +37,14 @@ class PermissionGatingUiTest {
         Capabilities.markSetupDone(context)
         context.getSharedPreferences("capabilities", 0)
             .edit()
-            .putInt("root_state", Capabilities.ROOT_DENIED)
             .putInt("module_ready", 0)
             .commit()
-        HookStatus.ACTIVE = false
+        // Both answers come live from the device now, so normal mode cannot be faked.
+        assumeTrue(
+            "needs a device without root",
+            Capabilities.detectRoot(context) != Capabilities.ROOT_GRANTED
+        )
+        assumeFalse("needs a device without Xposed", HookStatus.isServiceBound())
         grantRuntimePermission(Manifest.permission.POST_NOTIFICATIONS)
         grantRuntimePermission(Manifest.permission.CAMERA)
 

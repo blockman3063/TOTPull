@@ -2,12 +2,19 @@ package io.blockman.totpull;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
 import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
+import com.topjohnwu.superuser.Shell;
+
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * What this device lets us do.
@@ -23,11 +30,9 @@ import java.io.InputStream;
  *       broadcast that Android may defer for minutes.</li>
  * </ul>
  *
- * <p>Root detection is deliberately careful. Asking a root manager for a shell can either answer
- * immediately (already granted), fail immediately (no root at all), or <i>hang</i> (the request is
- * queued in a manager that the ROM has frozen). Treating that hang as a denial is what makes naive
- * detectors report "no root" forever, so it is tracked as its own state and never cached as a
- * refusal.
+ * <p>Root goes through libsu, which owns the shell process and knows how to reach Magisk, KernelSU
+ * and APatch. Nothing about it is persisted: root is granted and revoked in another app, so only
+ * the shell held by this process says anything about right now.
  */
 public final class Capabilities {
     /** Package we know how to extract from today. */
@@ -47,37 +52,23 @@ public final class Capabilities {
     public static final int ROOT_UNKNOWN = -1;
     public static final int ROOT_DENIED = 0;
     public static final int ROOT_GRANTED = 1;
-    /** {@code su} exists but never answered within the timeout - usually a frozen manager. */
+    /** The root manager never answered within the shell timeout - usually it is frozen. */
     public static final int ROOT_TIMEOUT = 2;
+
+    /** How long libsu waits for one {@code su} to answer, consent prompt included. */
+    public static final int SHELL_TIMEOUT_SECONDS = 10;
 
     private static final String TAG = "TOTPull";
     private static final String PREFS = "capabilities";
-    private static final String KEY_ROOT = "root_state";
     private static final String KEY_MODULE = "module_ready";
     private static final String KEY_SETUP_DONE = "setup_done";
     private static final String KEY_FAST_PATH = "fast_path";
 
-    /**
-     * Where a root shell may live. KernelSU ships /system/bin/su, Magisk usually has its own, and
-     * a few ROMs put it elsewhere. Checked before falling back to a PATH lookup.
-     */
-    private static final String[] SU_PATHS = {
-            "/system/bin/su",
-            "/system/xbin/su",
-            "/debug_ramdisk/su",
-            "/sbin/su",
-            "/su/bin/su",
-            "/data/adb/ksu/bin/su",
-            "/data/adb/magisk/su",
-    };
+    /** Shell convention for "cannot execute"; reported when there is no root shell to run in. */
+    private static final int EXIT_NO_ROOT = 126;
 
-    /** How long we wait for a shell that is already authorised. Generous, but bounded. */
-    private static final int ROOT_QUICK_TIMEOUT = 5000;
-    /** Used when the user asked for the check and may still have to answer a consent prompt. */
-    public static final int ROOT_PROMPT_TIMEOUT = 15000;
-
-    /** Shell convention for "command not found / not executable". */
-    private static final int EXIT_NOT_STARTED = 127;
+    /** Outcome of the last check that did not end in root. In memory only, see the class doc. */
+    private static volatile int lastRefusal = ROOT_UNKNOWN;
 
     private Capabilities() {
     }
@@ -108,8 +99,17 @@ public final class Capabilities {
         prefs(context).edit().putBoolean(KEY_FAST_PATH, enabled).apply();
     }
 
+    /** Configures the shared shell. Has to run before anything asks libsu for one. */
+    public static void initShell() {
+        Shell.setDefaultBuilder(Shell.Builder.create()
+                // Global mount namespace: ours only shows our own directory under /data/data.
+                .setFlags(Shell.FLAG_MOUNT_MASTER)
+                .setTimeout(SHELL_TIMEOUT_SECONDS));
+    }
+
+    /** What we know without asking; {@link #ROOT_UNKNOWN} until this process has checked. */
     public static int cachedRootState(Context context) {
-        return prefs(context).getInt(KEY_ROOT, ROOT_UNKNOWN);
+        return hasRoot(context) ? ROOT_GRANTED : lastRefusal;
     }
 
     public static boolean isRootDecided(Context context) {
@@ -117,12 +117,9 @@ public final class Capabilities {
         return state == ROOT_GRANTED || state == ROOT_DENIED;
     }
 
+    /** Never blocks. False until {@link #detectRoot} has obtained a root shell. */
     public static boolean hasRoot(Context context) {
-        return cachedRootState(context) == ROOT_GRANTED;
-    }
-
-    public static void forgetRoot(Context context) {
-        prefs(context).edit().remove(KEY_ROOT).apply();
+        return Boolean.TRUE.equals(Shell.isAppGrantedRoot());
     }
 
     /**
@@ -150,32 +147,40 @@ public final class Capabilities {
     // ------------------------------------------------------------------ root
 
     /**
-     * Re-checks root and records the result. Blocking; call it off the main thread.
+     * Asks for a root shell and records the result. Blocking; call it off the main thread.
      *
-     * <p>A timeout is recorded but excluded from {@link #isRootDecided} so the UI keeps offering to
-     * retry instead of locking into "no root".
+     * <p>libsu falls back to a plain {@code sh} when root is refused and keeps handing that shell
+     * out for as long as it lives, so it is closed first: otherwise a grant made since then would
+     * go unnoticed until the process restarts.
      */
-    public static int detectRoot(Context context) {
-        return detectRoot(context, ROOT_QUICK_TIMEOUT);
-    }
-
-    public static int detectRoot(Context context, int timeoutMs) {
-        // KernelSU and APatch hide su from apps they have not granted, so "no su" is only true
-        // for now: the answer has to be asked for again, never trusted from the cache alone.
-        String su = findSu();
-        int state = su == null ? ROOT_DENIED : rootStateOf(exec(su, "id", timeoutMs));
-        prefs(context).edit().putInt(KEY_ROOT, state).commit();
-        Log.i(TAG, "root state=" + state + " su=" + su);
+    public static synchronized int detectRoot(Context context) {
+        long started = SystemClock.elapsedRealtime();
+        boolean root = false;
+        try {
+            Shell cached = Shell.getCachedShell();
+            // isAlive() also discards a root shell whose process was killed meanwhile.
+            if (cached != null && cached.isAlive() && !cached.isRoot()) {
+                cached.close();
+            }
+            root = Shell.getShell().isRoot();
+        } catch (Throwable t) {
+            Log.w(TAG, "no shell", t);
+        }
+        int state = rootStateOf(root, SystemClock.elapsedRealtime() - started);
+        lastRefusal = state == ROOT_GRANTED ? ROOT_UNKNOWN : state;
+        Log.i(TAG, "root state=" + state + " isAppGrantedRoot=" + Shell.isAppGrantedRoot());
         return state;
     }
 
-    static int rootStateOf(Shell result) {
-        if (result == null) {
-            // Never answered: the manager is unreachable, not necessarily unwilling.
-            return ROOT_TIMEOUT;
+    /**
+     * libsu reports a silent root manager and a refusal the same way, as a shell without root.
+     * Only the time it took tells them apart, and only a refusal is an answer.
+     */
+    static int rootStateOf(boolean rootShell, long elapsedMs) {
+        if (rootShell) {
+            return ROOT_GRANTED;
         }
-        return result.exitCode == 0 && result.output.contains("uid=0")
-                ? ROOT_GRANTED : ROOT_DENIED;
+        return elapsedMs >= SHELL_TIMEOUT_SECONDS * 1000L ? ROOT_TIMEOUT : ROOT_DENIED;
     }
 
     /** Stops an app through root so that its next launch gets a fresh, hooked process. */
@@ -183,30 +188,8 @@ public final class Capabilities {
         if (packageName == null || !packageName.matches("[A-Za-z0-9_.]+")) {
             return false;
         }
-        Shell result = su("am force-stop --user current " + packageName, 8000);
+        ShellResult result = su("am force-stop --user current " + packageName, 8000);
         return result != null && result.exitCode == 0;
-    }
-
-    /** First executable {@code su} we can find, or null when the device has none. */
-    public static String findSu() {
-        for (String path : SU_PATHS) {
-            try {
-                File file = new File(path);
-                if (file.exists() && file.canExecute()) {
-                    return path;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        // Fall back to a PATH lookup through sh, which also covers unusual layouts.
-        Shell probe = exec("/system/bin/sh", "command -v su", 2000);
-        if (probe != null && probe.exitCode == 0) {
-            String path = probe.output.trim();
-            if (path.startsWith("/")) {
-                return path;
-            }
-        }
-        return null;
     }
 
     /**
@@ -228,7 +211,7 @@ public final class Capabilities {
         StringBuilder attempts = new StringBuilder();
         for (String prefix : DATA_PREFIXES) {
             String path = prefix + packageName + "/files/" + SNAPSHOT_NAME;
-            Shell result = su("cat " + path, 8000);
+            ShellResult result = su("cat " + path, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
                 return null;
@@ -245,11 +228,12 @@ public final class Capabilities {
         lastDiagnostic = attempts.toString().trim();
         return null;
     }
+
     public static String readAegisVault() {
         StringBuilder attempts = new StringBuilder();
         for (String prefix : DATA_PREFIXES) {
             String path = prefix + "com.beemdevelopment.aegis/files/aegis.json";
-            Shell result = su("cat " + path, 8000);
+            ShellResult result = su("cat " + path, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
                 return null;
@@ -289,7 +273,7 @@ public final class Capabilities {
             // so an absent WAL/SHM on a quiescent app does not count as a failure.
             String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
                     + "chmod 666 " + dstDir + "/PhoneFactor* 2>/dev/null";
-            Shell result = su(cmd, 8000);
+            ShellResult result = su(cmd, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
                 return null;
@@ -341,7 +325,7 @@ public final class Capabilities {
             String dstDir = dir.getAbsolutePath();
             String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
                     + "chmod 666 " + dstDir + "/database-2fas* 2>/dev/null";
-            Shell result = su(cmd, 8000);
+            ShellResult result = su(cmd, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
                 return null;
@@ -362,7 +346,7 @@ public final class Capabilities {
         StringBuilder attempts = new StringBuilder();
         for (String prefix : DATA_PREFIXES) {
             String path = prefix + packageName + "/" + relativePath;
-            Shell result = su("cat " + path, 8000);
+            ShellResult result = su("cat " + path, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
                 return null;
@@ -384,98 +368,51 @@ public final class Capabilities {
         return readSnapshot(context, RIOT_PACKAGE) != null;
     }
 
-    // ------------------------------------------------------------------ process plumbing
+    // ------------------------------------------------------------------ root shell
 
-    /** Result of one shell invocation. */
-    public static final class Shell {
+    /** Result of one root command; stdout and stderr are merged. */
+    public static final class ShellResult {
         public final int exitCode;
         public final String output;
 
-        Shell(int exitCode, String output) {
+        ShellResult(int exitCode, String output) {
             this.exitCode = exitCode;
             this.output = output;
         }
     }
 
     /**
-     * Runs through the first working {@code su}. Returns null when the call timed out, which is the
-     * signal that the root manager never replied.
-     */
-    public static Shell su(String command, int timeoutMs) {
-        String su = findSu();
-        if (su == null) {
-            return null;
-        }
-        // App processes live in their own mount namespace, so /data/data only contains the
-        // calling app. -M (Magisk/KernelSU "mount master") puts the shell in the global namespace
-        // where every app's private files are visible.
-        return exec(su, new String[]{"-M", "-c", command}, timeoutMs);
-    }
-
-    /**
-     * Starts {@code binary args...} and waits up to {@code timeoutMs}.
+     * Runs a command in the shared root shell. Blocking; call it off the main thread.
      *
-     * <p>Returns null on timeout rather than a fabricated failure code: the caller has to be able
-     * to tell "it said no" apart from "it never said anything".
+     * @return null when the command did not finish in time, which callers report as "no answer"
      */
-    public static Shell exec(String binary, String command, int timeoutMs) {
-        return exec(binary, new String[]{"-c", command}, timeoutMs);
-    }
-
-    public static Shell exec(String binary, String[] args, int timeoutMs) {
-        Process process = null;
+    public static ShellResult su(String command, int timeoutMs) {
+        Shell shell;
         try {
-            String[] argv = new String[args.length + 1];
-            argv[0] = binary;
-            System.arraycopy(args, 0, argv, 1, args.length);
-            try {
-                process = new ProcessBuilder(argv)
-                        .redirectErrorStream(true)
-                        .start();
-            } catch (IOException notStarted) {
-                // A definite "no", unlike the null below which means "no answer".
-                return new Shell(EXIT_NOT_STARTED, String.valueOf(notStarted.getMessage()));
-            }
-            final Process running = process;
-            final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            Thread pump = new Thread(() -> {
-                try (InputStream in = running.getInputStream()) {
-                    byte[] chunk = new byte[4096];
-                    int read;
-                    while ((read = in.read(chunk)) > 0) {
-                        buffer.write(chunk, 0, read);
-                    }
-                } catch (Exception ignored) {
-                }
-            });
-            pump.setDaemon(true);
-            pump.start();
-
-            long deadline = System.currentTimeMillis() + timeoutMs;
-            Integer exitCode = null;
-            while (System.currentTimeMillis() < deadline) {
-                try {
-                    exitCode = process.exitValue();
-                    break;
-                } catch (IllegalThreadStateException notYet) {
-                    Thread.sleep(40);
-                }
-            }
-            if (exitCode == null) {
-                process.destroy();
-                return null;
-            }
-            pump.join(400);
-            return new Shell(exitCode, buffer.toString("UTF-8"));
+            shell = Shell.getShell();
         } catch (Throwable t) {
-            return null;
-        } finally {
-            if (process != null) {
-                try {
-                    process.destroy();
-                } catch (Throwable ignored) {
-                }
+            return new ShellResult(EXIT_NO_ROOT, String.valueOf(t.getMessage()));
+        }
+        // Without root libsu would quietly run the command as ourselves.
+        if (!shell.isRoot()) {
+            return new ShellResult(EXIT_NO_ROOT, "no root shell");
+        }
+        List<String> output = Collections.synchronizedList(new ArrayList<>());
+        // exec() waits forever; the future is the same job with a deadline.
+        Future<Shell.Result> job = shell.newJob().add(command).to(output, output).enqueue();
+        try {
+            int exitCode = job.get(timeoutMs, TimeUnit.MILLISECONDS).getCode();
+            return new ShellResult(exitCode, String.join("\n", output));
+        } catch (TimeoutException stuck) {
+            // Commands run one at a time, so a stuck one would block every later call.
+            try {
+                shell.close();
+            } catch (IOException ignored) {
             }
+            return null;
+        } catch (Throwable t) {
+            Log.w(TAG, "root command failed", t);
+            return new ShellResult(EXIT_NO_ROOT, String.valueOf(t.getMessage()));
         }
     }
 }

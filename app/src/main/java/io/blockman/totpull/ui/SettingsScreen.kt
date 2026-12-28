@@ -85,13 +85,15 @@ fun SettingsScreen(
 
     // Read infoVersion so capability updates trigger recomposition.
     val infoVersion = UiBridge.infoVersion.intValue
-    val moduleReady = UiBridge.moduleReady.value
     val setupDone = UiBridge.setupDone.value
 
     val hasRoot = remember(infoVersion) { Capabilities.hasRoot(context) }
     val rootState = remember(infoVersion) { Capabilities.cachedRootState(context) }
     val rootDecided = remember(infoVersion) { Capabilities.isRootDecided(context) }
-    val moduleOk = (moduleReady == true) || HookStatus.isActive()
+    // The live framework binding, not the remembered probe result: it has to agree with what
+    // the import sheet enables.
+    val moduleOk = HookStatus.isActive()
+    val scopedCount = remember(infoVersion) { HookStatus.getScopedPackages().size }
     var fastPath by remember(infoVersion) { mutableStateOf(Capabilities.fastPathEnabled(context)) }
 
     val themeMode = UiBridge.themeMode.value
@@ -243,7 +245,14 @@ fun SettingsScreen(
             SettingsValueRow(
                 iconRes = R.drawable.ic_lsposed,
                 title = stringResource(R.string.row_lsposed),
-                value = stringResource(if (moduleOk) R.string.row_lsposed_on else R.string.row_lsposed_off),
+                value = if (moduleOk) {
+                    stringResource(
+                        R.string.row_lsposed_detail,
+                        HookStatus.FRAMEWORK, HookStatus.API, scopedCount
+                    )
+                } else {
+                    stringResource(R.string.row_lsposed_off)
+                },
                 valueColor = if (moduleOk) colors.success else colors.onSurfaceSecondary,
                 iconTint = if (moduleOk) colors.success else colors.onSurfaceTertiary.copy(alpha = 0.35f)
             )

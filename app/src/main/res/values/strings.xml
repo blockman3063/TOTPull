@@ -222,6 +222,7 @@
     <string name="row_lsposed">LSPosed</string>
     <string name="row_lsposed_on">Ready</string>
     <string name="row_lsposed_off">Not ready</string>
+    <string name="row_lsposed_detail">%1$s API %2$d · scope: %3$d</string>
 
 
 
@@ -416,6 +417,8 @@
     <string name="app_not_installed">Not installed</string>
     <string name="app_requires_xposed">Requires Xposed</string>
     <string name="app_requires_xposed_or_root">Requires Xposed or Root</string>
+    <string name="app_not_in_scope">Not enabled in LSPosed scope</string>
+    <string name="app_not_in_scope_or_root">Not in LSPosed scope (or grant Root)</string>
     <string name="folders_empty">No folders yet</string>
     <string name="folder_new">New folder</string>
     <string name="folder_dissolve">Dissolve folder</string>
