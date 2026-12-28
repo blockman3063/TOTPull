@@ -3,12 +3,15 @@ package io.blockman.totpull.ui
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -54,15 +58,29 @@ import io.blockman.totpull.HookStatus
 import io.blockman.totpull.LocaleHelper
 import io.blockman.totpull.R
 
+private sealed class SettingsLocalConfirm {
+    data object ClearVault : SettingsLocalConfirm()
+    data class Deduplicate(val duplicateCount: Int) : SettingsLocalConfirm()
+}
+
 /**
  * Pure Compose FlClash-style Settings & status page replacing the legacy XML InfoPage.
  */
 @Composable
 fun SettingsScreen(
-    onOpenFolderManager: () -> Unit
+    onOpenFolderManager: () -> Unit,
+    scrollState: ScrollState = rememberScrollState(),
+    onRequestClearVault: (() -> Unit)? = null,
+    onRequestDeduplicate: (() -> Unit)? = null
 ) {
     val colors = FlTheme.colors
     val context = LocalContext.current
+
+    var localConfirm by remember { mutableStateOf<SettingsLocalConfirm?>(null) }
+    var displayedLocalConfirm by remember { mutableStateOf<SettingsLocalConfirm?>(null) }
+    if (localConfirm != null) {
+        displayedLocalConfirm = localConfirm
+    }
 
     // Read infoVersion so capability updates trigger recomposition.
     val infoVersion = UiBridge.infoVersion.intValue
@@ -83,16 +101,15 @@ fun SettingsScreen(
     val nextCodePreview = UiBridge.nextCodePreview.value
     val hapticFeedback = UiBridge.hapticFeedback.value
 
-    val scrollState = rememberScrollState()
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.page)
-            .verticalScroll(scrollState)
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp)
-    ) {
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.page)
+                .verticalScroll(scrollState)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp)
+        ) {
         // Page title
         BasicText(
             text = stringResource(R.string.nav_settings),
@@ -252,7 +269,18 @@ fun SettingsScreen(
             SettingsClickableRow(
                 iconRes = R.drawable.ic_tools,
                 title = stringResource(R.string.tool_deduplicate),
-                onClick = { UiBridge.host?.onDeduplicateVault() }
+                onClick = {
+                    if (onRequestDeduplicate != null) {
+                        onRequestDeduplicate()
+                    } else {
+                        val dups = CodesOrder.findDuplicateIds(UiBridge.host?.entries() ?: emptyList())
+                        if (dups.isEmpty()) {
+                            UiBridge.host?.onDeduplicateVault()
+                        } else {
+                            localConfirm = SettingsLocalConfirm.Deduplicate(dups.size)
+                        }
+                    }
+                }
             )
             FlSectionDivider()
             SettingsClickableRow(
@@ -266,7 +294,13 @@ fun SettingsScreen(
                 title = stringResource(R.string.row_clear_vault),
                 titleColor = colors.danger,
                 iconTint = colors.danger,
-                onClick = { UiBridge.host?.onClearVault() }
+                onClick = {
+                    if (onRequestClearVault != null) {
+                        onRequestClearVault()
+                    } else {
+                        localConfirm = SettingsLocalConfirm.ClearVault
+                    }
+                }
             )
         }
 
@@ -293,6 +327,55 @@ fun SettingsScreen(
         // Scroll clearance for floating FlFloatingDock
         Spacer(Modifier.height(116.dp))
         Spacer(Modifier.navigationBarsPadding())
+    }
+
+        // Fallback local FlAlertDialog when SettingsScreen is hosted standalone outside MainScreen
+        if (onRequestClearVault == null || onRequestDeduplicate == null) {
+            val titleText: String
+            val messageText: String?
+            val confirmBtnText: String
+            when (val d = displayedLocalConfirm) {
+                SettingsLocalConfirm.ClearVault -> {
+                    titleText = stringResource(R.string.clear_vault_title)
+                    messageText = stringResource(
+                        if (UiBridge.vaultReadFailed.value) {
+                            R.string.clear_vault_message_corrupted
+                        } else {
+                            R.string.clear_vault_message
+                        }
+                    )
+                    confirmBtnText = stringResource(R.string.clear_vault_confirm)
+                }
+                is SettingsLocalConfirm.Deduplicate -> {
+                    titleText = stringResource(R.string.dedup_confirm_title)
+                    messageText = stringResource(R.string.dedup_confirm_message, d.duplicateCount)
+                    confirmBtnText = stringResource(R.string.delete)
+                }
+                null -> {
+                    titleText = ""
+                    messageText = null
+                    confirmBtnText = stringResource(R.string.delete)
+                }
+            }
+            FlAlertDialog(
+                visible = localConfirm != null,
+                title = titleText,
+                message = messageText,
+                confirmText = confirmBtnText,
+                cancelText = stringResource(R.string.cancel),
+                destructive = true,
+                onConfirm = {
+                    val target = localConfirm ?: displayedLocalConfirm
+                    localConfirm = null
+                    when (target) {
+                        SettingsLocalConfirm.ClearVault -> UiBridge.host?.onClearVault()
+                        is SettingsLocalConfirm.Deduplicate -> UiBridge.host?.onDeduplicateVault()
+                        null -> Unit
+                    }
+                },
+                onDismiss = { localConfirm = null }
+            )
+        }
     }
 }
 
@@ -376,7 +459,7 @@ private fun StatusModeCard(
             val startInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .flJellyPress(interactionSource = startInteraction, pressedScale = 0.92f)
+                    .flElasticPress()
                     .clip(CircleShape)
                     .background(colors.primary)
                     .clickable(
@@ -494,7 +577,7 @@ private fun ThemeSegment(
     )
     Box(
         modifier = modifier
-            .flJellyPress(interactionSource = interactionSource, pressedScale = 0.92f)
+            .flElasticPress()
             .clip(RoundedCornerShape(FlCorners.Pill))
             .clickable(
                 interactionSource = interactionSource,
@@ -526,11 +609,32 @@ private fun SettingsSwitchRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
+    val rowBg by animateColorAsState(
+        targetValue = if (pressed) pressedOverlay else Color.Transparent,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "settingsSwitchRowBg"
+    )
+    val rowScale by animateFloatAsState(
+        targetValue = if (pressed) 1.012f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+        label = "settingsSwitchRowScale"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
-            .clickable { onCheckedChange(!checked) }
+            .graphicsLayer {
+                scaleX = rowScale
+                scaleY = rowScale
+            }
+            .background(rowBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -615,11 +719,33 @@ private fun SettingsClickableRow(
     iconTint: Color? = null
 ) {
     val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
+    val rowBg by animateColorAsState(
+        targetValue = if (pressed) pressedOverlay else Color.Transparent,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "settingsClickRowBg"
+    )
+    val rowScale by animateFloatAsState(
+        targetValue = if (pressed) 1.012f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+        label = "settingsClickRowScale"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clickable(onClick = onClick)
+            .graphicsLayer {
+                scaleX = rowScale
+                scaleY = rowScale
+            }
+            .background(rowBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

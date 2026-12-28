@@ -1,11 +1,10 @@
 package io.blockman.totpull.ui
 
 import android.content.Context
-import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -15,6 +14,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -22,12 +25,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +53,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -60,27 +66,37 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -105,12 +121,15 @@ import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.TotpGenerator
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------
@@ -147,6 +166,14 @@ private sealed class CodesSheet {
     data class ENTRY_ACTION(val entry: TotpEntry) : CodesSheet()
 }
 
+private sealed class CodesConfirmDialog {
+    data class BatchDelete(val targets: List<TotpEntry>) : CodesConfirmDialog()
+    data class SingleDelete(val entry: TotpEntry) : CodesConfirmDialog()
+    data class DissolveFolder(val folderName: String, val count: Int) : CodesConfirmDialog()
+    data class Deduplicate(val duplicateCount: Int) : CodesConfirmDialog()
+    data object ClearVault : CodesConfirmDialog()
+}
+
 private fun rowKey(row: CodesRow): String = when (row) {
     is HeaderRow -> "h:" + row.collapseKey
     is EntryRow -> "e:" + row.entry.id
@@ -173,43 +200,86 @@ fun TOTPullTheme(content: @Composable () -> Unit) {
 @Composable
 fun MainScreen() {
     val colors = FlTheme.colors
+    val scope = rememberCoroutineScope()
     val tab = UiBridge.tab.intValue
     var activeSheet by remember { mutableStateOf<CodesSheet?>(null) }
     val activeSheetState = rememberUpdatedState(activeSheet)
+    // Read only inside drawBehind / graphicsLayer / snapshotFlow so sheet animation never recomposes MainScreen.
+    val sheetCoverProgress = remember { mutableFloatStateOf(0f) }
+
+    var activeConfirm by remember { mutableStateOf<CodesConfirmDialog?>(null) }
+    val activeConfirmState = rememberUpdatedState(activeConfirm)
+    var displayedConfirm by remember { mutableStateOf<CodesConfirmDialog?>(null) }
+    if (activeConfirm != null) {
+        displayedConfirm = activeConfirm
+    }
+
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val selectedIdsState = rememberUpdatedState(selectedIds)
+    var menuExpanded by remember { mutableStateOf(false) }
+    val menuExpandedState = rememberUpdatedState(menuExpanded)
+    var menuAnimating by remember { mutableStateOf(false) }
+    var menuAnchorRect by remember { mutableStateOf<Rect?>(null) }
+
+    // Hoisted scroll states so switching tabs never loses scroll offset.
+    val codesListState = rememberLazyListState()
+    val settingsScrollState = rememberScrollState()
 
     val sheetBackProgress = remember { Animatable(0f) }
-    val infoBackProgress = remember { Animatable(0f) }
-    val infoBackExit = remember { Animatable(0f) }
-    var infoBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
-    var skipNextTabCrossfade by remember { mutableStateOf(false) }
+    val multiBackProgress = remember { Animatable(0f) }
+
+    // Unified FlClash tab transition + in-content drag_back.dart swipe-right on Settings (Tab 1).
+    val tabFraction = remember { Animatable(if (tab == 1) 1f else 0f) }
+    var isDraggingSettingsBack by remember { mutableStateOf(false) }
+    val settingsDragX = remember { Animatable(0f) }
+    var dragSettleJob by remember { mutableStateOf<Job?>(null) }
+    var dockPreviewTab by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(tab) {
         UiBridge.host?.onTabChanged(tab)
+        dockPreviewTab = null
         if (tab != 0) {
             selectedIds = emptySet()
+            menuExpanded = false
             if (activeSheet != CodesSheet.FOLDERS) {
                 activeSheet = null
             }
-            skipNextTabCrossfade = false
-            infoBackProgress.snapTo(0f)
-            infoBackExit.snapTo(0f)
-        } else {
-            if (skipNextTabCrossfade) {
-                withFrameNanos { }
-                skipNextTabCrossfade = false
+        }
+        val target = if (tab == 1) 1f else 0f
+        if (!isDraggingSettingsBack) {
+            if (abs(tabFraction.value - target) > 0.001f) {
+                tabFraction.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(dampingRatio = 0.92f, stiffness = 380f)
+                )
+            } else {
+                tabFraction.snapTo(target)
             }
-            infoBackProgress.snapTo(0f)
-            infoBackExit.snapTo(0f)
+        }
+    }
+    LaunchedEffect(selectedIds.isNotEmpty()) {
+        if (selectedIds.isNotEmpty()) {
+            menuExpanded = false
+            multiBackProgress.snapTo(0f)
+        } else {
+            delay(180)
+            if (selectedIdsState.value.isEmpty()) {
+                multiBackProgress.snapTo(0f)
+            }
+        }
+    }
+    LaunchedEffect(activeConfirm != null) {
+        if (activeConfirm != null) {
+            menuExpanded = false
         }
     }
     LaunchedEffect(activeSheet) {
         if (activeSheet != null) {
+            menuExpanded = false
             sheetBackProgress.snapTo(0f)
         } else {
-            delay(240)
-            if (activeSheetState.value == null) {
+            snapshotFlow { sheetCoverProgress.floatValue <= 0.005f }.first { it }
+            if (activeSheetState.value == null && sheetBackProgress.value != 0f) {
                 sheetBackProgress.snapTo(0f)
             }
         }
@@ -234,8 +304,8 @@ fun MainScreen() {
         }
     }
 
-    // Predictive back for open bottom sheets.
-    PredictiveBackHandler(enabled = activeSheet != null) { progressFlow ->
+    // Predictive back for open bottom sheets (do not snap sheetBackProgress to 0f until closed).
+    PredictiveBackHandler(enabled = activeSheet != null && activeConfirm == null) { progressFlow ->
         try {
             progressFlow.collect { event ->
                 sheetBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
@@ -252,35 +322,22 @@ fun MainScreen() {
         }
     }
 
-    // Predictive back for exiting multi-select mode.
-    PredictiveBackHandler(enabled = selectedIds.isNotEmpty() && activeSheet == null) { progressFlow ->
-        try {
-            progressFlow.collect { }
-            selectedIds = emptySet()
-        } catch (_: CancellationException) {
-        }
-    }
+    // Note: FlClashPopoverMenu owns its internal PredictiveBackHandler for submenus & droplet close.
+    // Note: Root tabs (Tab 0 Codes & Tab 1 Settings) intentionally register NO back callback when
+    // idle (matching FlClash HomeBackScopeContainer), keeping WindowOnBackDispatcher at Priority=-1
+    // so Android/ColorOS plays its full live TYPE_RETURN_TO_HOME shrink-to-wallpaper animation.
 
-    // Predictive back from Settings (Tab 1) back to Codes (Tab 0).
-    PredictiveBackHandler(enabled = tab == 1 && activeSheet == null) { progressFlow ->
+    // Predictive back for exiting multi-select mode.
+    PredictiveBackHandler(
+        enabled = selectedIds.isNotEmpty() && activeSheet == null && !menuExpanded && activeConfirm == null
+    ) { progressFlow ->
         try {
             progressFlow.collect { event ->
-                infoBackEdge = event.swipeEdge
-                infoBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+                multiBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
             }
-            coroutineScope {
-                launch {
-                    infoBackProgress.animateTo(1f, tween(durationMillis = 140))
-                }
-                launch {
-                    infoBackExit.animateTo(1f, tween(durationMillis = 140))
-                }
-            }
-            skipNextTabCrossfade = true
-            UiBridge.showTab(0)
+            selectedIds = emptySet()
         } catch (_: CancellationException) {
-            infoBackExit.snapTo(0f)
-            infoBackProgress.animateTo(
+            multiBackProgress.animateTo(
                 0f,
                 spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
@@ -290,17 +347,74 @@ fun MainScreen() {
         }
     }
 
+    val requestDeduplicate: () -> Unit = {
+        val dups = CodesOrder.findDuplicateIds(UiBridge.host?.entries() ?: emptyList())
+        if (dups.isEmpty()) {
+            UiBridge.host?.onDeduplicateVault()
+        } else {
+            activeConfirm = CodesConfirmDialog.Deduplicate(dups.size)
+        }
+    }
+
+    val popoverItems = rememberCodesPopoverMenuItems(
+        onOpenSheet = { activeSheet = it },
+        onRequestDeduplicate = requestDeduplicate
+    )
+
     // Root-level long-press drag gesture so dragging past the LazyColumn bounds never drops.
     val density = LocalDensity.current
+    val tabGlidePx = with(density) { 20.dp.toPx() }
+    val showCodesSlot by remember(tab) {
+        derivedStateOf { isDraggingSettingsBack || tabFraction.value < 0.999f || tab == 0 }
+    }
+    val showSettingsSlot by remember(tab) {
+        derivedStateOf { isDraggingSettingsBack || tabFraction.value > 0.001f || tab == 1 }
+    }
+    val codesOnTop = !isDraggingSettingsBack && tab == 0
+
+    fun finishSettingsDrag(shouldCommit: Boolean, widthPx: Float, vx: Float) {
+        dragSettleJob?.cancel()
+        if (shouldCommit) {
+            dockPreviewTab = 0
+            dragSettleJob = scope.launch {
+                settingsDragX.animateTo(
+                    targetValue = widthPx,
+                    animationSpec = spring(dampingRatio = 0.92f, stiffness = 360f),
+                    initialVelocity = vx.coerceAtLeast(0f)
+                )
+                tabFraction.snapTo(0f)
+                UiBridge.showTab(0)
+                isDraggingSettingsBack = false
+                dockPreviewTab = null
+                settingsDragX.snapTo(0f)
+            }
+        } else {
+            dockPreviewTab = null
+            dragSettleJob = scope.launch {
+                settingsDragX.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
+                    initialVelocity = vx
+                )
+                isDraggingSettingsBack = false
+            }
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
-            .background(colors.page)
+            .drawBehind {
+                val p = sheetCoverProgress.floatValue.coerceIn(0f, 1f)
+                drawRect(lerpColor(colors.page, Color.Black, (p * 4f).coerceIn(0f, 1f)))
+            }
             .pointerInput(Unit) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { offset ->
                         if (UiBridge.tab.intValue == 0 &&
                             activeSheetState.value == null &&
+                            activeConfirmState.value == null &&
+                            !menuExpandedState.value &&
                             selectedIdsState.value.isEmpty()
                         ) {
                             UiBridge.drag.probe(offset.x, offset.y)
@@ -317,104 +431,515 @@ fun MainScreen() {
                 )
             }
     ) {
-        // Main page content (edge-to-edge behind the floating dock)
-        Crossfade(
-            targetState = tab,
-            animationSpec = tween(durationMillis = if (skipNextTabCrossfade) 0 else 200),
-            label = "mainTab",
-            modifier = Modifier.fillMaxSize()
-        ) { currentTab ->
-            val infoProgress = infoBackProgress.value
-            val exitProgress = infoBackExit.value
-            if (currentTab == 0) {
-                CodesPage(
-                    selectedIds = selectedIds,
-                    onToggleSelect = { id ->
-                        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
-                    },
-                    onEnterMultiSelect = { id -> selectedIds = setOf(id) },
-                    onClearSelection = { selectedIds = emptySet() },
-                    onSelectAll = { allIds ->
-                        selectedIds = if (selectedIds.size == allIds.size) emptySet() else allIds
-                    },
-                    onOpenSheet = { activeSheet = it }
-                )
-            } else {
-                Box(Modifier.fillMaxSize()) {
-                    if (infoProgress > 0f || exitProgress > 0f) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    val s = 0.96f + 0.04f * infoProgress
+        // Background page + dock container stepped back via permanent FlClash SheetCover layer.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .flSheetCover { sheetCoverProgress.floatValue }
+                .background(colors.page)
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                if (showCodesSlot) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (codesOnTop) 1f else 0f)
+                            .graphicsLayer {
+                                if (isDraggingSettingsBack) {
+                                    val w = size.width.coerceAtLeast(1f)
+                                    val p = (settingsDragX.value / w).coerceIn(0f, 1f)
+                                    val s = 0.95f + 0.05f * p
                                     scaleX = s
                                     scaleY = s
+                                    translationX = 0f
+                                    alpha = 1f
+                                } else {
+                                    val curT = tabFraction.value.coerceIn(0f, 1f)
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    translationX = -tabGlidePx * curT
+                                    alpha = (1f - curT).coerceIn(0f, 1f)
                                 }
-                        ) {
-                            CodesPage(
-                                selectedIds = emptySet(),
-                                onToggleSelect = {},
-                                onEnterMultiSelect = {},
-                                onClearSelection = {},
-                                onSelectAll = {},
-                                onOpenSheet = {}
-                            )
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.22f * (1f - infoProgress)))
-                            )
-                        }
-                    }
-                    val cornerRadius = (24f * infoProgress).dp
-                    val dir = if (infoBackEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-                    val shiftPx = with(density) { (28.dp.toPx() * infoProgress + 24.dp.toPx() * exitProgress) } * dir
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val s = 1f - 0.08f * infoProgress
-                                scaleX = s
-                                scaleY = s
-                                translationX = shiftPx
-                                alpha = (1f - exitProgress).coerceIn(0f, 1f)
-                                shape = RoundedCornerShape(cornerRadius)
-                                clip = infoProgress > 0f || exitProgress > 0f
-                                shadowElevation = 18f * infoProgress * (1f - exitProgress)
                             }
                             .background(colors.page)
                     ) {
-                        SettingsScreen(
-                            onOpenFolderManager = { activeSheet = CodesSheet.FOLDERS }
+                        CodesPage(
+                            listState = codesListState,
+                            selectedIds = selectedIds,
+                            multiBackProgress = multiBackProgress.value,
+                            hideMenuAnchor = menuExpanded || menuAnimating,
+                            onMenuAnchorBoundsChanged = { menuAnchorRect = it },
+                            onOpenMenu = {
+                                if (!menuExpanded) {
+                                    menuExpanded = true
+                                }
+                            },
+                            onToggleSelect = { id ->
+                                selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+                            },
+                            onEnterMultiSelect = { id -> selectedIds = setOf(id) },
+                            onClearSelection = { selectedIds = emptySet() },
+                            onSelectAll = { allIds ->
+                                selectedIds = if (selectedIds.size == allIds.size) emptySet() else allIds
+                            },
+                            onRequestBatchDelete = { targets ->
+                                activeConfirm = CodesConfirmDialog.BatchDelete(targets)
+                            },
+                            onRequestClearVault = {
+                                activeConfirm = CodesConfirmDialog.ClearVault
+                            },
+                            onOpenSheet = { activeSheet = it }
                         )
+                        if (isDraggingSettingsBack) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .drawBehind {
+                                        val w = size.width.coerceAtLeast(1f)
+                                        val p = (settingsDragX.value / w).coerceIn(0f, 1f)
+                                        val scrimAlpha = (0.22f * (1f - p)).coerceIn(0f, 1f)
+                                        if (scrimAlpha > 0.002f) {
+                                            drawRect(Color.Black.copy(alpha = scrimAlpha))
+                                        }
+                                    }
+                            )
+                        }
+                    }
+                }
+
+                if (showSettingsSlot) {
+                    // Stationary gesture host for FlClash drag_back.dart in-content swipe-right
+                    // (x > 40.dp excludes OS edge zone; stationary bounds prevent coordinate jitter).
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (codesOnTop) 0f else 1f)
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (UiBridge.tab.intValue != 1 ||
+                                        activeSheetState.value != null ||
+                                        activeConfirmState.value != null ||
+                                        menuExpandedState.value
+                                    ) {
+                                        return@awaitEachGesture
+                                    }
+                                    val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                    val edgeExclusionPx = 40.dp.toPx()
+                                    if (down.position.x <= edgeExclusionPx ||
+                                        down.position.x >= widthPx - edgeExclusionPx
+                                    ) {
+                                        return@awaitEachGesture
+                                    }
+
+                                    val touchSlop = viewConfiguration.touchSlop
+                                    var dragStarted = false
+                                    var startX = down.position.x
+                                    val startY = down.position.y
+                                    val pointerId = down.id
+                                    val velocityTracker = VelocityTracker()
+                                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == pointerId }
+                                        if (change == null || !change.pressed) {
+                                            if (dragStarted) {
+                                                change?.consume()
+                                                val vx = velocityTracker.calculateVelocity().x
+                                                val curDx = settingsDragX.value
+                                                val cancelled = change == null
+                                                val shouldCommit = !cancelled &&
+                                                    (curDx + 0.35f * vx >= 0.38f * widthPx)
+                                                finishSettingsDrag(shouldCommit, widthPx, vx)
+                                            }
+                                            break
+                                        }
+                                        if (!dragStarted) {
+                                            if (change.isConsumed) {
+                                                break
+                                            }
+                                            val dx = change.position.x - startX
+                                            val dy = change.position.y - startY
+                                            if (abs(dy) > touchSlop && abs(dy) >= abs(dx)) {
+                                                break
+                                            }
+                                            if (dx < -touchSlop && abs(dx) > abs(dy)) {
+                                                break
+                                            }
+                                            if (dx > touchSlop && dx > abs(dy) * 1.25f) {
+                                                dragStarted = true
+                                                dragSettleJob?.cancel()
+                                                dragSettleJob = null
+                                                isDraggingSettingsBack = true
+                                                startX = change.position.x - settingsDragX.value
+                                                change.consume()
+                                                velocityTracker.addPosition(
+                                                    change.uptimeMillis,
+                                                    change.position
+                                                )
+                                            }
+                                        } else {
+                                            change.consume()
+                                            velocityTracker.addPosition(
+                                                change.uptimeMillis,
+                                                change.position
+                                            )
+                                            val rawDx = change.position.x - startX
+                                            val targetDx = if (rawDx >= 0f) {
+                                                rawDx.coerceAtMost(widthPx)
+                                            } else {
+                                                -rubberBand(-rawDx, widthPx * 0.14f)
+                                            }
+                                            dragSettleJob?.cancel()
+                                            dragSettleJob = scope.launch {
+                                                settingsDragX.animateTo(
+                                                    targetValue = targetDx,
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.90f,
+                                                        stiffness = 1400f
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    if (isDraggingSettingsBack) {
+                                        val w = size.width.coerceAtLeast(1f)
+                                        val dx = settingsDragX.value
+                                        val p = (dx / w).coerceIn(0f, 1f)
+                                        val edgeBlend = min(1f, p * 3f)
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        translationX = dx
+                                        alpha = 1f
+                                        shape = RoundedCornerShape((26f * edgeBlend).dp.toPx())
+                                        clip = dx > 0.5f
+                                        shadowElevation = 20f * edgeBlend * (1f - p)
+                                    } else {
+                                        val curT = tabFraction.value.coerceIn(0f, 1f)
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        translationX = tabGlidePx * (1f - curT)
+                                        alpha = curT
+                                        clip = false
+                                        shadowElevation = 0f
+                                    }
+                                }
+                                .background(colors.page)
+                        ) {
+                            SettingsScreen(
+                                onOpenFolderManager = { activeSheet = CodesSheet.FOLDERS },
+                                scrollState = settingsScrollState,
+                                onRequestClearVault = {
+                                    activeConfirm = CodesConfirmDialog.ClearVault
+                                },
+                                onRequestDeduplicate = requestDeduplicate
+                            )
+                        }
                     }
                 }
             }
+
+            // FlClash floating 62dp pill NavigationDock + circular primary '+' button
+            val effectiveDockTab = dockPreviewTab ?: tab
+            FlFloatingDock(
+                selectedTab = effectiveDockTab,
+                codesLabel = stringResource(R.string.nav_codes),
+                settingsLabel = stringResource(R.string.nav_settings),
+                showAdd = effectiveDockTab == 0 && selectedIds.isEmpty() && !UiBridge.drag.fabGone,
+                onSelectTab = { nextTab ->
+                    dragSettleJob?.cancel()
+                    dragSettleJob = null
+                    if (isDraggingSettingsBack) {
+                        isDraggingSettingsBack = false
+                        scope.launch { settingsDragX.snapTo(0f) }
+                    }
+                    dockPreviewTab = null
+                    UiBridge.showTab(nextTab)
+                },
+                onAdd = { activeSheet = CodesSheet.IMPORT },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+
+            // Floating drag-reorder overlay above the dock
+            DragOverlay()
+
+            // Top-right anchored FlClash liquid-droplet morph popover menu
+            FlClashPopoverMenu(
+                expanded = menuExpanded,
+                anchorRect = menuAnchorRect,
+                onDismiss = { menuExpanded = false },
+                onVisibilityChanged = { visible -> menuAnimating = visible },
+                items = popoverItems
+            )
         }
-
-        // FlClash floating 62dp pill NavigationDock + circular primary '+' button
-        FlFloatingDock(
-            selectedTab = tab,
-            codesLabel = stringResource(R.string.nav_codes),
-            settingsLabel = stringResource(R.string.nav_settings),
-            showAdd = tab == 0 && selectedIds.isEmpty() && !UiBridge.drag.fabGone,
-            onSelectTab = { UiBridge.showTab(it) },
-            onAdd = { activeSheet = CodesSheet.IMPORT },
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
-
-        // Floating drag-reorder overlay above the dock
-        DragOverlay()
 
         // FlClash bottom sheets
         CodesSheetOverlay(
             sheet = activeSheet,
             backProgress = sheetBackProgress.value,
+            coverProgressProvider = { sheetCoverProgress.floatValue },
+            onCoverProgress = { sheetCoverProgress.floatValue = it },
             onOpenSheet = { activeSheet = it },
             onDismiss = { activeSheet = null },
-            onClearSelection = { selectedIds = emptySet() }
+            onClearSelection = { selectedIds = emptySet() },
+            onRequestDissolveFolder = { name, count ->
+                activeConfirm = CodesConfirmDialog.DissolveFolder(name, count)
+            },
+            onRequestDeleteEntry = { entry ->
+                activeConfirm = CodesConfirmDialog.SingleDelete(entry)
+            },
+            onRequestDeduplicate = requestDeduplicate
+        )
+
+        // FlClash 1.20x -> 1.00x spring Alert Dialog with Predictive Back for confirmations
+        val confirmTitle: String
+        val confirmMessage: String?
+        val confirmButtonText: String
+        val confirmDestructive: Boolean
+        when (val d = displayedConfirm) {
+            is CodesConfirmDialog.BatchDelete -> {
+                confirmTitle = stringResource(R.string.action_delete_selected)
+                confirmMessage = stringResource(R.string.delete_selected_message, d.targets.size)
+                confirmButtonText = stringResource(R.string.delete)
+                confirmDestructive = true
+            }
+            is CodesConfirmDialog.SingleDelete -> {
+                confirmTitle = stringResource(R.string.delete_title)
+                confirmMessage = stringResource(R.string.delete_message, d.entry.displayName())
+                confirmButtonText = stringResource(R.string.delete)
+                confirmDestructive = true
+            }
+            is CodesConfirmDialog.DissolveFolder -> {
+                confirmTitle = stringResource(R.string.folder_dissolve)
+                confirmMessage = d.folderName + " · " + stringResource(R.string.entry_count, d.count)
+                confirmButtonText = stringResource(R.string.folder_dissolve)
+                confirmDestructive = true
+            }
+            is CodesConfirmDialog.Deduplicate -> {
+                confirmTitle = stringResource(R.string.dedup_confirm_title)
+                confirmMessage = stringResource(R.string.dedup_confirm_message, d.duplicateCount)
+                confirmButtonText = stringResource(R.string.delete)
+                confirmDestructive = true
+            }
+            CodesConfirmDialog.ClearVault -> {
+                confirmTitle = stringResource(R.string.clear_vault_title)
+                confirmMessage = stringResource(
+                    if (UiBridge.vaultReadFailed.value) {
+                        R.string.clear_vault_message_corrupted
+                    } else {
+                        R.string.clear_vault_message
+                    }
+                )
+                confirmButtonText = stringResource(R.string.clear_vault_confirm)
+                confirmDestructive = true
+            }
+            null -> {
+                confirmTitle = ""
+                confirmMessage = null
+                confirmButtonText = stringResource(R.string.delete)
+                confirmDestructive = true
+            }
+        }
+        FlAlertDialog(
+            visible = activeConfirm != null,
+            title = confirmTitle,
+            message = confirmMessage,
+            confirmText = confirmButtonText,
+            cancelText = stringResource(R.string.cancel),
+            destructive = confirmDestructive,
+            onConfirm = {
+                val target = activeConfirm ?: displayedConfirm
+                activeConfirm = null
+                when (target) {
+                    is CodesConfirmDialog.BatchDelete -> {
+                        UiBridge.host?.onBatchDelete(target.targets)
+                        selectedIds = emptySet()
+                    }
+                    is CodesConfirmDialog.SingleDelete -> {
+                        UiBridge.host?.onEntryDelete(target.entry)
+                    }
+                    is CodesConfirmDialog.DissolveFolder -> {
+                        UiBridge.host?.onDissolveFolder(target.folderName)
+                    }
+                    is CodesConfirmDialog.Deduplicate -> {
+                        UiBridge.host?.onDeduplicateVault()
+                    }
+                    CodesConfirmDialog.ClearVault -> {
+                        UiBridge.host?.onClearVault()
+                    }
+                    null -> Unit
+                }
+            },
+            onDismiss = { activeConfirm = null }
         )
     }
+}
+
+@Composable
+private fun rememberCodesPopoverMenuItems(
+    onOpenSheet: (CodesSheet) -> Unit,
+    onRequestDeduplicate: () -> Unit
+): List<FlMenuItem> {
+    val context = LocalContext.current
+    val sortMode = UiBridge.sortMode.value
+    val sortDesc = UiBridge.sortDescending.value
+    val groupMode = UiBridge.groupMode.value
+    val hideCodes = UiBridge.hideCodes.value
+    val filterActive = UiBridge.activeFilterCount() > 0
+
+    fun selectSort(mode: String) {
+        val defDesc = CodesOrder.defaultDescending(mode)
+        UiBridge.setSortMode(mode)
+        UiBridge.setSortDescending(defDesc)
+        ListPrefs.setSortMode(context, mode)
+        ListPrefs.setSortDescending(context, defDesc)
+    }
+
+    fun selectGroup(mode: String) {
+        UiBridge.setGroupMode(mode)
+        ListPrefs.setGroupMode(context, mode)
+    }
+
+    val sortSubmenu = buildList<FlMenuItem> {
+        val modes = listOf(
+            UiBridge.SORT_CUSTOM to R.string.sort_short_custom,
+            UiBridge.SORT_NAME to R.string.sort_short_name,
+            UiBridge.SORT_ACCOUNT to R.string.sort_short_account,
+            UiBridge.SORT_RECENT to R.string.sort_short_recent,
+            UiBridge.SORT_USAGE to R.string.sort_short_usage,
+            UiBridge.SORT_GROUP to R.string.sort_short_group
+        )
+        for ((mode, labelRes) in modes) {
+            add(
+                FlMenuEntry(
+                    id = "sort_$mode",
+                    label = stringResource(labelRes),
+                    iconRes = R.drawable.ic_sort,
+                    selected = sortMode == mode,
+                    onClick = { selectSort(mode) }
+                )
+            )
+        }
+        if (sortMode != UiBridge.SORT_CUSTOM) {
+            add(FlMenuDivider)
+            add(
+                FlMenuEntry(
+                    id = "sort_dir",
+                    label = if (sortDesc) {
+                        "↓ " + stringResource(R.string.sort_desc)
+                    } else {
+                        "↑ " + stringResource(R.string.sort_asc)
+                    },
+                    iconRes = R.drawable.ic_sort,
+                    onClick = {
+                        val flipped = !sortDesc
+                        UiBridge.setSortDescending(flipped)
+                        ListPrefs.setSortDescending(context, flipped)
+                    }
+                )
+            )
+            add(
+                FlMenuEntry(
+                    id = "sort_apply_custom",
+                    label = stringResource(R.string.apply_order),
+                    iconRes = R.drawable.ic_check,
+                    onClick = { UiBridge.host?.applyDisplayedOrder() }
+                )
+            )
+        }
+    }
+
+    val groupSubmenu = listOf<FlMenuItem>(
+        FlMenuEntry(
+            id = "group_source",
+            label = stringResource(R.string.group_by_source),
+            iconRes = R.drawable.ic_group,
+            selected = groupMode == UiBridge.GROUP_SOURCE,
+            onClick = { selectGroup(UiBridge.GROUP_SOURCE) }
+        ),
+        FlMenuEntry(
+            id = "group_folder",
+            label = stringResource(R.string.group_by_folder),
+            iconRes = R.drawable.ic_folder,
+            selected = groupMode == UiBridge.GROUP_FOLDER,
+            onClick = { selectGroup(UiBridge.GROUP_FOLDER) }
+        ),
+        FlMenuEntry(
+            id = "group_none",
+            label = stringResource(R.string.group_by_none),
+            iconRes = R.drawable.ic_group,
+            selected = groupMode == UiBridge.GROUP_NONE,
+            onClick = { selectGroup(UiBridge.GROUP_NONE) }
+        )
+    )
+
+    val toolsSubmenu = listOf<FlMenuItem>(
+        FlMenuEntry(
+            id = "tool_export",
+            label = stringResource(R.string.row_export),
+            iconRes = R.drawable.ic_export,
+            onClick = { UiBridge.host?.onExportAll() }
+        ),
+        FlMenuEntry(
+            id = "tool_dedup",
+            label = stringResource(R.string.tool_deduplicate),
+            iconRes = R.drawable.ic_tools,
+            onClick = onRequestDeduplicate
+        ),
+        FlMenuEntry(
+            id = "tool_folders",
+            label = stringResource(R.string.tool_manage_folders),
+            iconRes = R.drawable.ic_folder,
+            onClick = { onOpenSheet(CodesSheet.FOLDERS) }
+        )
+    )
+
+    return listOf(
+        FlMenuEntry(
+            id = "menu_sort",
+            label = stringResource(R.string.sort_sheet_title),
+            iconRes = R.drawable.ic_sort,
+            hasSubmenu = true,
+            submenu = sortSubmenu
+        ),
+        FlMenuEntry(
+            id = "menu_group",
+            label = stringResource(R.string.group_by),
+            iconRes = R.drawable.ic_group,
+            hasSubmenu = true,
+            submenu = groupSubmenu
+        ),
+        FlMenuEntry(
+            id = "menu_filter",
+            label = stringResource(R.string.filter_chip_idle),
+            iconRes = R.drawable.ic_filter,
+            selected = filterActive,
+            onClick = { onOpenSheet(CodesSheet.FILTER) }
+        ),
+        FlMenuEntry(
+            id = "menu_tools",
+            label = stringResource(R.string.vault_tools_title),
+            iconRes = R.drawable.ic_tools,
+            hasSubmenu = true,
+            submenu = toolsSubmenu
+        ),
+        FlMenuDivider,
+        FlMenuEntry(
+            id = "menu_hide_codes",
+            label = stringResource(R.string.settings_hide_codes),
+            iconRes = R.drawable.ic_eye_off,
+            selected = hideCodes,
+            onClick = { UiBridge.host?.onHideCodesChanged(!hideCodes) }
+        )
+    )
 }
 
 @Composable
@@ -495,11 +1020,18 @@ private fun DragOverlay() {
 
 @Composable
 private fun CodesPage(
+    listState: LazyListState,
     selectedIds: Set<String>,
+    multiBackProgress: Float,
+    hideMenuAnchor: Boolean,
+    onMenuAnchorBoundsChanged: (Rect) -> Unit,
+    onOpenMenu: () -> Unit,
     onToggleSelect: (String) -> Unit,
     onEnterMultiSelect: (String) -> Unit,
     onClearSelection: () -> Unit,
     onSelectAll: (Set<String>) -> Unit,
+    onRequestBatchDelete: (List<TotpEntry>) -> Unit,
+    onRequestClearVault: () -> Unit,
     onOpenSheet: (CodesSheet) -> Unit
 ) {
     val context = LocalContext.current
@@ -539,7 +1071,6 @@ private fun CodesPage(
     // Per-session map of entryId -> reveal expiry timestamp (ms) when hideCodes is on.
     var revealedUntil by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
 
-    val listState = rememberLazyListState()
     val dragVisual = UiBridge.drag
     val density = LocalDensity.current
     val handleZone = with(density) { 54.dp.toPx() }
@@ -578,6 +1109,7 @@ private fun CodesPage(
                     selectedCount = selectedIds.size,
                     allSelected = matchedEntries.isNotEmpty() &&
                         matchedEntries.all { it.id in selectedIds },
+                    backProgress = multiBackProgress,
                     onClose = onClearSelection,
                     onSelectAll = { onSelectAll(matchedEntries.mapTo(HashSet()) { it.id }) },
                     onMoveFolder = {
@@ -593,8 +1125,7 @@ private fun CodesPage(
                     },
                     onDelete = {
                         if (selectedEntries.isNotEmpty()) {
-                            UiBridge.host?.onBatchDelete(selectedEntries)
-                            onClearSelection()
+                            onRequestBatchDelete(selectedEntries)
                         }
                     }
                 )
@@ -654,10 +1185,47 @@ private fun CodesPage(
                                 }
                             )
                         }
+                        val onOpenMenuState = rememberUpdatedState(onOpenMenu)
+                        val hideMenuAnchorState = rememberUpdatedState(hideMenuAnchor)
                         FlTonalIconButton(
-                            iconRes = R.drawable.ic_tools,
+                            iconRes = R.drawable.ic_more_vert,
                             contentDescription = stringResource(R.string.vault_tools_title),
-                            onClick = { onOpenSheet(CodesSheet.VAULT_TOOLS) }
+                            onClick = {
+                                if (!hideMenuAnchorState.value) {
+                                    onOpenMenuState.value()
+                                }
+                            },
+                            size = 40.dp,
+                            modifier = Modifier
+                                .onGloballyPositioned { coords ->
+                                    val pos = coords.positionInRoot()
+                                    onMenuAnchorBoundsChanged(
+                                        Rect(
+                                            pos.x,
+                                            pos.y,
+                                            pos.x + coords.size.width,
+                                            pos.y + coords.size.height
+                                        )
+                                    )
+                                }
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(
+                                            requireUnconsumed = false,
+                                            pass = PointerEventPass.Initial
+                                        )
+                                        if (!hideMenuAnchorState.value) {
+                                            down.consume()
+                                            if (UiBridge.hapticFeedback.value) {
+                                                haptics.performHapticFeedback(
+                                                    HapticFeedbackType.TextHandleMove
+                                                )
+                                            }
+                                            onOpenMenuState.value()
+                                        }
+                                    }
+                                }
+                                .graphicsLayer { alpha = if (hideMenuAnchor) 0f else 1f }
                         )
                     }
                 }
@@ -682,7 +1250,7 @@ private fun CodesPage(
         }
 
         if (UiBridge.vaultReadFailed.value) {
-            VaultUnreadableView(onClear = { UiBridge.host?.onClearVault() })
+            VaultUnreadableView(onClear = onRequestClearVault)
         } else if (computed.isEmpty()) {
             EmptyView(
                 filtering = UiBridge.isFiltering(),
@@ -884,6 +1452,7 @@ private fun CodesPage(
                                     isFloating = false,
                                     inMultiSelect = inMultiSelect,
                                     isSelected = entry.id in selectedIds,
+                                    multiBackProgress = multiBackProgress,
                                     isRevealed = isRevealed,
                                     onBodyClick = {
                                         if (inMultiSelect) {
@@ -935,6 +1504,7 @@ private fun CodesPage(
 private fun MultiSelectHeaderBar(
     selectedCount: Int,
     allSelected: Boolean,
+    backProgress: Float,
     onClose: () -> Unit,
     onSelectAll: () -> Unit,
     onMoveFolder: () -> Unit,
@@ -942,10 +1512,17 @@ private fun MultiSelectHeaderBar(
     onDelete: () -> Unit
 ) {
     val colors = FlTheme.colors
+    val p = backProgress.coerceIn(0f, 1f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp)
+            .graphicsLayer {
+                alpha = 1f - 0.55f * p
+                val s = 1f - 0.05f * p
+                scaleX = s
+                scaleY = s
+            }
             .clip(RoundedCornerShape(FlCorners.Section))
             .background(colors.card)
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -991,10 +1568,11 @@ private fun MultiSelectHeaderBar(
         )
         Spacer(Modifier.width(4.dp))
         val deleteInteraction = remember { MutableInteractionSource() }
+        val deleteDesc = stringResource(R.string.action_delete_selected)
         Box(
             modifier = Modifier
                 .size(38.dp)
-                .flJellyPress(interactionSource = deleteInteraction, pressedScale = 0.90f)
+                .flElasticPress()
                 .clip(CircleShape)
                 .background(colors.dangerContainer)
                 .clickable(
@@ -1002,12 +1580,12 @@ private fun MultiSelectHeaderBar(
                     indication = null,
                     onClick = onDelete
                 )
-                .semantics { contentDescription = "" },
+                .semantics { contentDescription = deleteDesc },
             contentAlignment = Alignment.Center
         ) {
             Image(
                 painter = painterResource(R.drawable.ic_delete),
-                contentDescription = stringResource(R.string.action_delete_selected),
+                contentDescription = null,
                 colorFilter = ColorFilter.tint(colors.danger),
                 modifier = Modifier.size(18.dp)
             )
@@ -1052,9 +1630,14 @@ private fun PendingProbeBanner(
                 letterSpacing = 0.sp
             ),
             modifier = Modifier
+                .flElasticPress()
                 .clip(RoundedCornerShape(FlCorners.Pill))
                 .background(colors.warning.copy(alpha = 0.16f))
-                .clickable(onClick = onCancel)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onCancel
+                )
                 .padding(horizontal = 12.dp, vertical = 5.dp)
         )
     }
@@ -1282,8 +1865,12 @@ private fun SearchCapsule() {
             Box(
                 modifier = Modifier
                     .size(32.dp)
+                    .flElasticPress()
                     .clip(CircleShape)
-                    .clickable { UiBridge.query.value = "" }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { UiBridge.query.value = "" }
                     .semantics { contentDescription = clearDesc },
                 contentAlignment = Alignment.Center
             ) {
@@ -1418,9 +2005,14 @@ private fun ActiveFilterPill(label: String, onRemove: () -> Unit) {
     val colors = FlTheme.colors
     Row(
         modifier = Modifier
+            .flElasticPress()
             .clip(RoundedCornerShape(FlCorners.Pill))
             .background(colors.primaryContainer)
-            .clickable(onClick = onRemove)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onRemove
+            )
             .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1481,9 +2073,14 @@ private fun SortStatusBanner(
                 letterSpacing = 0.sp
             ),
             modifier = Modifier
+                .flElasticPress()
                 .clip(RoundedCornerShape(FlCorners.Pill))
                 .background(colors.primary)
-                .clickable(onClick = onSaveOrder)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onSaveOrder
+                )
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         )
         Spacer(Modifier.width(6.dp))
@@ -1496,8 +2093,13 @@ private fun SortStatusBanner(
                 letterSpacing = 0.sp
             ),
             modifier = Modifier
+                .flElasticPress()
                 .clip(RoundedCornerShape(FlCorners.Pill))
-                .clickable(onClick = onSwitchCustom)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onSwitchCustom
+                )
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
@@ -1536,29 +2138,45 @@ private fun typeFilterLabel(context: Context, type: String): String = when (type
 private fun CodesSheetOverlay(
     sheet: CodesSheet?,
     backProgress: Float,
+    coverProgressProvider: () -> Float,
+    onCoverProgress: (Float) -> Unit,
     onOpenSheet: (CodesSheet) -> Unit,
     onDismiss: () -> Unit,
-    onClearSelection: () -> Unit
+    onClearSelection: () -> Unit,
+    onRequestDissolveFolder: (String, Int) -> Unit,
+    onRequestDeleteEntry: (TotpEntry) -> Unit,
+    onRequestDeduplicate: () -> Unit
 ) {
-    var lastSheet by remember { mutableStateOf(sheet) }
+    var displayedSheet by remember { mutableStateOf<CodesSheet?>(null) }
     if (sheet != null) {
-        lastSheet = sheet
+        displayedSheet = sheet
+    }
+    LaunchedEffect(sheet) {
+        if (sheet == null) {
+            snapshotFlow { coverProgressProvider() <= 0.005f }.first { it }
+            displayedSheet = null
+        }
     }
     FlSheetContainer(
         visible = sheet != null,
         backProgress = backProgress,
-        onDismiss = onDismiss
+        onDismiss = onDismiss,
+        onCoverProgress = onCoverProgress
     ) {
-        when (val s = lastSheet) {
+        when (val s = displayedSheet) {
             CodesSheet.SORT -> SortSheetContent(onDismiss)
             CodesSheet.GROUP -> GroupSheetContent(onDismiss)
             CodesSheet.FILTER -> FilterSheetContent(onDismiss)
             CodesSheet.IMPORT -> ImportSheetContent(onDismiss)
             CodesSheet.VAULT_TOOLS -> VaultToolsSheetContent(
                 onOpenFolders = { onOpenSheet(CodesSheet.FOLDERS) },
+                onRequestDeduplicate = onRequestDeduplicate,
                 onDismiss = onDismiss
             )
-            CodesSheet.FOLDERS -> FoldersSheetContent(onDismiss)
+            CodesSheet.FOLDERS -> FoldersSheetContent(
+                onRequestDissolveFolder = onRequestDissolveFolder,
+                onDismiss = onDismiss
+            )
             is CodesSheet.MOVE_FOLDER -> MoveFolderSheetContent(
                 targets = s.targets,
                 onDone = {
@@ -1569,6 +2187,7 @@ private fun CodesSheetOverlay(
             is CodesSheet.ENTRY_ACTION -> EntryActionSheetContent(
                 entry = s.entry,
                 onMoveFolder = { onOpenSheet(CodesSheet.MOVE_FOLDER(listOf(s.entry))) },
+                onRequestDeleteEntry = onRequestDeleteEntry,
                 onDismiss = onDismiss
             )
             null -> Unit
@@ -1671,9 +2290,13 @@ private fun SortSheetContent(onDismiss: () -> Unit) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 6.dp)
+                    .flElasticPress(maxGrowth = 0.035f)
                     .clip(RoundedCornerShape(FlCorners.Card))
                     .background(colors.primaryContainer)
-                    .clickable {
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
                         UiBridge.host?.applyDisplayedOrder()
                         onDismiss()
                     }
@@ -2050,11 +2673,33 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
             ) {
                 targets.forEachIndexed { idx, target ->
                     if (idx > 0) FlSectionDivider()
+                    val targetInteraction = remember { MutableInteractionSource() }
+                    val targetPressed by targetInteraction.collectIsPressedAsState()
+                    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
+                    val targetBg by animateColorAsState(
+                        targetValue = if (targetPressed && target.installed) pressedOverlay else Color.Transparent,
+                        animationSpec = tween(durationMillis = if (targetPressed) 80 else 200),
+                        label = "importTargetBg"
+                    )
+                    val targetScale by animateFloatAsState(
+                        targetValue = if (targetPressed && target.installed) 1.012f else 1f,
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                        label = "importTargetScale"
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .graphicsLayer {
+                                scaleX = targetScale
+                                scaleY = targetScale
+                            }
+                            .background(targetBg)
                             .alpha(if (target.installed) 1f else 0.50f)
-                            .clickable(enabled = target.installed) {
+                            .clickable(
+                                enabled = target.installed,
+                                interactionSource = targetInteraction,
+                                indication = null
+                            ) {
                                 onDismiss()
                                 UiBridge.host?.onImportFromApp(target.packageName)
                             }
@@ -2123,12 +2768,24 @@ private fun ImportActionTile(
     modifier: Modifier = Modifier
 ) {
     val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val tileBg by animateColorAsState(
+        targetValue = if (pressed) colors.inset else colors.block,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "importTileBg"
+    )
     Row(
         modifier = modifier
             .heightIn(min = 52.dp)
+            .flElasticPress(maxGrowth = 0.05f)
             .clip(RoundedCornerShape(FlCorners.Card))
-            .background(colors.block)
-            .clickable(onClick = onClick)
+            .background(tileBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2156,6 +2813,7 @@ private fun ImportActionTile(
 @Composable
 private fun VaultToolsSheetContent(
     onOpenFolders: () -> Unit,
+    onRequestDeduplicate: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = FlTheme.colors
@@ -2188,7 +2846,7 @@ private fun VaultToolsSheetContent(
             label = stringResource(R.string.tool_deduplicate),
             onClick = {
                 onDismiss()
-                UiBridge.host?.onDeduplicateVault()
+                onRequestDeduplicate()
             }
         )
         SheetActionRow(
@@ -2200,7 +2858,10 @@ private fun VaultToolsSheetContent(
 }
 
 @Composable
-private fun FoldersSheetContent(onDismiss: () -> Unit) {
+private fun FoldersSheetContent(
+    onRequestDissolveFolder: (String, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
     val colors = FlTheme.colors
     UiBridge.dataVersion.intValue
     val entries = (UiBridge.host?.entries() ?: emptyList()).filter { it.isSupported() }
@@ -2247,12 +2908,31 @@ private fun FoldersSheetContent(onDismiss: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 for ((name, count) in folders) {
+                    val folderInteraction = remember { MutableInteractionSource() }
+                    val folderPressed by folderInteraction.collectIsPressedAsState()
+                    val folderBg by animateColorAsState(
+                        targetValue = if (folderPressed) colors.inset else colors.block,
+                        animationSpec = tween(durationMillis = if (folderPressed) 80 else 200),
+                        label = "folderRowBg"
+                    )
+                    val folderScale by animateFloatAsState(
+                        targetValue = if (folderPressed) 1.014f else 1f,
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                        label = "folderRowScale"
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .graphicsLayer {
+                                scaleX = folderScale
+                                scaleY = folderScale
+                            }
                             .clip(RoundedCornerShape(FlCorners.Card))
-                            .background(colors.block)
-                            .clickable {
+                            .background(folderBg)
+                            .clickable(
+                                interactionSource = folderInteraction,
+                                indication = null
+                            ) {
                                 onDismiss()
                                 UiBridge.host?.onFolderEdit(name)
                             }
@@ -2296,9 +2976,13 @@ private fun FoldersSheetContent(onDismiss: () -> Unit) {
                                 letterSpacing = 0.sp
                             ),
                             modifier = Modifier
+                                .flElasticPress()
                                 .clip(RoundedCornerShape(FlCorners.Pill))
                                 .background(colors.dangerContainer)
-                                .clickable { UiBridge.host?.onDissolveFolder(name) }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { onRequestDissolveFolder(name, count) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
@@ -2422,6 +3106,7 @@ private fun MoveFolderSheetContent(
 private fun EntryActionSheetContent(
     entry: TotpEntry,
     onMoveFolder: () -> Unit,
+    onRequestDeleteEntry: (TotpEntry) -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = FlTheme.colors
@@ -2545,7 +3230,7 @@ private fun EntryActionSheetContent(
             danger = true,
             onClick = {
                 onDismiss()
-                UiBridge.host?.onEntryDelete(entry)
+                onRequestDeleteEntry(entry)
             }
         )
     }
@@ -2561,11 +3246,39 @@ private fun SheetActionRow(
     val colors = FlTheme.colors
     val tint = if (danger) colors.danger else colors.onSurface
     val iconTint = if (danger) colors.danger else colors.onSurfaceSecondary
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressedOverlay = if (danger) {
+        colors.danger.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
+    } else if (colors.isDark) {
+        Color(0x26FFFFFF)
+    } else {
+        Color(0x14000000)
+    }
+    val rowBg by animateColorAsState(
+        targetValue = if (pressed) pressedOverlay else Color.Transparent,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "sheetActionRowBg"
+    )
+    val rowScale by animateFloatAsState(
+        targetValue = if (pressed) 1.015f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+        label = "sheetActionRowScale"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = rowScale
+                scaleY = rowScale
+            }
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .background(rowBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2618,12 +3331,34 @@ private fun SheetOptionRow(
 ) {
     val colors = FlTheme.colors
     val shape = RoundedCornerShape(14.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressedOverlay = if (colors.isDark) Color(0x26FFFFFF) else Color(0x14000000)
+    val baseBg = if (selected) colors.primaryContainer else Color.Transparent
+    val rowBg by animateColorAsState(
+        targetValue = if (pressed && !selected) pressedOverlay else baseBg,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "sheetOptionRowBg"
+    )
+    val rowScale by animateFloatAsState(
+        targetValue = if (pressed) 1.015f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+        label = "sheetOptionRowScale"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = rowScale
+                scaleY = rowScale
+            }
             .clip(shape)
-            .background(if (selected) colors.primaryContainer else Color.Transparent)
-            .clickable(onClick = onClick)
+            .background(rowBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2752,6 +3487,11 @@ private fun toggleCollapse(key: String) {
     }
 }
 
+private data class CodeTransitionState(
+    val display: String,
+    val hidden: Boolean
+)
+
 @Composable
 private fun EntryCard(
     entry: TotpEntry,
@@ -2760,6 +3500,7 @@ private fun EntryCard(
     isFloating: Boolean = false,
     inMultiSelect: Boolean,
     isSelected: Boolean,
+    multiBackProgress: Float = 0f,
     isRevealed: Boolean,
     onBodyClick: () -> Unit,
     onBodyLongClick: () -> Unit,
@@ -2768,23 +3509,30 @@ private fun EntryCard(
     val colors = FlTheme.colors
     val itemKey = "e:" + entry.id
     val dragging = dragVisual.activeKey == itemKey
+    val multiExitP = if (inMultiSelect) multiBackProgress.coerceIn(0f, 1f) else 0f
 
     val settle = remember { Animatable(Float.NaN) }
     val pressInteraction = remember { MutableInteractionSource() }
+    val isPressed by pressInteraction.collectIsPressedAsState()
     val pressScale = remember { Animatable(1f) }
     LaunchedEffect(pressInteraction) {
         pressInteraction.interactions.collect { interaction ->
             when (interaction) {
                 is PressInteraction.Press ->
-                    pressScale.animateTo(0.97f, tween(95))
+                    pressScale.animateTo(
+                        1.018f,
+                        spring(dampingRatio = 0.60f, stiffness = 360f)
+                    )
                 is PressInteraction.Release -> {
-                    pressScale.animateTo(1.02f, tween(120))
+                    if (pressScale.value < 1.015f) {
+                        pressScale.animateTo(
+                            1.018f,
+                            spring(dampingRatio = 1f, stiffness = 560f)
+                        )
+                    }
                     pressScale.animateTo(
                         1f,
-                        spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
+                        spring(dampingRatio = 0.60f, stiffness = 320f)
                     )
                 }
                 is PressInteraction.Cancel ->
@@ -2814,18 +3562,31 @@ private fun EntryCard(
     }
 
     val copied = UiBridge.copiedId.value == entry.id
+    val copiedAlpha by animateFloatAsState(
+        targetValue = if (copied) 1f else 0f,
+        animationSpec = tween(200),
+        label = "copiedAlpha"
+    )
+    val selectedMix = if (isSelected) (1f - 0.65f * multiExitP).coerceIn(0f, 1f) else 0f
+    val selectedTint = lerpColor(
+        colors.card,
+        colors.primaryContainer,
+        if (colors.isDark) 0.55f else 0.72f
+    )
     val cardBg by animateColorAsState(
         targetValue = if (isSelected) {
-            colors.primaryContainer.copy(alpha = if (colors.isDark) 0.55f else 0.72f)
+            lerpColor(colors.card, selectedTint, selectedMix)
+        } else if (isPressed) {
+            colors.block
         } else {
             colors.card
         },
-        animationSpec = tween(200),
+        animationSpec = tween(if (isPressed) 80 else 200),
         label = "cardBg"
     )
     val highlightBorder by animateColorAsState(
         targetValue = when {
-            isSelected -> colors.primary
+            isSelected -> colors.primary.copy(alpha = selectedMix)
             copied -> colors.primary.copy(alpha = 0.65f)
             else -> Color.Transparent
         },
@@ -2842,6 +3603,27 @@ private fun EntryCard(
     val isTimed = entry.isSupported() && !entry.isHotp()
     val seconds = if (isTimed) TotpGenerator.secondsLeft(effectivePeriod, now) else 0L
     val urgent = isTimed && seconds <= 5 && effectivePeriod > 5
+
+    val hidden = !isRevealed
+    val raw = if (entry.isSupported() && !hidden) TotpGenerator.generateAt(entry, now) else ""
+    val display = when {
+        hidden -> if (entry.isSteam()) "•••••" else if (entry.digits == 8) "•••• ••••" else "••• •••"
+        raw.isEmpty() -> "----"
+        else -> TotpGenerator.format(raw, entry.isSteam())
+    }
+    val showNextCode = UiBridge.nextCodePreview.value && isTimed && !hidden
+    val nextHighlight = isTimed && seconds <= 10 && effectivePeriod > 10
+    val nextRaw = if (showNextCode) TotpGenerator.generateNext(entry, now) else ""
+    val nextFormatted = if (nextRaw.isNotEmpty()) {
+        TotpGenerator.format(nextRaw, entry.isSteam())
+    } else {
+        ""
+    }
+    val nextCodeColor by animateColorAsState(
+        targetValue = if (nextHighlight) colors.primary else colors.onSurfaceTertiary,
+        animationSpec = tween(250),
+        label = "nextCodeColor"
+    )
 
     Column(
         modifier = Modifier
@@ -2877,12 +3659,16 @@ private fun EntryCard(
                 }
             )
     ) {
+        // 3x3 Nine-Grid:
+        // | Name            | Name               | DragHandle |
+        // | Account & Meta  | Verification Code  | DragHandle |
+        // | Account & Meta  | Countdown & Next   | DragHandle |
         Row(
             Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
         ) {
-            Row(
+            Column(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -2892,19 +3678,25 @@ private fun EntryCard(
                         enabled = !dragging,
                         onClick = onBodyClick,
                         onLongClick = onBodyLongClick
-                    ),
-                verticalAlignment = Alignment.CenterVertically
+                    )
+                    .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .padding(start = 12.dp)
-                        .align(Alignment.CenterVertically)
+                // Row 1 (Cols 1 + 2 full width, pinned Top-Left): Name (+ optional compact multi-select / pin)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (inMultiSelect) {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .size(20.dp)
+                                .graphicsLayer {
+                                    alpha = (1f - 0.85f * multiExitP).coerceIn(0f, 1f)
+                                    val s = 1f - 0.14f * multiExitP
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(if (isSelected) colors.primary else colors.block),
                             contentAlignment = Alignment.Center
                         ) {
@@ -2913,140 +3705,143 @@ private fun EntryCard(
                                     painter = painterResource(R.drawable.ic_check),
                                     contentDescription = null,
                                     colorFilter = ColorFilter.tint(colors.onPrimary),
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                             }
                         }
-                    } else {
-                        IssuerBadge(entry = entry, dark = colors.isDark)
+                        Spacer(Modifier.width(8.dp))
                     }
-                }
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .padding(start = 11.dp, end = 8.dp, top = 12.dp, bottom = 10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (entry.pinned) {
-                            Image(
-                                painter = painterResource(R.drawable.ic_pin),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(colors.primary),
-                                modifier = Modifier
-                                    .size(13.dp)
-                                    .padding(end = 3.dp)
-                            )
-                        }
-                        BasicText(
-                            text = entry.displayName(),
-                            style = TextStyle(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                                letterSpacing = 0.sp
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    if (entry.pinned) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_pin),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.primary),
+                            modifier = Modifier.size(13.dp)
                         )
+                        Spacer(Modifier.width(4.dp))
                     }
-                    val account = entry.displayAccount()
-                    if (account.isNotEmpty() && account != entry.displayName()) {
-                        Spacer(Modifier.height(1.dp))
-                        BasicText(
-                            text = account,
-                            style = TextStyle(
-                                fontSize = 12.5.sp,
-                                color = colors.onSurfaceSecondary,
-                                letterSpacing = 0.sp
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
                     BasicText(
-                        text = metaLine(entry, UiBridge.groupMode.value),
+                        text = entry.displayName(),
                         style = TextStyle(
-                            fontSize = 11.sp,
-                            color = colors.onSurfaceTertiary,
+                            fontSize = 15.5.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
                             letterSpacing = 0.sp
                         ),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
-                Column(
-                    modifier = Modifier
-                        .widthIn(min = 96.dp)
-                        .padding(end = 2.dp, top = 10.dp, bottom = 10.dp),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.Center
+
+                Spacer(Modifier.height(6.dp))
+
+                // Rows 2 + 3: Col 1 (Account & Meta) | Col 2 (Code + Countdown/Next-Code)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom
                 ) {
-                    val hidden = !isRevealed
-                    val raw = if (entry.isSupported() && !hidden) TotpGenerator.generateAt(entry, now) else ""
-                    val display = when {
-                        hidden -> if (entry.isSteam()) "•••••" else if (entry.digits == 8) "•••• ••••" else "••• •••"
-                        raw.isEmpty() -> "----"
-                        else -> TotpGenerator.format(raw, entry.isSteam())
-                    }
-                    val showNextCode = UiBridge.nextCodePreview.value && isTimed && !hidden
-                    val nextHighlight = isTimed && seconds <= 10 && effectivePeriod > 10
-                    val nextRaw = if (showNextCode) TotpGenerator.generateNext(entry, now) else ""
-                    val nextFormatted = if (nextRaw.isNotEmpty()) {
-                        TotpGenerator.format(nextRaw, entry.isSteam())
-                    } else {
-                        ""
-                    }
-                    val nextCodeColor by animateColorAsState(
-                        targetValue = if (nextHighlight) colors.primary else colors.onSurfaceTertiary,
-                        animationSpec = tween(250),
-                        label = "nextCodeColor"
-                    )
-                    BasicText(
-                        text = display,
-                        style = TextStyle(
-                            fontSize = codeFontSize(display.length),
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            letterSpacing = if (display.length <= 7) 0.6.sp else 0.2.sp,
-                            color = if (hidden) colors.onSurfaceTertiary else codeColor,
-                            textAlign = TextAlign.End
-                        ),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Box(
-                        modifier = Modifier.height(18.dp),
-                        contentAlignment = Alignment.CenterEnd
+                    // Col 1 (Rows 2 + 3 left): Account/Note + Meta
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp)
                     ) {
-                        Crossfade(
-                            targetState = copied,
-                            animationSpec = tween(220),
-                            label = "copiedBadge"
-                        ) { isCopied ->
+                        val account = entry.displayAccount()
+                        val subtitleText = when {
+                            account.isNotEmpty() && account != entry.displayName() -> account
+                            !entry.note.isNullOrBlank() -> entry.note.trim()
+                            else -> ""
+                        }
+                        if (subtitleText.isNotEmpty()) {
+                            BasicText(
+                                text = subtitleText,
+                                style = TextStyle(
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = colors.onSurfaceSecondary,
+                                    letterSpacing = 0.sp
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                        }
+                        BasicText(
+                            text = metaLine(entry, UiBridge.groupMode.value),
+                            style = TextStyle(
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = colors.onSurfaceTertiary,
+                                letterSpacing = 0.sp
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // Col 2 (Rows 2 + 3 middle-right): Current Code + Countdown/Next-Code/Copied
+                    Column(horizontalAlignment = Alignment.End) {
+                        key(entry.id) {
+                            AnimatedContent(
+                                targetState = CodeTransitionState(display, hidden),
+                                contentAlignment = Alignment.CenterEnd,
+                                transitionSpec = {
+                                    if (initialState.hidden != targetState.hidden) {
+                                        (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.94f)) togetherWith
+                                            (fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.94f))
+                                    } else {
+                                        (slideInVertically(
+                                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f),
+                                            initialOffsetY = { it * 65 / 100 }
+                                        ) + scaleIn(
+                                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f),
+                                            initialScale = 0.78f
+                                        ) + fadeIn(tween(240))) togetherWith
+                                            (slideOutVertically(
+                                                animationSpec = tween(240),
+                                                targetOffsetY = { -it * 55 / 100 }
+                                            ) + fadeOut(tween(220)) + scaleOut(
+                                                animationSpec = tween(240),
+                                                targetScale = 0.92f
+                                            ))
+                                    } using SizeTransform(clip = false)
+                                },
+                                label = "mainCodeTransition"
+                            ) { state ->
+                                BasicText(
+                                    text = state.display,
+                                    style = TextStyle(
+                                        fontSize = codeFontSize(state.display.length),
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontFeatureSettings = "tnum",
+                                        letterSpacing = if (state.display.length <= 7) 0.6.sp else 0.2.sp,
+                                        color = if (state.hidden) colors.onSurfaceTertiary else codeColor,
+                                        textAlign = TextAlign.End
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(3.dp))
+
+                        // Row 3 right: single CenterEnd Box with dual graphicsLayer cross-blend (zero width-collapse jump!)
+                        Box(
+                            modifier = Modifier.height(18.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
                             Box(
-                                modifier = Modifier.height(18.dp),
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = 1f - copiedAlpha
+                                    translationY = -4.dp.toPx() * copiedAlpha
+                                },
                                 contentAlignment = Alignment.CenterEnd
                             ) {
-                                if (isCopied) {
-                                    BasicText(
-                                        text = stringResource(R.string.copied_badge),
-                                        style = TextStyle(
-                                            fontSize = 10.5.sp,
-                                            lineHeight = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.onPrimaryContainer,
-                                            letterSpacing = 0.sp
-                                        ),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(FlCorners.Pill))
-                                            .background(colors.primaryContainer)
-                                            .padding(horizontal = 7.dp, vertical = 1.dp)
-                                    )
-                                } else if (hidden) {
+                                if (hidden) {
                                     BasicText(
                                         text = stringResource(R.string.tap_to_reveal),
                                         style = TextStyle(
@@ -3089,33 +3884,100 @@ private fun EntryCard(
                                                 maxLines = 1,
                                                 softWrap = false
                                             )
-                                            BasicText(
-                                                text = nextFormatted,
-                                                style = TextStyle(
-                                                    fontSize = 11.5.sp,
-                                                    lineHeight = 15.sp,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontWeight = if (nextHighlight) FontWeight.SemiBold else FontWeight.Medium,
-                                                    fontFeatureSettings = "tnum",
-                                                    color = nextCodeColor,
-                                                    letterSpacing = 0.2.sp
-                                                ),
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
+                                            key(entry.id) {
+                                                AnimatedContent(
+                                                    targetState = nextFormatted,
+                                                    contentAlignment = Alignment.CenterEnd,
+                                                    transitionSpec = {
+                                                        (slideInVertically(
+                                                            animationSpec = spring(
+                                                                dampingRatio = 0.86f,
+                                                                stiffness = 360f
+                                                            ),
+                                                            initialOffsetY = { it * 75 / 100 }
+                                                        ) + fadeIn(tween(260, delayMillis = 50))) togetherWith
+                                                            (slideOutVertically(
+                                                                animationSpec = tween(240),
+                                                                targetOffsetY = { -it * 90 / 100 }
+                                                            ) + scaleOut(
+                                                                animationSpec = tween(240),
+                                                                targetScale = 1.18f
+                                                            ) + fadeOut(tween(200))) using SizeTransform(clip = false)
+                                                    },
+                                                    label = "nextCodeTransition"
+                                                ) { animatedNext ->
+                                                    BasicText(
+                                                        text = animatedNext,
+                                                        style = TextStyle(
+                                                            fontSize = 11.5.sp,
+                                                            lineHeight = 15.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            fontWeight = if (nextHighlight) FontWeight.SemiBold else FontWeight.Medium,
+                                                            fontFeatureSettings = "tnum",
+                                                            color = nextCodeColor,
+                                                            letterSpacing = 0.2.sp
+                                                        ),
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
+                                } else if (entry.isHotp()) {
+                                    BasicText(
+                                        text = "#${entry.counter}",
+                                        style = TextStyle(
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 15.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Medium,
+                                            fontFeatureSettings = "tnum",
+                                            color = colors.onSurfaceTertiary,
+                                            letterSpacing = 0.sp
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
+                            }
+
+                            if (copiedAlpha > 0.01f) {
+                                BasicText(
+                                    text = stringResource(R.string.copied_badge),
+                                    style = TextStyle(
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onPrimaryContainer,
+                                        letterSpacing = 0.sp
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .graphicsLayer {
+                                            alpha = copiedAlpha
+                                            val s = 0.90f + 0.10f * copiedAlpha
+                                            scaleX = s
+                                            scaleY = s
+                                            transformOrigin = TransformOrigin(1f, 0.5f)
+                                        }
+                                        .clip(RoundedCornerShape(FlCorners.Pill))
+                                        .background(colors.primaryContainer)
+                                        .padding(horizontal = 7.dp, vertical = 1.dp)
+                                )
                             }
                         }
                     }
                 }
             }
+
+            // Col 3 (Rows 1-3 full height): Drag/Action handle
             DragHandle(
                 entry = entry,
                 reorderEnabled = UiBridge.sortMode.value == UiBridge.SORT_CUSTOM && !inMultiSelect,
                 onTap = onHandleTap,
-                modifier = Modifier.width(40.dp).fillMaxHeight()
+                modifier = Modifier.width(42.dp).fillMaxHeight()
             )
         }
         if (isTimed) {
@@ -3133,7 +3995,10 @@ private fun SmoothCountdownBar(entry: TotpEntry, effectivePeriod: Int, now: Long
     val animated = remember(entry.id) { Animatable(targetProgress) }
     LaunchedEffect(targetProgress) {
         if (targetProgress > animated.value + 0.05f) {
-            animated.snapTo(targetProgress)
+            animated.animateTo(
+                targetValue = targetProgress,
+                animationSpec = tween(durationMillis = 260)
+            )
         } else {
             animated.animateTo(
                 targetValue = targetProgress,
@@ -3251,28 +4116,43 @@ private fun DragHandle(
         modifier = modifier
             .semantics { contentDescription = description }
             .pointerInput(entry.id) {
+                val slop = viewConfiguration.touchSlop
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        if (UiBridge.drag.activeKey != null) {
+                        if (UiBridge.drag.activeKey != null || UiBridge.drag.settling) {
                             continue
                         }
+                        val downPos = down.position
                         val tapped = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                            var up = false
+                            var validTap = false
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id }
-                                when {
-                                    change == null || !change.pressed -> {
-                                        up = true
-                                        break
-                                    }
-                                    change.isConsumed -> break
+                                if (UiBridge.drag.activeKey != null || UiBridge.drag.settling) {
+                                    break
+                                }
+                                if (change == null) {
+                                    break
+                                }
+                                val pos = change.position
+                                val outOfBounds = pos.x < 0f || pos.x > size.width.toFloat() ||
+                                    pos.y < 0f || pos.y > size.height.toFloat()
+                                val movedTooFar = (pos - downPos).getDistance() > slop
+                                if (change.isConsumed || outOfBounds || movedTooFar) {
+                                    break
+                                }
+                                if (!change.pressed) {
+                                    validTap = true
+                                    break
                                 }
                             }
-                            up
+                            validTap
                         }
-                        if (tapped == true) {
+                        if (tapped == true &&
+                            UiBridge.drag.activeKey == null &&
+                            !UiBridge.drag.settling
+                        ) {
                             onTapState.value()
                         }
                     }
@@ -3342,7 +4222,7 @@ private fun VaultUnreadableView(onClear: () -> Unit) {
                 letterSpacing = 0.sp
             ),
             modifier = Modifier
-                .flJellyPress(interactionSource = clearInteraction, pressedScale = 0.92f)
+                .flElasticPress()
                 .clip(RoundedCornerShape(FlCorners.Pill))
                 .background(colors.danger)
                 .clickable(

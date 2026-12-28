@@ -17,7 +17,10 @@ import android.widget.ArrayAdapter;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.BackEventCompat;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.ViewTreeOnBackPressedDispatcherOwner;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -75,6 +78,34 @@ public class EditEntryActivity extends AppCompatActivity {
     private TextView _delete;
 
     private String _initialSnapshot = "";
+    private final OnBackPressedCallback _backCallback = new OnBackPressedCallback(false) {
+        @Override
+        public void handleOnBackProgressed(@NonNull BackEventCompat backEvent) {
+            View root = findViewById(android.R.id.content);
+            if (root == null) {
+                return;
+            }
+            float progress = Math.max(0f, Math.min(1f, backEvent.getProgress()));
+            float scale = 1f - 0.04f * progress;
+            float dir = backEvent.getSwipeEdge() == BackEventCompat.EDGE_LEFT ? 1f : -1f;
+            float shiftPx = 18f * getResources().getDisplayMetrics().density * progress * dir;
+            root.animate().cancel();
+            root.setScaleX(scale);
+            root.setScaleY(scale);
+            root.setTranslationX(shiftPx);
+        }
+
+        @Override
+        public void handleOnBackCancelled() {
+            resetPredictiveBackVisual();
+        }
+
+        @Override
+        public void handleOnBackPressed() {
+            resetPredictiveBackVisual();
+            handleExit();
+        }
+    };
     private final Handler _previewHandler = new Handler(Looper.getMainLooper());
     private final Runnable _previewTicker = new Runnable() {
         @Override
@@ -88,6 +119,7 @@ public class EditEntryActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_edit);
+        ViewTreeOnBackPressedDispatcherOwner.set(getWindow().getDecorView(), this);
 
         _store = new TotpStore(this);
         _entries = _store.load();
@@ -121,7 +153,9 @@ public class EditEntryActivity extends AppCompatActivity {
 
         populate();
         _initialSnapshot = currentSnapshot();
+        getOnBackPressedDispatcher().addCallback(this, _backCallback);
         installFieldWatchers();
+        syncBackCallback();
         updateLivePreview();
 
         findViewById(R.id.btn_close).setOnClickListener(v -> handleExit());
@@ -134,15 +168,13 @@ public class EditEntryActivity extends AppCompatActivity {
         _type.setOnItemClickListener((parent, view, position, rowId) -> {
             onTypeChanged(TYPES[position]);
             updateLivePreview();
+            syncBackCallback();
         });
-        _algorithm.setOnItemClickListener((parent, view, position, rowId) -> updateLivePreview());
-
-        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-            @Override
-            public void handleOnBackPressed() {
-                handleExit();
-            }
+        _algorithm.setOnItemClickListener((parent, view, position, rowId) -> {
+            updateLivePreview();
+            syncBackCallback();
         });
+        _group.setOnItemClickListener((parent, view, position, rowId) -> syncBackCallback());
     }
 
     @Override
@@ -186,6 +218,27 @@ public class EditEntryActivity extends AppCompatActivity {
     }
 
     private void installFieldWatchers() {
+        TextWatcher dirtyWatcher = new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                syncBackCallback();
+            }
+        };
+        _name.addTextChangedListener(dirtyWatcher);
+        _issuer.addTextChangedListener(dirtyWatcher);
+        _group.addTextChangedListener(dirtyWatcher);
+        _note.addTextChangedListener(dirtyWatcher);
+        _type.addTextChangedListener(dirtyWatcher);
+        _algorithm.addTextChangedListener(dirtyWatcher);
+
         TextWatcher previewWatcher = new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {
@@ -201,12 +254,30 @@ public class EditEntryActivity extends AppCompatActivity {
                 _periodLayout.setError(null);
                 _digitsLayout.setError(null);
                 updateLivePreview();
+                syncBackCallback();
             }
         };
         _secret.addTextChangedListener(previewWatcher);
         _period.addTextChangedListener(previewWatcher);
         _digits.addTextChangedListener(previewWatcher);
         _counter.addTextChangedListener(previewWatcher);
+    }
+
+    private void syncBackCallback() {
+        _backCallback.setEnabled(hasUnsavedChanges());
+    }
+
+    private void resetPredictiveBackVisual() {
+        View root = findViewById(android.R.id.content);
+        if (root == null) {
+            return;
+        }
+        root.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationX(0f)
+                .setDuration(180L)
+                .start();
     }
 
     private void updateLivePreview() {

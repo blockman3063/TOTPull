@@ -9,23 +9,26 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -86,6 +89,7 @@ import com.journeyapps.barcodescanner.BarcodeResult
 import com.journeyapps.barcodescanner.BarcodeView
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
 import io.blockman.totpull.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -276,9 +280,13 @@ private fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
                     .statusBarsPadding()
                     .padding(start = 12.dp, top = 8.dp)
                     .size(44.dp)
+                    .flElasticPress()
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.14f))
-                    .clickable { onClose() },
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onClose() },
                 contentAlignment = Alignment.Center
             ) {
                 Image(
@@ -323,8 +331,12 @@ private fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
                     color = Color(0xFF8FB6FF),
                     fontSize = 14.sp,
                     modifier = Modifier
+                        .flElasticPress()
                         .clip(RoundedCornerShape(100.dp))
-                        .clickable {
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
                             val intent = Intent(
                                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 Uri.fromParts("package", context.packageName, null)
@@ -378,6 +390,30 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
     var bufferSize by remember { mutableStateOf(0) }
     var bufferedPages by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var bufferedCounts by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
+    val batchBackProgress = remember { Animatable(0f) }
+
+    // Only intercept back when multi-page migration buffer is non-empty; when empty,
+    // keep disabled so Android's native cross-activity Predictive Back plays unblocked.
+    PredictiveBackHandler(enabled = bufferedPages.isNotEmpty()) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                batchBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+            }
+            bufferedPages = emptyMap()
+            bufferedCounts = emptyMap()
+            bufferBatchId = null
+            bufferSize = 0
+            batchBackProgress.snapTo(0f)
+        } catch (_: CancellationException) {
+            batchBackProgress.animateTo(
+                0f,
+                spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+    }
 
     fun handleScanText(text: String) {
         if (text.contains("otpauth-migration://")) {
@@ -627,9 +663,13 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
                 .statusBarsPadding()
                 .padding(start = 12.dp, top = 8.dp)
                 .size(44.dp)
+                .flElasticPress()
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.35f))
-                .clickable { onClose() },
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onClose() },
             contentAlignment = Alignment.Center
         ) {
             Image(
@@ -653,11 +693,15 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
                 Box(
                     modifier = Modifier
                         .size(44.dp)
+                        .flElasticPress()
                         .clip(CircleShape)
                         .background(
                             if (torchOn) Color(0xFF3C7DFF) else Color.Black.copy(alpha = 0.35f)
                         )
-                        .clickable { toggleTorch() }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { toggleTorch() }
                         .semantics { contentDescription = torchLabel },
                     contentAlignment = Alignment.Center
                 ) {
@@ -675,9 +719,13 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
                 fontSize = 14.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
+                    .flElasticPress()
                     .clip(RoundedCornerShape(100.dp))
                     .background(Color.Black.copy(alpha = 0.35f))
-                    .clickable { launchSystemCapture() }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { launchSystemCapture() }
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             )
             Text(
@@ -686,9 +734,13 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
                 fontSize = 14.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
+                    .flElasticPress()
                     .clip(RoundedCornerShape(100.dp))
                     .background(Color.Black.copy(alpha = 0.35f))
-                    .clickable { pickImage.launch("image/*") }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { pickImage.launch("image/*") }
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             )
         }
@@ -708,11 +760,18 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
 
         // Multi-page collection progress, bottom-left; jump out early via 直接导入 bottom-right.
         if (bufferSize > 0 && bufferedPages.isNotEmpty()) {
+            val bp = batchBackProgress.value
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .navigationBarsPadding()
                     .padding(start = 16.dp, bottom = 150.dp)
+                    .graphicsLayer {
+                        val s = 1f - 0.06f * bp
+                        scaleX = s
+                        scaleY = s
+                        alpha = 1f - 0.55f * bp
+                    }
             ) {
                 for (page in 1..bufferSize) {
                     val got = bufferedPages.containsKey(page - 1)
@@ -745,11 +804,21 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
                     .padding(end = 16.dp, bottom = 150.dp)
+                    .graphicsLayer {
+                        val s = 1f - 0.06f * bp
+                        scaleX = s
+                        scaleY = s
+                        alpha = 1f - 0.55f * bp
+                    }
+                    .flElasticPress()
                     .background(
                         Color.Black.copy(alpha = 0.4f),
                         RoundedCornerShape(18.dp)
                     )
-                    .clickable {
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
                         if (bufferedPages.isNotEmpty()) {
                             onResult(bufferedPages.toSortedMap().values.joinToString("\n"))
                         }
@@ -758,8 +827,7 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
             )
         }
 
-        // Freeze-frame shutter
-        val shutterScale = remember { androidx.compose.animation.core.Animatable(1f) }
+        // Freeze-frame shutter: FlClash upward elastic swell (1.0f -> 1.12f spring)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -767,6 +835,7 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
                 .navigationBarsPadding()
                 .padding(bottom = 84.dp)
                 .size(76.dp)
+                .flElasticPress(maxGrowth = 0.12f)
         ) {
             Box(
                 Modifier
@@ -776,42 +845,13 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
             Box(
                 Modifier
                     .size(64.dp)
-                    .graphicsLayer {
-                        scaleX = shutterScale.value
-                        scaleY = shutterScale.value
-                    }
+                    .clip(CircleShape)
                     .background(Color.White, CircleShape)
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onPress = {
-                                shutterScale.animateTo(0.9f, tween(100))
-                                val released = try {
-                                    awaitRelease()
-                                    true
-                                } catch (e: Exception) {
-                                    false
-                                }
-                                if (released) {
-                                    shutterScale.animateTo(1.06f, tween(130))
-                                    shutterScale.animateTo(
-                                        1f,
-                                        androidx.compose.animation.core.spring(
-                                            Spring.DampingRatioMediumBouncy,
-                                            Spring.StiffnessMediumLow
-                                        )
-                                    )
-                                    freezeAndDecode()
-                                } else {
-                                    shutterScale.animateTo(
-                                        1f,
-                                        androidx.compose.animation.core.spring(
-                                            Spring.DampingRatioNoBouncy,
-                                            Spring.StiffnessMedium
-                                        )
-                                    )
-                                }
-                            }
-                        )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        freezeAndDecode()
                     }
             )
         }

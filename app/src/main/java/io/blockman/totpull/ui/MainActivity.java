@@ -463,25 +463,18 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (entry == null) {
             return;
         }
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.delete)
-                .setMessage(getString(R.string.delete_selected_message, 1))
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.delete, (d, w) -> {
-                    for (int i = _entries.size() - 1; i >= 0; i--) {
-                        if (_entries.get(i).id.equals(entry.id)) {
-                            _entries.remove(i);
-                            break;
-                        }
-                    }
-                    if (!_store.save(_entries)) {
-                        reload();
-                        toast(getString(R.string.probe_save_failed));
-                        return;
-                    }
-                    UiBridge.INSTANCE.notifyDataChanged();
-                })
-                .show();
+        for (int i = _entries.size() - 1; i >= 0; i--) {
+            if (_entries.get(i).id.equals(entry.id)) {
+                _entries.remove(i);
+                break;
+            }
+        }
+        if (!_store.save(_entries)) {
+            reload();
+            toast(getString(R.string.probe_save_failed));
+            return;
+        }
+        UiBridge.INSTANCE.notifyDataChanged();
     }
 
     @Override
@@ -553,24 +546,17 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (ids.isEmpty()) {
             return;
         }
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.action_delete_selected)
-                .setMessage(getString(R.string.delete_selected_message, ids.size()))
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.delete, (d, w) -> {
-                    for (int i = _entries.size() - 1; i >= 0; i--) {
-                        if (ids.contains(_entries.get(i).id)) {
-                            _entries.remove(i);
-                        }
-                    }
-                    if (!_store.save(_entries)) {
-                        reload();
-                        toast(getString(R.string.probe_save_failed));
-                        return;
-                    }
-                    UiBridge.INSTANCE.notifyDataChanged();
-                })
-                .show();
+        for (int i = _entries.size() - 1; i >= 0; i--) {
+            if (ids.contains(_entries.get(i).id)) {
+                _entries.remove(i);
+            }
+        }
+        if (!_store.save(_entries)) {
+            reload();
+            toast(getString(R.string.probe_save_failed));
+            return;
+        }
+        UiBridge.INSTANCE.notifyDataChanged();
     }
 
     // ---- Vault maintenance & import hubs ----
@@ -582,27 +568,20 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             toast(getString(R.string.dedup_none));
             return;
         }
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.dedup_confirm_title)
-                .setMessage(getString(R.string.dedup_confirm_message, dupIds.size()))
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.delete, (d, w) -> {
-                    int removed = 0;
-                    for (int i = _entries.size() - 1; i >= 0; i--) {
-                        if (dupIds.contains(_entries.get(i).id)) {
-                            _entries.remove(i);
-                            removed++;
-                        }
-                    }
-                    if (!_store.save(_entries)) {
-                        reload();
-                        toast(getString(R.string.probe_save_failed));
-                        return;
-                    }
-                    UiBridge.INSTANCE.notifyDataChanged();
-                    toast(getString(R.string.dedup_done, removed));
-                })
-                .show();
+        int removed = 0;
+        for (int i = _entries.size() - 1; i >= 0; i--) {
+            if (dupIds.contains(_entries.get(i).id)) {
+                _entries.remove(i);
+                removed++;
+            }
+        }
+        if (!_store.save(_entries)) {
+            reload();
+            toast(getString(R.string.probe_save_failed));
+            return;
+        }
+        UiBridge.INSTANCE.notifyDataChanged();
+        toast(getString(R.string.dedup_done, removed));
     }
 
     @Override
@@ -769,25 +748,16 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private void confirmClearVault() {
-        boolean corrupted = _store != null && _store.readFailed();
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.clear_vault_title)
-                .setMessage(corrupted
-                        ? R.string.clear_vault_message_corrupted : R.string.clear_vault_message)
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.clear_vault_confirm, (d, w) -> {
-                    if (_store == null || !_store.clear()) {
-                        toast(getString(R.string.clear_vault_failed));
-                        return;
-                    }
-                    _entries.clear();
-                    _vaultWarnShown = false;
-                    UiBridge.INSTANCE.clearFilters();
-                    UiBridge.INSTANCE.setVaultReadFailed(false);
-                    UiBridge.INSTANCE.notifyDataChanged();
-                    toast(getString(R.string.clear_vault_done));
-                })
-                .show();
+        if (_store == null || !_store.clear()) {
+            toast(getString(R.string.clear_vault_failed));
+            return;
+        }
+        _entries.clear();
+        _vaultWarnShown = false;
+        UiBridge.INSTANCE.clearFilters();
+        UiBridge.INSTANCE.setVaultReadFailed(false);
+        UiBridge.INSTANCE.notifyDataChanged();
+        toast(getString(R.string.clear_vault_done));
     }
 
     /**

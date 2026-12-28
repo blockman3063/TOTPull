@@ -2,12 +2,17 @@ package io.blockman.totpull.ui;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.BackEventCompat;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.ViewTreeOnBackPressedDispatcherOwner;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -38,13 +43,44 @@ public class EditGroupActivity extends AppCompatActivity {
     private List<TotpEntry> _entries;
     private String _pkg = "";
     private String _currentTitle = "";
+    private String _initialTitle = "";
 
     private TextInputEditText _name;
+
+    private final OnBackPressedCallback _backCallback = new OnBackPressedCallback(false) {
+        @Override
+        public void handleOnBackProgressed(@NonNull BackEventCompat backEvent) {
+            View root = findViewById(android.R.id.content);
+            if (root == null) {
+                return;
+            }
+            float progress = Math.max(0f, Math.min(1f, backEvent.getProgress()));
+            float scale = 1f - 0.04f * progress;
+            float dir = backEvent.getSwipeEdge() == BackEventCompat.EDGE_LEFT ? 1f : -1f;
+            float shiftPx = 18f * getResources().getDisplayMetrics().density * progress * dir;
+            root.animate().cancel();
+            root.setScaleX(scale);
+            root.setScaleY(scale);
+            root.setTranslationX(shiftPx);
+        }
+
+        @Override
+        public void handleOnBackCancelled() {
+            resetPredictiveBackVisual();
+        }
+
+        @Override
+        public void handleOnBackPressed() {
+            resetPredictiveBackVisual();
+            handleExit();
+        }
+    };
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_edit_group);
+        ViewTreeOnBackPressedDispatcherOwner.set(getWindow().getDecorView(), this);
 
         _store = new TotpStore(this);
         _entries = _store.load();
@@ -57,8 +93,25 @@ public class EditGroupActivity extends AppCompatActivity {
         View sync = findViewById(R.id.btn_sync);
 
         populate(stats);
+        _initialTitle = _currentTitle.trim();
+        getOnBackPressedDispatcher().addCallback(this, _backCallback);
+        _name.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
 
-        findViewById(R.id.btn_close).setOnClickListener(v -> finish());
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                syncBackCallback();
+            }
+        });
+        syncBackCallback();
+
+        findViewById(R.id.btn_close).setOnClickListener(v -> handleExit());
         findViewById(R.id.btn_save).setOnClickListener(v -> save());
         findViewById(R.id.btn_export).setOnClickListener(v -> exportGroup());
         findViewById(R.id.btn_delete).setOnClickListener(v -> confirmDeleteGroup());
@@ -127,6 +180,44 @@ public class EditGroupActivity extends AppCompatActivity {
                 + "\n" + getString(R.string.settings_label_count) + ": "
                 + getString(R.string.entry_count, count)
                 + "\n" + getString(R.string.settings_label_types) + ": " + types);
+    }
+
+    private String currentName() {
+        return _name.getText() == null ? "" : _name.getText().toString().trim();
+    }
+
+    private boolean hasUnsavedChanges() {
+        return !_initialTitle.equals(currentName());
+    }
+
+    private void syncBackCallback() {
+        _backCallback.setEnabled(hasUnsavedChanges());
+    }
+
+    private void resetPredictiveBackVisual() {
+        View root = findViewById(android.R.id.content);
+        if (root == null) {
+            return;
+        }
+        root.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationX(0f)
+                .setDuration(180L)
+                .start();
+    }
+
+    private void handleExit() {
+        if (!hasUnsavedChanges()) {
+            finish();
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.edit_discard_title)
+                .setMessage(R.string.edit_discard_message)
+                .setPositiveButton(R.string.edit_discard, (d, w) -> finish())
+                .setNegativeButton(R.string.cancel, null)
+                .show();
     }
 
     /** Renames the label shown for the whole group by stamping sourceLabel on every row. */
