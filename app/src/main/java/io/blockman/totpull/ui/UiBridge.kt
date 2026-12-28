@@ -53,6 +53,26 @@ data class ExtractTargetInfo @JvmOverloads constructor(
             else ->
                 if (supportsRoot) ExtractBlock.NO_XPOSED_OR_ROOT else ExtractBlock.NO_XPOSED
         }
+
+    companion object {
+        /**
+         * Picker order: extractable apps first, then installed-but-blocked, then missing.
+         * Within each tier, labels sort alphabetically (case-insensitive); equal labels keep
+         * the original relative order.
+         */
+        @JvmStatic
+        fun sortForPicker(targets: List<ExtractTargetInfo>): List<ExtractTargetInfo> {
+            return targets.sortedWith(
+                compareBy<ExtractTargetInfo> { target ->
+                    when {
+                        target.canExtract -> 0
+                        target.installed -> 1
+                        else -> 2
+                    }
+                }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.label }
+            )
+        }
+    }
 }
 
 /**

@@ -16,7 +16,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
@@ -2602,19 +2604,171 @@ private fun FilterSheetContent(onDismiss: () -> Unit) {
     }
 }
 
+private enum class ImportSubPage { ROOT, FILE_FORMATS, FROM_APP }
+
+private data class ImportFileFormat(
+    val titleRes: Int,
+    val descRes: Int,
+    val extensions: String,
+    val keywords: String
+)
+
+private val IMPORT_FILE_FORMATS = listOf(
+    ImportFileFormat(
+        R.string.import_format_totpull_enc,
+        R.string.import_format_totpull_enc_desc,
+        ".totpull",
+        "totpull encrypted backup vault groups sort layout preferences"
+    ),
+    ImportFileFormat(
+        R.string.import_format_totpull_plain,
+        R.string.import_format_totpull_plain_desc,
+        ".totpull.json",
+        "totpull plaintext backup json vault layout preferences"
+    ),
+    ImportFileFormat(
+        R.string.import_format_aegis,
+        R.string.import_format_aegis_desc,
+        ".json",
+        "aegis authenticator password encrypted plaintext vault"
+    ),
+    ImportFileFormat(
+        R.string.import_format_twofas,
+        R.string.import_format_twofas_desc,
+        ".2fas",
+        "2fas auth password encrypted plaintext backup groups"
+    ),
+    ImportFileFormat(
+        R.string.import_format_stratum,
+        R.string.import_format_stratum_desc,
+        ".json",
+        "stratum authenticator pro totp hotp steam categories"
+    ),
+    ImportFileFormat(
+        R.string.import_format_freeotp,
+        R.string.import_format_freeotp_desc,
+        ".json",
+        "freeotp freeotp+ token backup signed-byte secrets"
+    ),
+    ImportFileFormat(
+        R.string.import_format_proton,
+        R.string.import_format_proton_desc,
+        ".json",
+        "proton authenticator json export"
+    ),
+    ImportFileFormat(
+        R.string.import_format_bitwarden,
+        R.string.import_format_bitwarden_desc,
+        ".json / .csv",
+        "bitwarden vault json csv export"
+    ),
+    ImportFileFormat(
+        R.string.import_format_andotp,
+        R.string.import_format_andotp_desc,
+        ".json",
+        "andotp plaintext json backup tags"
+    ),
+    ImportFileFormat(
+        R.string.import_format_steam,
+        R.string.import_format_steam_desc,
+        ".maFile",
+        "steam desktop authenticator guard shared secret mafile"
+    ),
+    ImportFileFormat(
+        R.string.import_format_google,
+        R.string.import_format_google_desc,
+        ".txt",
+        "google authenticator otpauth migration uri txt"
+    ),
+    ImportFileFormat(
+        R.string.import_format_csv,
+        R.string.import_format_csv_desc,
+        ".csv / .tsv",
+        "generic csv tsv keepassxc 1password spreadsheet"
+    )
+)
+
 @Composable
 private fun ImportSheetContent(onDismiss: () -> Unit) {
-    val colors = FlTheme.colors
     val targets = remember(UiBridge.moduleReady.value, UiBridge.infoVersion.intValue) {
-        UiBridge.host?.extractTargets() ?: emptyList()
+        ExtractTargetInfo.sortForPicker(UiBridge.host?.extractTargets() ?: emptyList())
+    }
+    var subPage by remember { mutableStateOf(ImportSubPage.ROOT) }
+    var fileQuery by remember { mutableStateOf("") }
+    var appQuery by remember { mutableStateOf("") }
+
+    fun goRoot() {
+        subPage = ImportSubPage.ROOT
+        fileQuery = ""
+        appQuery = ""
+    }
+
+    PredictiveBackHandler(enabled = subPage != ImportSubPage.ROOT) { progressFlow ->
+        try {
+            progressFlow.collect { }
+            goRoot()
+        } catch (_: CancellationException) {
+        }
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 520.dp)
-            .verticalScroll(rememberScrollState())
+            .heightIn(max = 640.dp)
             .padding(horizontal = 20.dp)
+    ) {
+        AnimatedContent(
+            targetState = subPage,
+            transitionSpec = {
+                val forward = targetState != ImportSubPage.ROOT
+                if (forward) {
+                    (slideInHorizontally(tween(240)) { it / 5 } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(200)) { -it / 8 } + fadeOut(tween(160)))
+                } else {
+                    (slideInHorizontally(tween(240)) { -it / 5 } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(200)) { it / 8 } + fadeOut(tween(160)))
+                } using SizeTransform(clip = false)
+            },
+            label = "importSubPage"
+        ) { page ->
+            when (page) {
+                ImportSubPage.ROOT -> ImportRootPage(
+                    targets = targets,
+                    onDismiss = onDismiss,
+                    onOpenFileFormats = { subPage = ImportSubPage.FILE_FORMATS },
+                    onOpenFromApp = { subPage = ImportSubPage.FROM_APP }
+                )
+                ImportSubPage.FILE_FORMATS -> ImportFileFormatsPage(
+                    query = fileQuery,
+                    onQueryChange = { fileQuery = it },
+                    onBack = { goRoot() },
+                    onDismiss = onDismiss
+                )
+                ImportSubPage.FROM_APP -> ImportFromAppPage(
+                    targets = targets,
+                    query = appQuery,
+                    onQueryChange = { appQuery = it },
+                    onBack = { goRoot() },
+                    onDismiss = onDismiss
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportRootPage(
+    targets: List<ExtractTargetInfo>,
+    onDismiss: () -> Unit,
+    onOpenFileFormats: () -> Unit,
+    onOpenFromApp: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val availableCount = targets.count { it.canExtract }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
     ) {
         BasicText(
             text = stringResource(R.string.action_add),
@@ -2627,7 +2781,6 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
         )
         Spacer(Modifier.height(14.dp))
 
-        // Quick import tiles (2x2 tonal grid)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2644,10 +2797,7 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
             ImportActionTile(
                 title = stringResource(R.string.action_file),
                 iconRes = R.drawable.ic_folder,
-                onClick = {
-                    onDismiss()
-                    UiBridge.host?.onImportFile()
-                },
+                onClick = onOpenFileFormats,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -2676,136 +2826,638 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
             )
         }
 
-        if (targets.isNotEmpty()) {
-            Spacer(Modifier.height(18.dp))
-            BasicText(
-                text = stringResource(R.string.action_from_app),
-                style = TextStyle(
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurfaceSecondary,
+        Spacer(Modifier.height(14.dp))
+        ImportFromAppEntryCard(
+            availableCount = availableCount,
+            totalCount = targets.size,
+            onClick = onOpenFromApp
+        )
+    }
+}
+
+@Composable
+private fun ImportFromAppEntryCard(
+    availableCount: Int,
+    totalCount: Int,
+    onClick: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val cardBg by animateColorAsState(
+        targetValue = if (pressed) colors.inset else colors.block,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "importFromAppCardBg"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .flElasticPress(maxGrowth = 0.03f)
+            .clip(RoundedCornerShape(FlCorners.Card))
+            .background(cardBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_lsposed),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.primary),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        BasicText(
+            text = stringResource(R.string.action_from_app),
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            ),
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        BasicText(
+            text = stringResource(R.string.import_from_app_available, availableCount, totalCount),
+            style = TextStyle(
+                color = colors.primary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp
+            ),
+            modifier = Modifier
+                .clip(RoundedCornerShape(FlCorners.Pill))
+                .background(colors.primaryContainer)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            maxLines = 1
+        )
+        Spacer(Modifier.width(6.dp))
+        Image(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun ImportSubPageHeader(
+    title: String,
+    onBack: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val backDesc = stringResource(R.string.import_back)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .flElasticPress()
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onBack
+                )
+                .semantics { contentDescription = backDesc },
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.onSurface),
+                modifier = Modifier
+                    .size(22.dp)
+                    .graphicsLayer { rotationZ = 180f }
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        BasicText(
+            text = title,
+            style = TextStyle(
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface,
+                letterSpacing = 0.sp
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ImportSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    hint: String
+) {
+    val colors = FlTheme.colors
+    val focusManager = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(FlCorners.Card)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(shape)
+            .background(colors.inset)
+            .then(
+                if (focused) {
+                    Modifier.border(1.4.dp, colors.primary.copy(alpha = 0.65f), shape)
+                } else {
+                    Modifier
+                }
+            )
+            .padding(start = 14.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_search),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(
+                if (focused) colors.primary else colors.onSurfaceSecondary
+            ),
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (query.isEmpty()) {
+                BasicText(
+                    text = hint,
+                    style = TextStyle(
+                        fontSize = 14.sp,
+                        color = colors.onSurfaceTertiary,
+                        letterSpacing = 0.sp
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontSize = 14.sp,
+                    color = colors.onSurface,
                     letterSpacing = 0.sp
                 ),
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
-            )
-            Column(
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                cursorBrush = SolidColor(colors.primary),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(colors.block)
+                    .onFocusChanged { focused = it.isFocused }
+            )
+        }
+        if (query.isNotEmpty()) {
+            val clearDesc = stringResource(R.string.search_clear)
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .flElasticPress()
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onQueryChange("") }
+                    .semantics { contentDescription = clearDesc },
+                contentAlignment = Alignment.Center
             ) {
-                targets.forEachIndexed { idx, target ->
-                    if (idx > 0) FlSectionDivider()
-                    val canExtract = target.canExtract
-                    val statusHint = target.block?.let { stringResource(it.hintRes) }
-                    val targetInteraction = remember { MutableInteractionSource() }
-                    val targetPressed by targetInteraction.collectIsPressedAsState()
-                    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
-                    val targetBg by animateColorAsState(
-                        targetValue = if (targetPressed && canExtract) pressedOverlay else Color.Transparent,
-                        animationSpec = tween(durationMillis = if (targetPressed) 80 else 200),
-                        label = "importTargetBg"
-                    )
-                    val targetScale by animateFloatAsState(
-                        targetValue = if (targetPressed && canExtract) 1.012f else 1f,
-                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
-                        label = "importTargetScale"
-                    )
-                    val xposedTint = if (target.xposedAvailable) {
-                        colors.primary
-                    } else {
-                        colors.onSurfaceTertiary.copy(alpha = 0.35f)
-                    }
-                    val rootTint = if (target.rootAvailable) {
-                        colors.primary
-                    } else {
-                        colors.onSurfaceTertiary.copy(alpha = 0.35f)
-                    }
-                    val rowDescription = if (statusHint != null) {
-                        "${target.label}, $statusHint"
-                    } else {
-                        target.label
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                scaleX = targetScale
-                                scaleY = targetScale
-                            }
-                            .background(targetBg)
-                            .alpha(if (canExtract) 1f else 0.52f)
-                            .semantics(mergeDescendants = true) {
-                                contentDescription = rowDescription
-                                if (!canExtract) {
-                                    disabled()
-                                }
-                            }
-                            .clickable(
-                                enabled = canExtract,
-                                interactionSource = targetInteraction,
-                                indication = null
-                            ) {
-                                onDismiss()
-                                UiBridge.host?.onImportFromApp(target.packageName)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            BasicText(
-                                text = target.label,
-                                style = TextStyle(
-                                    color = if (canExtract) colors.onSurface else colors.onSurfaceTertiary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (statusHint != null) {
-                                BasicText(
-                                    text = statusHint,
-                                    style = TextStyle(
-                                        color = if (target.installed) {
-                                            colors.warning.copy(alpha = 0.85f)
-                                        } else {
-                                            colors.onSurfaceTertiary
-                                        },
-                                        fontSize = 12.sp,
-                                        letterSpacing = 0.sp
-                                    )
-                                )
-                            }
-                        }
-                        Image(
-                            painter = painterResource(R.drawable.ic_lsposed),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(xposedTint),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        if (target.supportsRoot) {
-                            Spacer(Modifier.width(6.dp))
-                            Image(
-                                painter = painterResource(R.drawable.ic_root_hash),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(rootTint),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        if (canExtract) {
-                            Spacer(Modifier.width(8.dp))
-                            Image(
-                                painter = painterResource(R.drawable.ic_chevron_right),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                Image(
+                    painter = painterResource(R.drawable.ic_close),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(colors.onSurfaceSecondary),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        } else {
+            Spacer(Modifier.width(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun ImportEmptySearchState(text: String) {
+    val colors = FlTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 36.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        BasicText(
+            text = text,
+            style = TextStyle(
+                fontSize = 14.sp,
+                color = colors.onSurfaceTertiary,
+                letterSpacing = 0.sp
+            )
+        )
+    }
+}
+
+@Composable
+private fun ImportFileFormatsPage(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onBack: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val context = LocalContext.current
+    val needle = query.trim().lowercase(Locale.ROOT)
+    val formats = remember(needle, context) {
+        if (needle.isEmpty()) {
+            IMPORT_FILE_FORMATS
+        } else {
+            IMPORT_FILE_FORMATS.filter { format ->
+                val haystack = buildString {
+                    append(context.getString(format.titleRes))
+                    append(' ')
+                    append(context.getString(format.descRes))
+                    append(' ')
+                    append(format.extensions)
+                    append(' ')
+                    append(format.keywords)
+                }.lowercase(Locale.ROOT)
+                haystack.contains(needle)
+            }
+        }
+    }
+    val pickFile: () -> Unit = {
+        onDismiss()
+        UiBridge.host?.let { it.onImportFile() }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        ImportSubPageHeader(
+            title = stringResource(R.string.action_file),
+            onBack = onBack
+        )
+        ImportSearchBar(
+            query = query,
+            onQueryChange = onQueryChange,
+            hint = stringResource(R.string.import_file_search_hint)
+        )
+        Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            ImportAutoDetectRow(onClick = pickFile)
+            Spacer(Modifier.height(10.dp))
+            if (formats.isEmpty()) {
+                ImportEmptySearchState(stringResource(R.string.import_no_matching_formats))
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.block)
+                ) {
+                    formats.forEachIndexed { idx, format ->
+                        if (idx > 0) FlSectionDivider()
+                        ImportFileFormatRow(format = format, onClick = pickFile)
                     }
                 }
             }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun ImportAutoDetectRow(onClick: () -> Unit) {
+    val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val rowBg by animateColorAsState(
+        targetValue = if (pressed) colors.primaryContainer else colors.block,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "importAutoDetectBg"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .flElasticPress(maxGrowth = 0.03f)
+            .clip(RoundedCornerShape(FlCorners.Card))
+            .background(rowBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_folder),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.primary),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            BasicText(
+                text = stringResource(R.string.import_file_autodetect),
+                style = TextStyle(
+                    color = colors.onSurface,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            BasicText(
+                text = stringResource(R.string.import_file_autodetect_hint),
+                style = TextStyle(
+                    color = colors.onSurfaceSecondary,
+                    fontSize = 12.sp,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Image(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun ImportFileFormatRow(
+    format: ImportFileFormat,
+    onClick: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
+    val rowBg by animateColorAsState(
+        targetValue = if (pressed) pressedOverlay else Color.Transparent,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "importFormatRowBg"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(rowBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText(
+                    text = stringResource(format.titleRes),
+                    style = TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(8.dp))
+                BasicText(
+                    text = format.extensions,
+                    style = TextStyle(
+                        color = colors.primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(FlCorners.Pill))
+                        .background(colors.primaryContainer)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            BasicText(
+                text = stringResource(format.descRes),
+                style = TextStyle(
+                    color = colors.onSurfaceTertiary,
+                    fontSize = 12.sp,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Image(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun ImportFromAppPage(
+    targets: List<ExtractTargetInfo>,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onBack: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val needle = query.trim().lowercase(Locale.ROOT)
+    val filtered = remember(targets, needle) {
+        if (needle.isEmpty()) {
+            targets
+        } else {
+            targets.filter { target ->
+                target.label.lowercase(Locale.ROOT).contains(needle) ||
+                    target.packageName.lowercase(Locale.ROOT).contains(needle)
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        ImportSubPageHeader(
+            title = stringResource(R.string.action_from_app),
+            onBack = onBack
+        )
+        ImportSearchBar(
+            query = query,
+            onQueryChange = onQueryChange,
+            hint = stringResource(R.string.import_app_search_hint)
+        )
+        Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            if (filtered.isEmpty()) {
+                ImportEmptySearchState(stringResource(R.string.import_no_matching_apps))
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.block)
+                ) {
+                    filtered.forEachIndexed { idx, target ->
+                        if (idx > 0) FlSectionDivider()
+                        ImportAppTargetRow(
+                            target = target,
+                            onClick = {
+                                onDismiss()
+                                UiBridge.host?.onImportFromApp(target.packageName)
+                            }
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun ImportAppTargetRow(
+    target: ExtractTargetInfo,
+    onClick: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val canExtract = target.canExtract
+    val statusHint = target.block?.let { stringResource(it.hintRes) }
+    val targetInteraction = remember { MutableInteractionSource() }
+    val targetPressed by targetInteraction.collectIsPressedAsState()
+    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
+    val targetBg by animateColorAsState(
+        targetValue = if (targetPressed && canExtract) pressedOverlay else Color.Transparent,
+        animationSpec = tween(durationMillis = if (targetPressed) 80 else 200),
+        label = "importTargetBg"
+    )
+    val targetScale by animateFloatAsState(
+        targetValue = if (targetPressed && canExtract) 1.012f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+        label = "importTargetScale"
+    )
+    val xposedTint = if (target.xposedAvailable) {
+        colors.primary
+    } else {
+        colors.onSurfaceTertiary.copy(alpha = 0.35f)
+    }
+    val rootTint = if (target.rootAvailable) {
+        colors.primary
+    } else {
+        colors.onSurfaceTertiary.copy(alpha = 0.35f)
+    }
+    val rowDescription = if (statusHint != null) {
+        "${target.label}, $statusHint"
+    } else {
+        target.label
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = targetScale
+                scaleY = targetScale
+            }
+            .background(targetBg)
+            .alpha(if (canExtract) 1f else 0.52f)
+            .semantics(mergeDescendants = true) {
+                contentDescription = rowDescription
+                if (!canExtract) {
+                    disabled()
+                }
+            }
+            .clickable(
+                enabled = canExtract,
+                interactionSource = targetInteraction,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            BasicText(
+                text = target.label,
+                style = TextStyle(
+                    color = if (canExtract) colors.onSurface else colors.onSurfaceTertiary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (statusHint != null) {
+                BasicText(
+                    text = statusHint,
+                    style = TextStyle(
+                        color = if (target.installed) {
+                            colors.warning.copy(alpha = 0.85f)
+                        } else {
+                            colors.onSurfaceTertiary
+                        },
+                        fontSize = 12.sp,
+                        letterSpacing = 0.sp
+                    )
+                )
+            }
+        }
+        Image(
+            painter = painterResource(R.drawable.ic_lsposed),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(xposedTint),
+            modifier = Modifier.size(16.dp)
+        )
+        if (target.supportsRoot) {
+            Spacer(Modifier.width(6.dp))
+            Image(
+                painter = painterResource(R.drawable.ic_root_hash),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(rootTint),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        if (canExtract) {
+            Spacer(Modifier.width(8.dp))
+            Image(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -3711,16 +4363,13 @@ private fun EntryCard(
                 }
             )
     ) {
-        // 3x3 Nine-Grid:
-        // | Name            | Name               | DragHandle |
-        // | Account & Meta  | Verification Code  | DragHandle |
-        // | Account & Meta  | Countdown & Next   | DragHandle |
+        // Icon + text on the left, OTP in the center-right, countdown in its own slot.
         Row(
             Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
         ) {
-            Column(
+            Row(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -3731,24 +4380,23 @@ private fun EntryCard(
                         onClick = onBodyClick,
                         onLongClick = onBodyLongClick
                     )
-                    .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 10.dp)
+                    .padding(start = 12.dp, end = 4.dp, top = 11.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Row 1 (Cols 1 + 2 full width, pinned Top-Left): Name (+ optional compact multi-select / pin)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                Box(
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 ) {
                     if (inMultiSelect) {
                         Box(
                             modifier = Modifier
-                                .size(20.dp)
+                                .size(38.dp)
                                 .graphicsLayer {
                                     alpha = (1f - 0.85f * multiExitP).coerceIn(0f, 1f)
                                     val s = 1f - 0.14f * multiExitP
                                     scaleX = s
                                     scaleY = s
                                 }
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(11.dp))
                                 .background(if (isSelected) colors.primary else colors.block),
                             contentAlignment = Alignment.Center
                         ) {
@@ -3757,121 +4405,204 @@ private fun EntryCard(
                                     painter = painterResource(R.drawable.ic_check),
                                     contentDescription = null,
                                     colorFilter = ColorFilter.tint(colors.onPrimary),
-                                    modifier = Modifier.size(13.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
-                        Spacer(Modifier.width(8.dp))
+                    } else {
+                        IssuerBadge(entry = entry, dark = colors.isDark)
                     }
-                    if (entry.pinned) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_pin),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(colors.primary),
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    BasicText(
-                        text = entry.displayName(),
-                        style = TextStyle(
-                            fontSize = 15.5.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                            letterSpacing = 0.sp
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
-
-                Spacer(Modifier.height(6.dp))
-
-                // Rows 2 + 3: Col 1 (Account & Meta) | Col 2 (Code + Countdown/Next-Code)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom
+                Spacer(Modifier.width(11.dp))
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp)
                 ) {
-                    // Col 1 (Rows 2 + 3 left): Account/Note + Meta
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 10.dp)
-                    ) {
-                        val account = entry.displayAccount()
-                        val subtitleText = when {
-                            account.isNotEmpty() && account != entry.displayName() -> account
-                            !entry.note.isNullOrBlank() -> entry.note.trim()
-                            else -> ""
-                        }
-                        if (subtitleText.isNotEmpty()) {
-                            BasicText(
-                                text = subtitleText,
-                                style = TextStyle(
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 16.sp,
-                                    color = colors.onSurfaceSecondary,
-                                    letterSpacing = 0.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (entry.pinned) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_pin),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(colors.primary),
+                                modifier = Modifier.size(13.dp)
                             )
-                            Spacer(Modifier.height(2.dp))
+                            Spacer(Modifier.width(4.dp))
                         }
                         BasicText(
-                            text = metaLine(entry, UiBridge.groupMode.value),
+                            text = entry.displayName(),
                             style = TextStyle(
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                color = colors.onSurfaceTertiary,
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
                                 letterSpacing = 0.sp
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    val account = entry.displayAccount()
+                    val subtitleText = when {
+                        account.isNotEmpty() && account != entry.displayName() -> account
+                        !entry.note.isNullOrBlank() -> entry.note.trim()
+                        else -> ""
+                    }
+                    if (subtitleText.isNotEmpty()) {
+                        Spacer(Modifier.height(1.dp))
+                        BasicText(
+                            text = subtitleText,
+                            style = TextStyle(
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.sp,
+                                color = colors.onSurfaceSecondary,
+                                letterSpacing = 0.sp
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    BasicText(
+                        text = metaLine(entry, UiBridge.groupMode.value),
+                        style = TextStyle(
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = colors.onSurfaceTertiary,
+                            letterSpacing = 0.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-                    // Col 2 (Rows 2 + 3 middle-right): Current Code + Countdown/Next-Code/Copied
-                    Column(horizontalAlignment = Alignment.End) {
-                        key(entry.id) {
-                            AnimatedContent(
-                                targetState = CodeTransitionState(display, hidden),
-                                contentAlignment = Alignment.CenterEnd,
-                                transitionSpec = {
-                                    if (initialState.hidden != targetState.hidden) {
-                                        (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.94f)) togetherWith
-                                            (fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.94f))
-                                    } else {
-                                        (slideInVertically(
-                                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f),
-                                            initialOffsetY = { it * 65 / 100 }
-                                        ) + scaleIn(
-                                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f),
-                                            initialScale = 0.78f
-                                        ) + fadeIn(tween(240))) togetherWith
-                                            (slideOutVertically(
-                                                animationSpec = tween(240),
-                                                targetOffsetY = { -it * 55 / 100 }
-                                            ) + fadeOut(tween(220)) + scaleOut(
-                                                animationSpec = tween(240),
-                                                targetScale = 0.92f
-                                            ))
-                                    } using SizeTransform(clip = false)
-                                },
-                                label = "mainCodeTransition"
-                            ) { state ->
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 108.dp)
+                        .padding(end = 6.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    key(entry.id) {
+                        AnimatedContent(
+                            targetState = CodeTransitionState(display, hidden),
+                            contentAlignment = Alignment.CenterEnd,
+                            transitionSpec = {
+                                if (initialState.hidden != targetState.hidden) {
+                                    (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.94f)) togetherWith
+                                        (fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.94f))
+                                } else {
+                                    (slideInVertically(
+                                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f),
+                                        initialOffsetY = { it * 65 / 100 }
+                                    ) + scaleIn(
+                                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f),
+                                        initialScale = 0.78f
+                                    ) + fadeIn(tween(240))) togetherWith
+                                        (slideOutVertically(
+                                            animationSpec = tween(240),
+                                            targetOffsetY = { -it * 55 / 100 }
+                                        ) + fadeOut(tween(220)) + scaleOut(
+                                            animationSpec = tween(240),
+                                            targetScale = 0.92f
+                                        ))
+                                } using SizeTransform(clip = false)
+                            },
+                            label = "mainCodeTransition"
+                        ) { state ->
+                            BasicText(
+                                text = state.display,
+                                style = TextStyle(
+                                    fontSize = codeFontSize(state.display.length),
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontFeatureSettings = "tnum",
+                                    letterSpacing = if (state.display.length <= 7) 0.6.sp else 0.2.sp,
+                                    color = if (state.hidden) colors.onSurfaceTertiary else codeColor,
+                                    textAlign = TextAlign.End
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(3.dp))
+
+                    Box(
+                        modifier = Modifier.height(18.dp),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                alpha = 1f - copiedAlpha
+                                translationY = -4.dp.toPx() * copiedAlpha
+                            },
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            if (hidden) {
                                 BasicText(
-                                    text = state.display,
+                                    text = stringResource(R.string.tap_to_reveal),
                                     style = TextStyle(
-                                        fontSize = codeFontSize(state.display.length),
-                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.onSurfaceTertiary,
+                                        letterSpacing = 0.sp
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            } else if (showNextCode && nextFormatted.isNotEmpty()) {
+                                key(entry.id) {
+                                    AnimatedContent(
+                                        targetState = nextFormatted,
+                                        contentAlignment = Alignment.CenterEnd,
+                                        transitionSpec = {
+                                            (slideInVertically(
+                                                animationSpec = spring(
+                                                    dampingRatio = 0.86f,
+                                                    stiffness = 360f
+                                                ),
+                                                initialOffsetY = { it * 75 / 100 }
+                                            ) + fadeIn(tween(260, delayMillis = 50))) togetherWith
+                                                (slideOutVertically(
+                                                    animationSpec = tween(240),
+                                                    targetOffsetY = { -it * 90 / 100 }
+                                                ) + scaleOut(
+                                                    animationSpec = tween(240),
+                                                    targetScale = 1.18f
+                                                ) + fadeOut(tween(200))) using SizeTransform(clip = false)
+                                        },
+                                        label = "nextCodeTransition"
+                                    ) { animatedNext ->
+                                        BasicText(
+                                            text = animatedNext,
+                                            style = TextStyle(
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 15.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = if (nextHighlight) FontWeight.SemiBold else FontWeight.Medium,
+                                                fontFeatureSettings = "tnum",
+                                                color = nextCodeColor,
+                                                letterSpacing = 0.2.sp
+                                            ),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            } else if (entry.isHotp()) {
+                                BasicText(
+                                    text = "#${entry.counter}",
+                                    style = TextStyle(
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 15.sp,
                                         fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium,
                                         fontFeatureSettings = "tnum",
-                                        letterSpacing = if (state.display.length <= 7) 0.6.sp else 0.2.sp,
-                                        color = if (state.hidden) colors.onSurfaceTertiary else codeColor,
-                                        textAlign = TextAlign.End
+                                        color = colors.onSurfaceTertiary,
+                                        letterSpacing = 0.sp
                                     ),
                                     maxLines = 1,
                                     softWrap = false
@@ -3879,152 +4610,59 @@ private fun EntryCard(
                             }
                         }
 
-                        Spacer(Modifier.height(3.dp))
-
-                        // Row 3 right: single CenterEnd Box with dual graphicsLayer cross-blend (zero width-collapse jump!)
-                        Box(
-                            modifier = Modifier.height(18.dp),
-                            contentAlignment = Alignment.CenterEnd
-                        ) {
-                            Box(
-                                modifier = Modifier.graphicsLayer {
-                                    alpha = 1f - copiedAlpha
-                                    translationY = -4.dp.toPx() * copiedAlpha
-                                },
-                                contentAlignment = Alignment.CenterEnd
-                            ) {
-                                if (hidden) {
-                                    BasicText(
-                                        text = stringResource(R.string.tap_to_reveal),
-                                        style = TextStyle(
-                                            fontSize = 10.5.sp,
-                                            lineHeight = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = colors.onSurfaceTertiary,
-                                            letterSpacing = 0.sp
-                                        ),
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                } else if (isTimed) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.End
-                                    ) {
-                                        BasicText(
-                                            text = "${seconds}s",
-                                            style = TextStyle(
-                                                fontSize = 11.5.sp,
-                                                lineHeight = 15.sp,
-                                                fontWeight = if (urgent) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (urgent) colors.danger else colors.onSurfaceSecondary,
-                                                letterSpacing = 0.sp
-                                            ),
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                        if (showNextCode && nextFormatted.isNotEmpty()) {
-                                            BasicText(
-                                                text = " · ",
-                                                style = TextStyle(
-                                                    fontSize = 11.5.sp,
-                                                    lineHeight = 15.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = colors.onSurfaceTertiary,
-                                                    letterSpacing = 0.sp
-                                                ),
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                            key(entry.id) {
-                                                AnimatedContent(
-                                                    targetState = nextFormatted,
-                                                    contentAlignment = Alignment.CenterEnd,
-                                                    transitionSpec = {
-                                                        (slideInVertically(
-                                                            animationSpec = spring(
-                                                                dampingRatio = 0.86f,
-                                                                stiffness = 360f
-                                                            ),
-                                                            initialOffsetY = { it * 75 / 100 }
-                                                        ) + fadeIn(tween(260, delayMillis = 50))) togetherWith
-                                                            (slideOutVertically(
-                                                                animationSpec = tween(240),
-                                                                targetOffsetY = { -it * 90 / 100 }
-                                                            ) + scaleOut(
-                                                                animationSpec = tween(240),
-                                                                targetScale = 1.18f
-                                                            ) + fadeOut(tween(200))) using SizeTransform(clip = false)
-                                                    },
-                                                    label = "nextCodeTransition"
-                                                ) { animatedNext ->
-                                                    BasicText(
-                                                        text = animatedNext,
-                                                        style = TextStyle(
-                                                            fontSize = 11.5.sp,
-                                                            lineHeight = 15.sp,
-                                                            fontFamily = FontFamily.Monospace,
-                                                            fontWeight = if (nextHighlight) FontWeight.SemiBold else FontWeight.Medium,
-                                                            fontFeatureSettings = "tnum",
-                                                            color = nextCodeColor,
-                                                            letterSpacing = 0.2.sp
-                                                        ),
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                }
-                                            }
-                                        }
+                        if (copiedAlpha > 0.01f) {
+                            BasicText(
+                                text = stringResource(R.string.copied_badge),
+                                style = TextStyle(
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onPrimaryContainer,
+                                    letterSpacing = 0.sp
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        alpha = copiedAlpha
+                                        val s = 0.90f + 0.10f * copiedAlpha
+                                        scaleX = s
+                                        scaleY = s
+                                        transformOrigin = TransformOrigin(1f, 0.5f)
                                     }
-                                } else if (entry.isHotp()) {
-                                    BasicText(
-                                        text = "#${entry.counter}",
-                                        style = TextStyle(
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 15.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.Medium,
-                                            fontFeatureSettings = "tnum",
-                                            color = colors.onSurfaceTertiary,
-                                            letterSpacing = 0.sp
-                                        ),
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-
-                            if (copiedAlpha > 0.01f) {
-                                BasicText(
-                                    text = stringResource(R.string.copied_badge),
-                                    style = TextStyle(
-                                        fontSize = 10.5.sp,
-                                        lineHeight = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.onPrimaryContainer,
-                                        letterSpacing = 0.sp
-                                    ),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier
-                                        .graphicsLayer {
-                                            alpha = copiedAlpha
-                                            val s = 0.90f + 0.10f * copiedAlpha
-                                            scaleX = s
-                                            scaleY = s
-                                            transformOrigin = TransformOrigin(1f, 0.5f)
-                                        }
-                                        .clip(RoundedCornerShape(FlCorners.Pill))
-                                        .background(colors.primaryContainer)
-                                        .padding(horizontal = 7.dp, vertical = 1.dp)
-                                )
-                            }
+                                    .clip(RoundedCornerShape(FlCorners.Pill))
+                                    .background(colors.primaryContainer)
+                                    .padding(horizontal = 7.dp, vertical = 1.dp)
+                            )
                         }
+                    }
+                }
+
+                if (isTimed) {
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 2.dp, end = 2.dp)
+                            .widthIn(min = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = "${seconds}s",
+                            style = TextStyle(
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
+                                fontWeight = if (urgent) FontWeight.Bold else FontWeight.Medium,
+                                fontFeatureSettings = "tnum",
+                                color = if (urgent) colors.danger else colors.onSurfaceSecondary,
+                                letterSpacing = 0.sp,
+                                textAlign = TextAlign.Center
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
 
-            // Col 3 (Rows 1-3 full height): Drag/Action handle
             DragHandle(
                 entry = entry,
                 reorderEnabled = UiBridge.sortMode.value == UiBridge.SORT_CUSTOM && !inMultiSelect,

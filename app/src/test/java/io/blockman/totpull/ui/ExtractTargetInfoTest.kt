@@ -153,6 +153,124 @@ class ExtractTargetInfoTest {
     }
 
     @Test
+    fun sortForPickerOrdersExtractableThenInstalledThenMissing() {
+        val extractableSteam = info(
+            targets.first { it.label == "Steam" },
+            installed = true,
+            hasXposed = true,
+            hasRoot = false
+        )
+        val extractableAegis = info(
+            targets.first { it.label == "Aegis" },
+            installed = true,
+            hasXposed = false,
+            hasRoot = true
+        )
+        val installedBlockedRiot = info(
+            targets.first { it.label == "Riot Mobile" },
+            installed = true,
+            hasXposed = false,
+            hasRoot = false
+        )
+        val installedBlockedGoogle = info(
+            targets.first { it.label == "Google Authenticator" },
+            installed = true,
+            hasXposed = false,
+            hasRoot = true
+        )
+        val missingAuthy = info(
+            targets.first { it.label == "Authy" },
+            installed = false,
+            hasXposed = true,
+            hasRoot = true
+        )
+        val missing2Fas = info(
+            targets.first { it.label == "2FAS" },
+            installed = false,
+            hasXposed = false,
+            hasRoot = false
+        )
+
+        val sorted = ExtractTargetInfo.sortForPicker(
+            listOf(
+                missingAuthy,
+                installedBlockedRiot,
+                extractableSteam,
+                missing2Fas,
+                installedBlockedGoogle,
+                extractableAegis
+            )
+        )
+
+        assertEquals(
+            listOf(
+                "Aegis",
+                "Steam",
+                "Google Authenticator",
+                "Riot Mobile",
+                "2FAS",
+                "Authy"
+            ),
+            sorted.map { it.label }
+        )
+        assertTrue(sorted[0].canExtract)
+        assertTrue(sorted[1].canExtract)
+        assertTrue(sorted[2].installed && !sorted[2].canExtract)
+        assertTrue(sorted[3].installed && !sorted[3].canExtract)
+        assertFalse(sorted[4].installed)
+        assertFalse(sorted[5].installed)
+    }
+
+    @Test
+    fun sortForPickerKeepsAlphabeticalOrderInsideEachTier() {
+        val mixed = listOf(
+            info(targets.first { it.label == "andOTP" }, installed = false, hasXposed = false, hasRoot = false),
+            info(targets.first { it.label == "Steam" }, installed = true, hasXposed = false, hasRoot = false),
+            info(targets.first { it.label == "Aegis" }, installed = true, hasXposed = true, hasRoot = false),
+            info(targets.first { it.label == "2FAS" }, installed = true, hasXposed = true, hasRoot = false),
+            info(targets.first { it.label == "FreeOTP" }, installed = false, hasXposed = true, hasRoot = true),
+            info(targets.first { it.label == "Authy" }, installed = true, hasXposed = false, hasRoot = false)
+        )
+        val sorted = ExtractTargetInfo.sortForPicker(mixed)
+        assertEquals(
+            listOf("2FAS", "Aegis", "Authy", "Steam", "andOTP", "FreeOTP"),
+            sorted.map { it.label }
+        )
+    }
+
+    @Test
+    fun sortForPickerIsStableWhenLabelsMatchInsideATier() {
+        val first = ExtractTargetInfo(
+            packageName = "com.example.one",
+            label = "Same App",
+            installed = true,
+            supportsRoot = false,
+            xposedAvailable = true
+        )
+        val second = ExtractTargetInfo(
+            packageName = "com.example.two",
+            label = "Same App",
+            installed = true,
+            supportsRoot = false,
+            xposedAvailable = true
+        )
+        val sorted = ExtractTargetInfo.sortForPicker(listOf(first, second))
+        assertEquals(listOf("com.example.one", "com.example.two"), sorted.map { it.packageName })
+    }
+
+    @Test
+    fun sortForPickerHandlesEmptyAndSingleItemLists() {
+        assertEquals(emptyList<ExtractTargetInfo>(), ExtractTargetInfo.sortForPicker(emptyList()))
+        val only = info(
+            targets.first { it.label == "Steam" },
+            installed = false,
+            hasXposed = false,
+            hasRoot = false
+        )
+        assertEquals(listOf(only), ExtractTargetInfo.sortForPicker(listOf(only)))
+    }
+
+    @Test
     fun uninstalledAppCannotExtractRegardlessOfPermissions() {
         val modes = listOf(
             false to false,
