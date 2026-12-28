@@ -1,76 +1,159 @@
 # TOTPull
 
-Pulls the TOTP seed out of an app's encrypted storage on Android, so you can keep generating your own two-factor codes after switching devices or uninstalling the client.
+[English](README.md) | [简体中文](README_zh.md)
 
-| App | Root 导入 | Root 导出 | Xposed 导入 | Xposed 导出 | 无特权 导入 | 无特权 导出 |
+TOTPull is an Android vault that pulls TOTP (and compatible HOTP / Steam) seeds out of other apps' private storage so you can keep generating your own two-factor codes after switching devices or uninstalling the original client. When a source encrypts secrets with keys bound to its own uid, extraction runs through an Xposed module inside that process. Apps whose on-disk files are plaintext can also be read with root. File, clipboard, QR, and backup import work without root or a module.
+
+## Supported apps and compatibility
+
+| App & Package Name | Root Import | Root Export | Xposed Import | Xposed Export | Unprivileged Import | Unprivileged Export |
 | --- | :-: | :-: | :-: | :-: | :-: | :-: |
 | Riot Mobile<br>`com.riotgames.mobile.leagueconnect` | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
-| Steam<br>`com.valvesoftware.android.steam.community` | ❌ | ❌ | ✅ | ❌ | ✅ maFile | ❌ |
+| Steam<br>`com.valvesoftware.android.steam.community` | ❌ | ❌ | ✅ | ❌ | ✅ `.maFile` | ❌ |
 | Google Authenticator<br>`com.google.android.apps.authenticator2` | ❌ | — | ✅ | — | ✅ QR | ✅ QR |
-| Aegis<br>`com.beemdevelopment.aegis` | ✅ 密码 | — | ✅ 解锁 | — | ✅ JSON | ✅ |
+| Aegis<br>`com.beemdevelopment.aegis` | ✅ password | — | ✅ unlocked | — | ✅ JSON | ✅ JSON |
 | Microsoft Authenticator<br>`com.azure.authenticator` | ✅ | — | ✅ | — | ❌ | ❌ |
 | Bitwarden<br>`com.x8bit.bitwarden` | — | — | — | — | ✅ | ⚠️ |
-| Stratum<br>`com.stratumauth.app` | — | — | — | — | ✅ | ✅ steam |
+| Stratum<br>`com.stratumauth.app` | — | — | — | — | ✅ JSON | ✅ otpauth / Steam |
+| FreeOTP<br>`org.fedorahosted.freeotp` | ✅ | — | ✅ | — | ✅ JSON | — |
+| FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | — | ✅ | — | ✅ JSON | — |
+| 2FAS Auth<br>`com.twofasapp` | ✅ | — | ✅ | — | ✅ `.2fas` | — |
+| Authy<br>`com.authy.authy` | ⚠️ decrypted | — | ⚠️ decrypted | — | ⚠️ dump | — |
+| andOTP<br>`org.shadowice.flocke.andotp` | ⚠️ unencrypted | — | ⚠️ unencrypted | — | ✅ JSON | — |
+| Proton Authenticator<br>`proton.android.authenticator` | — | — | — | — | ✅ JSON | — |
 
-`✅` 已完美适配 · `⚠️` 可用但需注意（Bitwarden 的 Steam 方言 deeplink 导入为错码，steamguard-cli#468） · `❌` 目标应用自身限制导致不可用（keystore 加密密文离进程无法解密 / 客户端不提供导入导出功能） · `—` 本软件尚未实现
+Legend:
+
+- `✅` Fully supported for that path.
+- `⚠️` Works with a caveat: Bitwarden imports Steam deeplinks as the wrong code type (steamguard-cli#468); Authy only yields tokens that already carry `decryptedSecret`; andOTP root / Xposed reads succeed only when `files/otp.json` is unencrypted.
+- `❌` Blocked by the target app: keystore ciphertext cannot be decrypted outside the owning process, or the client has no import or export path.
+- `—` TOTPull has not implemented that path (on-device extraction, or a dedicated export into that app).
+
+Root on Riot, Steam, and Google Authenticator is only a fast transport after the module has already decrypted and written a snapshot. Root alone cannot unwrap those keystore-bound stores. Microsoft Authenticator, Aegis (with the vault password), FreeOTP, FreeOTP+, 2FAS, Authy, and unencrypted andOTP can be read with root and no module.
 
 ## Requirements
 
-- Android 7.0+ (API 24)
-- Any of the source apps installed and signed in
-- An Xposed-compatible loader:
+- Android 8.0+ (API 26)
+- Any of the source apps installed and signed in when extracting on device
+- For in-process extraction, an Xposed-compatible loader:
   - **LSPosed** (root)
   - **LSPatch** (no root) — patch each source app you want to import from
 
-Scope only the source packages. Do **not** add `io.blockman.totpull` itself: LSPosed rejects `module cannot target itself`, and module readiness is detected from a real answer instead.
+Scope only the source packages listed in `app/src/main/resources/META-INF/xposed/scope.list`:
 
-## Why a hook is needed
+- `com.riotgames.mobile.leagueconnect`
+- `com.valvesoftware.android.steam.community`
+- `com.google.android.apps.authenticator2`
+- `com.beemdevelopment.aegis`
+- `com.azure.authenticator`
+- `org.fedorahosted.freeotp`
+- `org.liberty.android.freeotpplus`
+- `com.twofasapp`
+- `com.authy.authy`
+- `org.shadowice.flocke.andotp`
 
-Riot, Steam and Google Authenticator encrypt their secrets with keys in the Android keystore, bound to each app's uid. A root shell can copy the ciphertext files but can never decrypt them — the plaintext only exists inside the app's own process. That is the whole reason this project ships as an Xposed module.
+Do **not** add `io.blockman.totpull` itself: LSPosed rejects `module cannot target itself`, and module readiness is detected from a real answer instead. Bitwarden, Stratum, and Proton Authenticator are import-from-file sources and are not LSPosed targets.
 
-Microsoft Authenticator is the exception: its OATH seed sits in `databases/PhoneFactor` as a plain Base64 blob, with no keystore wrapping, so no decryption is ever needed. It has two transports, offered as a choice in **从应用导入**:
+Root reads use `su -M` so the shell sees every app's private files. Microsoft Authenticator, 2FAS, FreeOTP / FreeOTP+, Authy, andOTP, and the encrypted Aegis vault can be imported this way with no Xposed scope.
 
-- **Module read** — with the module in its LSPosed scope, the injected process opens its own database directly (`context.getDatabasePath`) and replies over the broadcast. No root, works under LSPatch too.
-- **Root read** — TOTPull copies the database (plus WAL/SHM) with `su -M` into its own files dir and reads `accounts.oath_secret_key` through Android's SQLite. No Xposed scope needed.
+## How extraction works
 
-Both decode the raw key from base64 then re-encode to base32 before import, and produce 8-digit SHA-1 codes.
+Riot, Steam, and Google Authenticator encrypt their secrets with keys in the Android keystore, bound to each app's uid. A root shell can copy the ciphertext files but cannot decrypt them. The plaintext exists only inside the app's own process, which is why TOTPull ships as an Xposed module.
 
-Riot keeps its seed in `androidx.security` EncryptedSharedPreferences. Steam keeps its guard blob in `shared_prefs/SecureStore.xml` as `{ct, iv, tlen, keystoreAlias}`; the module unwraps it in-process using the app's own keystore entry, whose alias is prefixed (`AES/GCM/NoPadding:key_v1:…`). Steam's shared secret is base64, so it is converted to base32 before being saved as `otpauth://steam/…`.
+After a successful module read, several sources also leave a `.totp_snapshot` in their private `files/` directory. With root and the fast path enabled, TOTPull can copy that snapshot without waking the source app. Without root, extraction asks over a package-targeted broadcast and launches the source app so the module can answer.
 
-Google Authenticator v7.2+ stores each signed-in account in `files/accounts/<id>/otp_database.db`; the older global `databases/databases` may be empty. The `secret` column is base64 over an AES/GCM blob (12-byte IV + ciphertext). Its decrypted plaintext is itself a base32 string, sometimes padded with `=` — it must be used directly, not base32-encoded a second time.
+**Riot Mobile** keeps its seed in `androidx.security` EncryptedSharedPreferences (`totp_seed_store`). The module remembers the decrypted wrapper and returns an `otpauth://totp/` URI using Riot's parameters (SHA-256, 6 digits, 30 seconds).
 
-Aegis also offers two transports, and unlike Microsoft's both have prerequisites:
+**Steam** keeps its guard blob in `shared_prefs/SecureStore.xml` as `{ct, iv, tlen, keystoreAlias}`. The module unwraps it in-process with the app's own keystore entry, whose alias contains a prefix such as `key_v1` (`AES/GCM/NoPadding:key_v1:…`). Steam's shared secret is base64, so it is converted to base32 before being saved as `otpauth://steam/…`.
 
-- **模块直读** — the module reads the unlocked vault straight out of the Aegis process. No password needed, but Aegis must be unlocked (vault decrypted in memory) at the moment of import, and the module must be in Aegis's LSPosed scope.
-- **Root 读文件** — TOTPull reads the encrypted `aegis-vault.json` with `su -M` and decrypts it with the vault password you type in. No Xposed scope needed.
+**Google Authenticator** v7.2+ stores each signed-in account in `files/accounts/<id>/otp_database.db`; the older global `databases/databases` may be empty. The `secret` column is base64 over an AES/GCM blob (12-byte IV + ciphertext) whose key is bound to this uid. The decrypted plaintext is itself a base32 string, sometimes padded with `=`; it must be used directly and must not be base32-encoded a second time.
 
-## Import & export
+**Aegis** offers two transports:
 
-- **otpauth 链接** — the whole vault as one `otpauth://` URI per line, plain text. Anything that accepts pasted URIs (Aegis, Stratum, …) can import it.
-- **Aegis JSON** — a plaintext Aegis vault file, importable by Aegis itself.
-- **Deep link** — sends `otpauth-migration://offline?data=…` intents through the system app chooser straight into another validator's import flow. Google's migration protobuf carries at most ten entries per link, so the vault is batched and you pick a batch first. The field numbering follows Google's official schema: `1 secret, 2 name, 3 issuer, 4 algorithm, 5 digits(SIX=1/EIGHT=2), 6 type(HOTP=1/TOTP=2), 7 counter`. Be aware of the ecosystem reality: almost no validator registers a handler for the migration scheme — Google Authenticator and Aegis only read it as QR codes, and TOTPull itself is in the list as a round-trip target.
-- **Google 验证器二维码** — the same migration payloads rendered as QR codes, ten entries per page, scanned by Google Authenticator's import screen.
-- **发送到验证器** (single entry, three-bar menu) — one `otpauth://` deep link handed to the validator of your choice via the system chooser. Validators that never registered the deep-link schemes (notably Google Authenticator) will not appear; use the QR export for those.
+- **Module read** — the module reads the unlocked vault from the Aegis process. No password is needed, but Aegis must be unlocked (vault decrypted in memory) at the moment of import, and the module must be in Aegis's LSPosed scope.
+- **Root file read** — TOTPull copies the encrypted `files/aegis.json` with `su -M` and decrypts it with the vault password you type in. No Xposed scope is needed. Biometric-only backups cannot be opened this way; re-export from Aegis with a password.
+
+**Microsoft Authenticator** stores OATH seeds in `databases/PhoneFactor` as a plain Base64 blob, with no keystore wrapping. Two transports are offered in **From an app**:
+
+- **Module read** — with the module in scope, the injected process opens `PhoneFactor` directly and replies over the broadcast. No root is required, including under LSPatch.
+- **Root database read** — TOTPull copies the database plus WAL/SHM with `su -M` and reads `accounts.oath_secret_key`.
+
+Both paths decode the raw key from base64, re-encode it to base32, and import 8-digit SHA-1 TOTP codes.
+
+**FreeOTP / FreeOTP+** keep tokens in `shared_prefs/tokens.xml`. `tokenOrder` is a JSON array of keys; each remaining string is a token object whose `secret` is a signed Java byte array. Root cats the XML; the module reads the same `tokens` SharedPreferences in-process. Encrypted FreeOTP 2.x blobs that are not JSON objects are skipped.
+
+**2FAS Auth** stores services in the Room database `databases/database-2fas` (`local_services`, plus a `groups` table). Root copies the database with its WAL/SHM; the module opens the same database inside the 2FAS process. Secrets are stored as ordinary strings, so no extra password is required for the on-device database.
+
+**Authy** keeps authenticator tokens in `shared_prefs/com.authy.storage.tokens.authenticator.xml`, under the key `com.authy.storage.tokens.authenticator.key` as a JSON array. When Authy has already unwrapped a token, `decryptedSecret` is the Base32 seed. Tokens that only carry `encryptedSecret` are skipped; if every token is still encrypted, import fails.
+
+**andOTP** stores the vault at `files/otp.json`. A plaintext store is a JSON array. An encrypted store is binary; TOTPull can detect that case and refuse it, but it cannot decrypt andOTP's password wrapper. Export an unencrypted backup from andOTP, or keep the on-device file unencrypted, before using root or Xposed import.
+
+**Proton Authenticator**, **Stratum**, and **Bitwarden** are not on-device extraction targets. Import their exported JSON (and Bitwarden CSV) without root or a module.
+
+## Import and export
+
+Imports from file, clipboard, shared text, `otpauth://` / `otpauth-migration://` deeplinks, and the camera scanner all go through the same parser. Duplicate secrets are kept; de-duplication is a separate vault tool.
+
+### TOTPull private backup
+
+TOTPull can write a lossless private backup of the current selection:
+
+- **Encrypted** `.totpull` — JSON envelope with `format: "totpull-backup"`, `version: 1`, `encrypted: true`. The inner document is derived with scrypt (`N=32768`, `r=8`, `p=1`, 32-byte salt, 32-byte key) and encrypted with AES-256-GCM (12-byte IV, 128-bit tag).
+- **Plaintext** `.totpull.json` — the same document with `encrypted: false`.
+
+The plaintext document preserves, in exact custom vault order:
+
+- every entry field: `id`, `name`, `issuer`, `group`, `note`, `secret`, `type`, `algorithm`, `digits`, `period`, `counter`, `pin`, `usageCount`, `lastUsedAt`, `pinned`, `sourcePackage`, `sourceLabel`
+- grouping mode (`source`, `folder`, or `none`)
+- sort mode (`custom`, `name`, `account`, `recent`, `usage`, `group`) and sort direction
+- collapsed sections
+- display and behavior preferences: theme mode, dynamic color, AMOLED dark, hide codes, next-code preview, secure screen, haptic feedback
+
+On import, after you confirm which rows to add, TOTPull asks whether to **Restore layout and order** or keep **Entries only**. Restoring layout applies grouping, sorting, collapsed sections, and preferences. Custom vault order is restored as a 1:1 list when the vault was empty; a merge appends the imported rows in the backup's order.
+
+### Standard and third-party formats
+
+**Export** (whole vault or one source group):
+
+- TOTPull encrypted backup (`.totpull`)
+- TOTPull plaintext backup (`.totpull.json`)
+- Encrypted Aegis JSON
+- Plaintext Aegis JSON — importable by Aegis itself
+- `otpauth://` text — one URI per line
+- Deep link — sends `otpauth-migration://offline?data=…` intents through the system chooser. Google's migration protobuf carries at most ten entries per link, so the vault is batched and you pick a batch first. Field numbering follows Google's schema: `1 secret, 2 name, 3 issuer, 4 algorithm, 5 digits (SIX=1 / EIGHT=2), 6 type (HOTP=1 / TOTP=2), 7 counter`. Almost no validator registers a handler for the migration scheme; Google Authenticator and Aegis read it as QR codes, and TOTPull itself is listed as a round-trip target. Steam tokens have no migration representation and are left out of this mode.
+- **Google Authenticator QR** — the same migration payloads rendered as QR codes, ten entries per page
+- Single-entry **Send to authenticator** (entry menu) — one `otpauth://` deep link handed to the validator of your choice. Validators that never registered the scheme (notably Google Authenticator) will not appear; use a QR export for those.
+
+**Unprivileged import** (no root, no module):
+
+- Encrypted or plaintext Aegis JSON
+- `otpauth://` text, including URIs embedded in JSON, XML, or HTML
+- Google Migration deep link and QR, including multi-page batches
+- In-app camera scanner for single `otpauth://` codes and Google migration QR codes
+- 2FAS plain `.2fas` JSON and password-encrypted `.2fas` (`servicesEncrypted` / optional `groupsEncrypted`; PBKDF2-HMAC-SHA256, 10,000 iterations, AES-256-GCM)
+- Stratum / Authenticator Pro JSON (`Authenticators[]`)
+- Proton Authenticator JSON (`entries[].content.uri`)
+- FreeOTP / FreeOTP+ JSON (`tokens[]`)
+- Bitwarden JSON (`items[].login.totp`) and CSV (`login_totp`)
+- andOTP JSON
+- Steam `.maFile` (`shared_secret` is base64)
+- Generic CSV / TSV with an OTP column (KeePassXC, 1Password, spreadsheets)
+- A bare base32, hex, or base64 secret
 
 ### Steam entries and the deeplink mess
 
-Steam's 5-character code type has no standard otpauth representation, and every
-validator speaks a different dialect:
+Steam's 5-character code type has no standard otpauth representation, and every validator speaks a different dialect:
 
 - `otpauth://steam/...` — what TOTPull exports; understood by Stratum (Authenticator Pro) and TOTPull itself. Bitwarden's parser ignores this host, so it never appears in the chooser.
-- `otpauth://totp/Steam:...&issuer=Steam` — the common convention (Aegis exports this), but Bitwarden imports it **wrong**: the generated code comes out numeric instead of Steam's alphanumeric 5-character set (unfixed as of 2026-06, steamguard-cli#468). KeePassXC/gopass additionally want an `encoder=steam` parameter Bitwarden ignores.
-- `steam://SECRET` — Bitwarden's only Steam format. The **Bitwarden Authenticator**
-  app reads it (the password-manager app itself dropped the hand-typed field), so for
-  Bitwarden the three-bar menu offers **复制 Bitwarden Authenticator 密钥**: it puts
-  `steam://<secret>` on the clipboard for pasting/importing there. The deep-link item
-  still works for Stratum-style validators.
-- **扫码导入** (+ menu) — the in-app camera scanner reads single `otpauth://` QR codes and Google migration QR codes (ten-entry batches included), so you can pull entries in from any validator that exports them as images without file or clipboard round-trips.
+- `otpauth://totp/Steam:...&issuer=Steam` — the common convention (Aegis exports this), but Bitwarden imports it **wrong**: the generated code comes out numeric instead of Steam's alphanumeric 5-character set (unfixed as of 2026-06, steamguard-cli#468). KeePassXC / gopass additionally want an `encoder=steam` parameter Bitwarden ignores.
+- `steam://SECRET` — Bitwarden's only Steam format. The **Bitwarden Authenticator** app reads it (the password-manager app itself dropped the hand-typed field), so for Bitwarden the entry menu offers **Copy Bitwarden Authenticator secret**: it puts `steam://<secret>` on the clipboard for pasting or importing there. The deep-link item still works for Stratum-style validators.
+- **Scan QR code** — the in-app camera scanner reads single `otpauth://` QR codes and Google migration QR codes (ten-entry batches included), so you can pull entries in from any validator that exports them as images without file or clipboard round-trips.
 
 ## Storage
 
-Entries are written as a single AES/GCM blob (`vault.bin`) in the app's private directory. The key lives in the Android keystore, so the file is useless when copied off the device. Changing the package name changes the uid and therefore the key — a renamed build starts with an empty vault.
+Entries are written as a single AES/GCM blob (`vault.bin`) in the app's private directory. The key lives in the Android keystore, so the file is useless when copied off the device. Changing the package name changes the uid and therefore the key; a renamed build starts with an empty vault.
 
-If the vault ever becomes unreadable, writing is refused rather than overwriting it with an empty list. The contents cannot be recovered, but clearing this app's data from system settings removes the broken file and key and lets you import again. Riot, Steam and Google Authenticator still hold the originals.
+If the vault ever becomes unreadable, writing is refused rather than overwriting it with an empty list. The contents cannot be recovered from TOTPull, but clearing this app's data from system settings removes the broken file and key and lets you import again. The original source apps still hold their copies when extraction was used.
 
 On startup the vault is normalised once: secrets that an older build double-encoded are rewritten to canonical base32 so exports and de-duplication use the same value as code generation.
 
@@ -82,7 +165,13 @@ On startup the vault is normalised once: secrets that an older build double-enco
 
 Output: `app/build/outputs/apk/debug/app-debug.apk`.
 
-The debug keystore in `keystore/` is the standard public Android debug key (`android`/`android`). It exists so a fresh clone builds without setup. Never use it for a release build.
+Unit tests:
+
+```
+./gradlew :app:testDebugUnitTest
+```
+
+The debug keystore in `keystore/` is the standard public Android debug key (`android` / `android`). It exists so a fresh clone builds without setup. Never use it for a release build.
 
 ## Legal
 
