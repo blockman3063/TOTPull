@@ -1,5 +1,6 @@
 package io.blockman.totpull;
 
+import android.app.ActivityManager;
 import android.app.Application;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -109,6 +110,13 @@ public final class HookCore {
     private static volatile Application _application;
 
     private static boolean _receiverInstalled;
+
+    /** The vault's open round as published through the framework; null when unsupported. */
+    private static volatile SharedPreferences _roundPrefs;
+    /** Round we already answered unasked, so the startup retries answer it only once. */
+    private static long _answeredRound;
+    /** Set while answering unasked: "nothing yet" is then not worth reporting. */
+    private static boolean _unasked;
 
     /** Package and human label of the app we are injected into; one value per process. */
     private static volatile String _package = TARGET;
@@ -246,6 +254,7 @@ public final class HookCore {
         }
         _lastAegisAnnounce = now;
         announce(context);
+        answerOpenRound(context);
     }
 
     private static void handleAegisProbe(Context context) {
@@ -526,6 +535,10 @@ public final class HookCore {
         return sb.append('"').toString();
     }
 
+    public static void setRoundPrefs(SharedPreferences prefs) {
+        _roundPrefs = prefs;
+    }
+
     /** Called once by the modern module entry after Application.onCreate(). */
     public static void onApplication(Context app, String packageName, String label) {
         if (app == null || _receiverInstalled) {
@@ -609,11 +622,29 @@ public final class HookCore {
                 @Override
                 public void run() {
                     announce(context);
+                    answerOpenRound(context);
                 }
             }, delay);
         }
     }
 
+    /**
+     * Answers the vault's open round without waiting to be asked. The vault is usually frozen by
+     * the time we are up, so the READY it should react to stays queued until the user returns.
+     */
+    private static void answerOpenRound(Context context) {
+        long since = ProbeRound.openSince(_roundPrefs, _package);
+        if (since == 0L || since == _answeredRound) {
+            return;
+        }
+        log("open round found, answering unasked");
+        _unasked = true;
+        try {
+            handleProbe(context);
+        } finally {
+            _unasked = false;
+        }
+    }
 
     /** Answers exactly one request, then goes quiet again. */
     public static void handleProbe(Context context) {
@@ -1156,6 +1187,7 @@ public final class HookCore {
             out.putExtra("source_label", _label);
             context.sendBroadcast(out);
             log("sent " + uris.length() + " accounts");
+            _answeredRound = ProbeRound.openSince(_roundPrefs, _package);
             bringBack(context);
         } catch (Throwable t) {
             log("entries reply failed: " + t);
@@ -1281,6 +1313,9 @@ public final class HookCore {
 
     private static void reply(Context context, boolean ok, String otpauth,
                               String puuid, String note, String error) {
+        if (!ok && _unasked) {
+            return;
+        }
         try {
             Intent out = new Intent(ACTION_RESULT);
             out.setPackage(SELF_PACKAGE);
@@ -1301,6 +1336,7 @@ public final class HookCore {
             out.putExtra("source_label", _label);
             context.sendBroadcast(out);
             if (ok) {
+                _answeredRound = ProbeRound.openSince(_roundPrefs, _package);
                 bringBack(context);
             }
         } catch (Throwable t) {
@@ -1321,6 +1357,9 @@ public final class HookCore {
      * user out then would kill the round before the next retry.
      */
     private static void bringBack(final Context context) {
+        // A probe that was deferred while we were frozen can surface long after its round ended;
+        // answering it must not yank the user out of this app.
+        final boolean openNow = roundMayBeOpen();
         long now = System.currentTimeMillis();
         if (now - _lastBringBack < 20_000L) {
             return;
@@ -1334,9 +1373,22 @@ public final class HookCore {
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             // Give the answer broadcast a moment to land, so the report is already on disk by the
             // time the activity resumes and goes looking for it.
-            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            final Handler handler = new Handler(Looper.getMainLooper());
+            handler.postDelayed(new Runnable() {
+                private int _waits;
+
                 @Override
                 public void run() {
+                    // Checked again because the round may reach us just after the probe did.
+                    if (!openNow && !roundMayBeOpen()) {
+                        _lastBringBack = 0L;
+                        return;
+                    }
+                    // Android silently drops the start until our own window is up.
+                    if (!isForeground() && _waits++ < 20) {
+                        handler.postDelayed(this, 300L);
+                        return;
+                    }
                     try {
                         context.startActivity(back);
                         log("brought vault back");
@@ -1348,6 +1400,17 @@ public final class HookCore {
         } catch (Throwable t) {
             log("bring back failed: " + t);
         }
+    }
+
+    /** Without remote preferences there is no way to tell, so assume the vault is waiting. */
+    private static boolean roundMayBeOpen() {
+        return _roundPrefs == null || ProbeRound.openSince(_roundPrefs, _package) != 0L;
+    }
+
+    private static boolean isForeground() {
+        ActivityManager.RunningAppProcessInfo info = new ActivityManager.RunningAppProcessInfo();
+        ActivityManager.getMyMemoryState(info);
+        return info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
     }
 
     private static List<WeakReference<SharedPreferences>> snapshot() {

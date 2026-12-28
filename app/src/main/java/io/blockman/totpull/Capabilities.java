@@ -2,9 +2,11 @@ package io.blockman.totpull;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 
 /**
@@ -48,6 +50,7 @@ public final class Capabilities {
     /** {@code su} exists but never answered within the timeout - usually a frozen manager. */
     public static final int ROOT_TIMEOUT = 2;
 
+    private static final String TAG = "TOTPull";
     private static final String PREFS = "capabilities";
     private static final String KEY_ROOT = "root_state";
     private static final String KEY_MODULE = "module_ready";
@@ -70,6 +73,11 @@ public final class Capabilities {
 
     /** How long we wait for a shell that is already authorised. Generous, but bounded. */
     private static final int ROOT_QUICK_TIMEOUT = 5000;
+    /** Used when the user asked for the check and may still have to answer a consent prompt. */
+    public static final int ROOT_PROMPT_TIMEOUT = 15000;
+
+    /** Shell convention for "command not found / not executable". */
+    private static final int EXIT_NOT_STARTED = 127;
 
     private Capabilities() {
     }
@@ -148,24 +156,35 @@ public final class Capabilities {
      * retry instead of locking into "no root".
      */
     public static int detectRoot(Context context) {
-        String su = findSu();
-        if (su == null) {
-            prefs(context).edit().putInt(KEY_ROOT, ROOT_DENIED).commit();
-            return ROOT_DENIED;
-        }
+        return detectRoot(context, ROOT_QUICK_TIMEOUT);
+    }
 
-        Shell result = exec(su, "id", ROOT_QUICK_TIMEOUT);
-        int state;
+    public static int detectRoot(Context context, int timeoutMs) {
+        // KernelSU and APatch hide su from apps they have not granted, so "no su" is only true
+        // for now: the answer has to be asked for again, never trusted from the cache alone.
+        String su = findSu();
+        int state = su == null ? ROOT_DENIED : rootStateOf(exec(su, "id", timeoutMs));
+        prefs(context).edit().putInt(KEY_ROOT, state).commit();
+        Log.i(TAG, "root state=" + state + " su=" + su);
+        return state;
+    }
+
+    static int rootStateOf(Shell result) {
         if (result == null) {
             // Never answered: the manager is unreachable, not necessarily unwilling.
-            state = ROOT_TIMEOUT;
-        } else if (result.exitCode == 0 && result.output.contains("uid=0")) {
-            state = ROOT_GRANTED;
-        } else {
-            state = ROOT_DENIED;
+            return ROOT_TIMEOUT;
         }
-        prefs(context).edit().putInt(KEY_ROOT, state).commit();
-        return state;
+        return result.exitCode == 0 && result.output.contains("uid=0")
+                ? ROOT_GRANTED : ROOT_DENIED;
+    }
+
+    /** Stops an app through root so that its next launch gets a fresh, hooked process. */
+    public static boolean forceStop(String packageName) {
+        if (packageName == null || !packageName.matches("[A-Za-z0-9_.]+")) {
+            return false;
+        }
+        Shell result = su("am force-stop --user current " + packageName, 8000);
+        return result != null && result.exitCode == 0;
     }
 
     /** First executable {@code su} we can find, or null when the device has none. */
@@ -409,9 +428,14 @@ public final class Capabilities {
             String[] argv = new String[args.length + 1];
             argv[0] = binary;
             System.arraycopy(args, 0, argv, 1, args.length);
-            process = new ProcessBuilder(argv)
-                    .redirectErrorStream(true)
-                    .start();
+            try {
+                process = new ProcessBuilder(argv)
+                        .redirectErrorStream(true)
+                        .start();
+            } catch (IOException notStarted) {
+                // A definite "no", unlike the null below which means "no answer".
+                return new Shell(EXIT_NOT_STARTED, String.valueOf(notStarted.getMessage()));
+            }
             final Process running = process;
             final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             Thread pump = new Thread(() -> {

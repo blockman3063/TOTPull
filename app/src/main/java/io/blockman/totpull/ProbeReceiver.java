@@ -28,8 +28,9 @@ import io.blockman.totpull.ui.MainActivity;
  * <p>Registered in the manifest rather than at runtime on purpose. The import flow now launches
  * the source app first, which puts us in the background where Android freezes the process within
  * about a second. A runtime receiver registered on a frozen process is not considered live, so the
- * system drops the broadcast ({@code Enqueued broadcast ... : 0}). A manifest receiver wakes the
- * process instead, which is the only way the answer survives.
+ * system drops the broadcast ({@code Enqueued broadcast ... : 0}). A manifest receiver keeps the
+ * answer queued instead. Some OEM freezers only deliver it once the user is back in this app, so
+ * it can arrive just after the activity resumed; {@link #setForegroundListener} covers that.
  */
 public class ProbeReceiver extends BroadcastReceiver {
 
@@ -42,7 +43,7 @@ public class ProbeReceiver extends BroadcastReceiver {
     public static final String ACTION_PROBE = "io.blockman.totpull.action.PROBE";
 
     /** How long an opened round may still react to the module waking up. */
-    private static final long ROUND_TTL_MS = 120_000L;
+    private static final long ROUND_TTL_MS = ProbeRound.TTL_MS;
 
     private static final String PREFS = "probe_state";
     /** JSON blob describing the last completed round; read by the UI on resume. */
@@ -56,6 +57,13 @@ public class ProbeReceiver extends BroadcastReceiver {
     static final String KEY_PENDING_SINCE = "pending_since";
 
     private static final String CHANNEL = "probe";
+
+    /** Run when an answer lands while the UI is already in front. Main thread only. */
+    private static Runnable sForegroundListener;
+
+    public static void setForegroundListener(Runnable listener) {
+        sForegroundListener = listener;
+    }
 
     /**
      * The receiver is exported, so any app could post to this action. Only accept answers that
@@ -262,6 +270,7 @@ public class ProbeReceiver extends BroadcastReceiver {
 
     public static void clearPending(Context context) {
         prefs(context).edit().remove(KEY_PENDING_SINCE).commit();
+        ProbeRound.disarm(HookStatus.SERVICE);
     }
 
     public static long pendingSince(Context context) {
@@ -361,6 +370,10 @@ public class ProbeReceiver extends BroadcastReceiver {
     // ------------------------------------------------------------------ notify / come back
 
     private void notifyAndReturn(Context context) {
+        if (sForegroundListener != null) {
+            sForegroundListener.run();
+            return;
+        }
         boolean shown = postNotification(context);
         if (shown) {
             // With a notification waiting, the user can always get back; do not fight the

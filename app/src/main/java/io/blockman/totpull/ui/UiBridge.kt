@@ -111,6 +111,9 @@ object UiBridge {
 
         fun onFastPathChanged(enabled: Boolean)
 
+        /** Root row tap: ask the root manager again instead of showing the cached answer. */
+        fun onRedetectRoot()
+
         /** InfoPage "start" button: finish first-run setup and land on the codes page. */
         fun onSetupStart()
         fun onExportAll()
@@ -187,6 +190,9 @@ object UiBridge {
 
     /** Last known module readiness; null = not determined yet. Read by the info page. */
     val moduleReady = mutableStateOf<Boolean?>(null)
+
+    /** True while a user-requested root check is waiting for the root manager. */
+    val rootDetecting = mutableStateOf(false)
 
     /** Whether the first-run setup was finished. Read by the info page. */
     val setupDone = mutableStateOf(false)
@@ -278,6 +284,10 @@ object UiBridge {
 
     fun setModuleReady(value: Boolean?) {
         moduleReady.value = value
+    }
+
+    fun setRootDetecting(value: Boolean) {
+        rootDetecting.value = value
     }
 
     fun setSetupDone(value: Boolean) {

@@ -203,11 +203,16 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(18.dp))
 
-        // 4. Permissions (no Re-detect button)
+        // 4. Permissions (tap the Root row to re-detect)
         FlSectionGroup(title = stringResource(R.string.info_section_perm)) {
+            val rootDetecting = UiBridge.rootDetecting.value
             val rootValueText: String
             val rootValueColor: Color
             when {
+                rootDetecting -> {
+                    rootValueText = stringResource(R.string.cap_detecting)
+                    rootValueColor = colors.onSurfaceSecondary
+                }
                 rootState == Capabilities.ROOT_GRANTED -> {
                     rootValueText = stringResource(R.string.row_root_granted)
                     rootValueColor = colors.success
@@ -230,7 +235,9 @@ fun SettingsScreen(
                 title = stringResource(R.string.row_root),
                 value = rootValueText,
                 valueColor = rootValueColor,
-                iconTint = if (hasRoot) colors.success else colors.onSurfaceTertiary.copy(alpha = 0.35f)
+                iconTint = if (hasRoot) colors.success else colors.onSurfaceTertiary.copy(alpha = 0.35f),
+                onClickLabel = stringResource(R.string.cap_detect),
+                onClick = { if (!rootDetecting) UiBridge.host?.onRedetectRoot() }
             )
             FlSectionDivider()
             SettingsValueRow(
@@ -665,12 +672,30 @@ private fun SettingsValueRow(
     value: String,
     valueColor: Color,
     @DrawableRes iconRes: Int? = null,
-    iconTint: Color? = null
+    iconTint: Color? = null,
+    onClickLabel: String? = null,
+    onClick: (() -> Unit)? = null
 ) {
     val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
+    val clickModifier = if (onClick == null) {
+        Modifier
+    } else {
+        Modifier
+            .background(if (pressed) pressedOverlay else Color.Transparent)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClickLabel = onClickLabel,
+                onClick = onClick
+            )
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(clickModifier)
             .heightIn(min = 52.dp)
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically

@@ -15,6 +15,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -47,10 +49,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.blockman.totpull.Capabilities;
 import io.blockman.totpull.HookStatus;
 import io.blockman.totpull.ProbeReceiver;
+import io.blockman.totpull.ProbeRound;
 import io.blockman.totpull.R;
 import io.blockman.totpull.TotpEntry;
 import io.blockman.totpull.TotpGenerator;
@@ -159,7 +163,18 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /** null = not yet determined, TRUE = the module has usable data, FALSE = it does not. */
     private Boolean _moduleReady = null;
 
-    private long _lastRootAttempt;
+    /** Minimum gap between automatic root checks while root is missing. */
+    private static final long ROOT_REFRESH_MS = 15_000L;
+
+    /**
+     * Elapsed-realtime of the last root check, 0 when this process has not checked yet. Static so
+     * that recreating the activity (theme, language) does not ask the root manager again.
+     */
+    private static long _lastRootAttempt;
+    private static final AtomicBoolean _rootChecking = new AtomicBoolean();
+
+    /** The source app needed a restart to load the module and we had no root to do it. */
+    private volatile boolean _restartAdvised;
 
     /** Keeps the "vault is unreadable" warning to once per process. */
     private boolean _vaultWarnShown;
@@ -252,6 +267,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     @Override
     public void onTabChanged(int tab) {
         _tab = tab;
+        if (tab == 1) {
+            refreshRootIfDue();
+        }
     }
 
     private void commitSort(String mode, boolean descending) {
@@ -404,6 +422,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     @Override
     public void onFastPathChanged(boolean enabled) {
         Capabilities.setFastPathEnabled(this, enabled);
+    }
+
+    @Override
+    public void onRedetectRoot() {
+        checkRoot(true);
     }
 
     @Override
@@ -826,6 +849,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         // The answer is delivered to ProbeReceiver, possibly while this activity was not running.
         // Show whatever came back as soon as we are back in front of the user.
         showProbeReport();
+        // A frozen process gets its queued answer only after this resume.
+        ProbeReceiver.setForegroundListener(this::showProbeReport);
+        if (_restartAdvised && _pendingProbe != null) {
+            _handler.postDelayed(this::adviseRestartIfStillUnhooked, 2500);
+        }
 
         // Back from the deeplink chooser: mark the batch green and re-offer the menu, so a
         // multi-batch export keeps going without rebuilding the whole flow. Fires only when
@@ -859,25 +887,15 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             }).start();
         }
 
-        // Root can be granted while we were in the background. The throttle keeps us from poking
-        // su on every resume on devices that have no root at all.
-        boolean stale = System.currentTimeMillis() - _lastRootAttempt > 60000;
-        if (!Capabilities.hasRoot(this) && _tab == 1 && stale) {
-            _lastRootAttempt = System.currentTimeMillis();
-            new Thread(() -> {
-                Capabilities.forgetRoot(this);
-                Capabilities.detectRoot(this);
-                refreshModuleStateBlocking();
-                runOnUiThread(() -> {
-                    if (Capabilities.hasRoot(this)) {
-                        toast(getString(R.string.cap_root_ok));
-                    }
-                    refreshInfo();
-                });
-            }).start();
-        }
+        refreshRootIfDue();
 
         refreshInfo();
+    }
+
+    @Override
+    protected void onPause() {
+        ProbeReceiver.setForegroundListener(null);
+        super.onPause();
     }
 
     @Override
@@ -1833,21 +1851,57 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /**
      * Re-runs detection and repaints the info page.
      *
-     * <p>Root managers grant access from their own list; there is no consent prompt to wait for,
-     * so a "no answer" is reported as such instead of being cached as a refusal.
+     * <p>"No answer" is reported as such instead of being cached as a refusal. Only a check the
+     * user asked for waits long enough for a consent prompt and announces its result.
      */
-    private void detectRoot(boolean firstRun) {
-        toast(getString(R.string.cap_detecting));
-        _lastRootAttempt = System.currentTimeMillis();
-        if (firstRun) {
-            UiBridge.INSTANCE.showTab(1);
+    private void checkRoot(boolean userInitiated) {
+        if (!_rootChecking.compareAndSet(false, true)) {
+            return;
         }
+        _lastRootAttempt = SystemClock.elapsedRealtime();
+        if (userInitiated) {
+            UiBridge.INSTANCE.setRootDetecting(true);
+        }
+        boolean before = Capabilities.hasRoot(this);
         new Thread(() -> {
-            Capabilities.forgetRoot(this);
-            Capabilities.detectRoot(this);
-            refreshModuleStateBlocking();
-            runOnUiThread(this::refreshInfo);
+            try {
+                // The previous answer stays visible until the new one overwrites it.
+                int state = userInitiated
+                        ? Capabilities.detectRoot(this, Capabilities.ROOT_PROMPT_TIMEOUT)
+                        : Capabilities.detectRoot(this);
+                boolean granted = state == Capabilities.ROOT_GRANTED;
+                if (userInitiated || (granted && !before)) {
+                    refreshModuleStateBlocking();
+                }
+                runOnUiThread(() -> {
+                    if (granted && (userInitiated || !before)) {
+                        toast(getString(R.string.cap_root_ok));
+                    } else if (userInitiated) {
+                        toast(getString(state == Capabilities.ROOT_TIMEOUT
+                                ? R.string.root_timeout_hint : R.string.root_denied_hint));
+                    }
+                });
+            } finally {
+                _rootChecking.set(false);
+                runOnUiThread(() -> {
+                    UiBridge.INSTANCE.setRootDetecting(false);
+                    refreshInfo();
+                });
+            }
         }).start();
+    }
+
+    /**
+     * Root is granted and revoked in another app, so a cached answer is only a starting point.
+     * Verified once per process; while root is missing it is asked again on later resumes.
+     */
+    private void refreshRootIfDue() {
+        boolean due = _lastRootAttempt == 0
+                || (!Capabilities.hasRoot(this)
+                && SystemClock.elapsedRealtime() - _lastRootAttempt > ROOT_REFRESH_MS);
+        if (due) {
+            checkRoot(false);
+        }
     }
 
     /** Only root can answer this; without it we leave {@link #_moduleReady} unknown. */
@@ -2467,7 +2521,29 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private void startProbeRound(ExtractTarget target) {
         UiBridge.INSTANCE.setPendingProbeLabel(target.label(this));
         toast(getString(R.string.probe_go_hint, target.label(this)));
+        new Thread(() -> {
+            ProbeRound.arm(HookStatus.SERVICE, target.packageName);
+            // Launching only resumes a process that is already there, and one that predates the
+            // module (or its last update) would never answer.
+            boolean restart = ProbeRound.needsRestart(HookStatus.SERVICE, target.packageName);
+            boolean stopped = restart && Capabilities.hasRoot(this)
+                    && Capabilities.forceStop(target.packageName);
+            _restartAdvised = restart && !stopped;
+            runOnUiThread(() -> {
+                if (_pendingProbe != target) {
+                    // Cancelled meanwhile; take back what we just published.
+                    ProbeRound.disarm(HookStatus.SERVICE);
+                    return;
+                }
+                launchProbeRound(target);
+            });
+        }).start();
+    }
 
+    private void launchProbeRound(ExtractTarget target) {
+        // Asked before leaving: we may be frozen by the time the first retry is due. A live
+        // process gets this one as soon as it is in front.
+        sendProbe(target);
         launchTarget(target);
         for (int delay : PROBE_RETRY_MS) {
             _handler.postDelayed(() -> {
@@ -2478,6 +2554,33 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             }, delay);
         }
         _handler.postDelayed(_probeTimeout, PROBE_TIMEOUT_MS);
+    }
+
+    /** Without root only the user can restart the source app, so take them to where that is. */
+    private void adviseRestartIfStillUnhooked() {
+        ExtractTarget target = _pendingProbe;
+        if (target == null || !_restartAdvised) {
+            return;
+        }
+        new Thread(() -> {
+            // It has been launched since, so "not hooked" now really means a leftover process.
+            boolean unhooked = ProbeRound.needsRestart(HookStatus.SERVICE, target.packageName);
+            runOnUiThread(() -> {
+                if (!unhooked || _pendingProbe != target || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                _restartAdvised = false;
+                onCancelPendingProbe();
+                new MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.report_title)
+                        .setMessage(getString(R.string.report_restart_needed, target.label(this)))
+                        .setPositiveButton(R.string.report_open_app_info, (d, w) -> startActivity(
+                                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", target.packageName, null))))
+                        .setNegativeButton(R.string.cancel, null)
+                        .show();
+            });
+        }).start();
     }
 
     private boolean needsNotificationPermission() {
@@ -3015,7 +3118,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private void startFirstRun() {
         UiBridge.INSTANCE.showTab(1);
         if (!Capabilities.isRootDecided(this)) {
-            detectRoot(true);
+            checkRoot(true);
         }
     }
 

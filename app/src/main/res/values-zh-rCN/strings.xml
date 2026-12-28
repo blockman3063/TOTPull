@@ -112,6 +112,8 @@
     <string name="report_duplicate">已读取到「%1$s」，但这条已经在列表里了。</string>
     <string name="report_failed">没有读到验证码：%1$s</string>
     <string name="report_timeout">在 %1$s 里没有等到验证码。打开它并显示一次验证码后再试。</string>
+    <string name="report_restart_needed">%1$s 在模块加载之前就已经在运行，无法应答。请在应用信息里强行停止它，然后重新导入。</string>
+    <string name="report_open_app_info">应用信息</string>
     <string name="report_stay">知道了</string>
     <string name="report_many">已读取到 %1$d 个验证码账号，新增 %2$d 个。</string>
 
@@ -295,6 +297,7 @@
     <string name="route_root_file">Root 读文件</string>
     <string name="route_root_db">Root 读数据库</string>
     <string name="root_timeout_hint">root 检测超时，请在授权管理器里允许 TOTPull 后重试</string>
+    <string name="root_denied_hint">未获得 root，请在授权管理器里允许 TOTPull 后再点一次 Root</string>
     <string name="root_needed_aegis">读 Aegis 需要 root；没有 root 请用文件导入</string>
     <string name="root_needed_azure">读 Microsoft Authenticator 需要 root；没有 root 请用文件导入</string>
     <string name="aegis_vault_unreadable">读不到 Aegis vault：%1$s</string>

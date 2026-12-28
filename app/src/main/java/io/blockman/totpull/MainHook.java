@@ -90,6 +90,12 @@ public class MainHook extends XposedModule {
 
     /** Registers the probe receiver through our own business layer. */
     private void hookApplication() {
+        try {
+            HookCore.setRoundPrefs(getRemotePreferences(ProbeRound.GROUP));
+        } catch (Throwable t) {
+            // Embedded frameworks have no remote preferences; the broadcast handshake remains.
+            moduleLog("remote preferences unavailable: " + t);
+        }
         int i = 0;
         for (Method method : methodsNamed(Application.class, "onCreate")) {
             final String id = "totpull-app-oncreate-" + (i++);
