@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -228,26 +229,28 @@ fun SettingsScreen(
                 iconRes = R.drawable.ic_root_hash,
                 title = stringResource(R.string.row_root),
                 value = rootValueText,
-                valueColor = rootValueColor
+                valueColor = rootValueColor,
+                iconTint = if (hasRoot) colors.success else colors.onSurfaceTertiary.copy(alpha = 0.35f)
             )
             FlSectionDivider()
             SettingsValueRow(
                 iconRes = R.drawable.ic_lsposed,
                 title = stringResource(R.string.row_lsposed),
                 value = stringResource(if (moduleOk) R.string.row_lsposed_on else R.string.row_lsposed_off),
-                valueColor = if (moduleOk) colors.success else colors.onSurfaceSecondary
+                valueColor = if (moduleOk) colors.success else colors.onSurfaceSecondary,
+                iconTint = if (moduleOk) colors.success else colors.onSurfaceTertiary.copy(alpha = 0.35f)
             )
-            if (hasRoot) {
-                FlSectionDivider()
-                SettingsSwitchRow(
-                    title = stringResource(R.string.row_fast),
-                    checked = fastPath,
-                    onCheckedChange = { enabled ->
-                        fastPath = enabled
-                        UiBridge.host?.onFastPathChanged(enabled)
-                    }
-                )
-            } else {
+            FlSectionDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.row_fast),
+                checked = fastPath && hasRoot,
+                enabled = hasRoot,
+                onCheckedChange = { enabled ->
+                    fastPath = enabled
+                    UiBridge.host?.onFastPathChanged(enabled)
+                }
+            )
+            if (!hasRoot) {
                 FlSectionDivider()
                 SettingsClickableRow(
                     title = stringResource(R.string.cap_open_manager),
@@ -606,19 +609,20 @@ private fun ThemeSegment(
 private fun SettingsSwitchRow(
     title: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
 ) {
     val colors = FlTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
     val rowBg by animateColorAsState(
-        targetValue = if (pressed) pressedOverlay else Color.Transparent,
+        targetValue = if (pressed && enabled) pressedOverlay else Color.Transparent,
         animationSpec = tween(durationMillis = if (pressed) 80 else 200),
         label = "settingsSwitchRowBg"
     )
     val rowScale by animateFloatAsState(
-        targetValue = if (pressed) 1.012f else 1f,
+        targetValue = if (pressed && enabled) 1.012f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
         label = "settingsSwitchRowScale"
     )
@@ -631,7 +635,9 @@ private fun SettingsSwitchRow(
                 scaleY = rowScale
             }
             .background(rowBg)
+            .alpha(if (enabled) 1f else 0.52f)
             .clickable(
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null
             ) { onCheckedChange(!checked) }
@@ -641,7 +647,7 @@ private fun SettingsSwitchRow(
         BasicText(
             text = title,
             style = TextStyle(
-                color = colors.onSurface,
+                color = if (enabled) colors.onSurface else colors.onSurfaceTertiary,
                 fontSize = 15.sp,
                 lineHeight = 20.sp,
                 fontWeight = FontWeight.Medium,
@@ -652,7 +658,11 @@ private fun SettingsSwitchRow(
             overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.width(12.dp))
-        FlSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        FlSwitch(
+            checked = checked,
+            onCheckedChange = if (enabled) onCheckedChange else null,
+            enabled = enabled
+        )
     }
 }
 
@@ -661,7 +671,8 @@ private fun SettingsValueRow(
     title: String,
     value: String,
     valueColor: Color,
-    @DrawableRes iconRes: Int? = null
+    @DrawableRes iconRes: Int? = null,
+    iconTint: Color? = null
 ) {
     val colors = FlTheme.colors
     Row(
@@ -675,7 +686,7 @@ private fun SettingsValueRow(
             Image(
                 painter = painterResource(id = iconRes),
                 contentDescription = null,
-                colorFilter = ColorFilter.tint(colors.onSurfaceSecondary),
+                colorFilter = ColorFilter.tint(iconTint ?: colors.onSurfaceSecondary),
                 modifier = Modifier.size(20.dp)
             )
             Spacer(Modifier.width(12.dp))

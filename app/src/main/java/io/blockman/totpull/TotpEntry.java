@@ -117,9 +117,10 @@ public class TotpEntry {
         }
         if (isHotp()) {
             sb.append("&counter=").append(counter);
-        } else {
-            sb.append("&algorithm=").append(getAlgorithmForMac());
-            sb.append("&digits=").append(digits);
+        }
+        sb.append("&algorithm=").append(getAlgorithmForMac());
+        sb.append("&digits=").append(digits);
+        if (!isHotp()) {
             sb.append("&period=").append(period);
         }
         return sb.toString();

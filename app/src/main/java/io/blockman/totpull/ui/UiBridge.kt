@@ -10,12 +10,18 @@ import androidx.compose.ui.unit.dp
 import io.blockman.totpull.TotpEntry
 
 /** Metadata about an app TOTPull can extract codes from, for UI pickers. */
-data class ExtractTargetInfo(
+data class ExtractTargetInfo @JvmOverloads constructor(
     val packageName: String,
     val label: String,
     val installed: Boolean,
-    val supportsRoot: Boolean
-)
+    val supportsRoot: Boolean,
+    val xposedAvailable: Boolean = false,
+    val rootAvailable: Boolean = false
+) {
+    /** True when the app is present and at least one extraction transport is usable. */
+    val canExtract: Boolean
+        get() = installed && (xposedAvailable || rootAvailable)
+}
 
 /**
  * Bridge between the legacy Java activity (business logic, store, dialogs) and the

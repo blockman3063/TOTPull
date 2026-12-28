@@ -8,6 +8,7 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.content.Intent;
+import android.graphics.PorterDuff;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -48,6 +49,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import io.blockman.totpull.Capabilities;
+import io.blockman.totpull.HookStatus;
 import io.blockman.totpull.ProbeReceiver;
 import io.blockman.totpull.R;
 import io.blockman.totpull.TotpEntry;
@@ -631,6 +633,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     public void onImportFromApp(String packageName) {
         ExtractTarget target = packageName == null ? null : findTarget(packageName);
         if (target != null) {
+            if (refuseExtractIfUnprivileged(target)) {
+                return;
+            }
             startProbe(target);
         }
     }
@@ -727,13 +732,17 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     @Override
     public List<ExtractTargetInfo> extractTargets() {
         List<ExtractTargetInfo> out = new ArrayList<>(EXTRACT_TARGETS.length);
+        boolean hasXposed = hasXposed();
+        boolean hasRoot = Capabilities.hasRoot(this);
         for (ExtractTarget target : EXTRACT_TARGETS) {
             boolean supportsRoot = supportsRootExtract(target.packageName);
             out.add(new ExtractTargetInfo(
                     target.packageName,
                     target.label(this),
                     isInstalled(target.packageName),
-                    supportsRoot));
+                    supportsRoot,
+                    hasXposed,
+                    supportsRoot && hasRoot));
         }
         return out;
     }
@@ -1661,25 +1670,79 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     private void showExtractTargets() {
         String[] labels = new String[EXTRACT_TARGETS.length];
+        String[] statuses = new String[EXTRACT_TARGETS.length];
         boolean[] lsposed = new boolean[EXTRACT_TARGETS.length];
         boolean[] root = new boolean[EXTRACT_TARGETS.length];
+        boolean[] enabled = new boolean[EXTRACT_TARGETS.length];
+        boolean[] xposedAvailable = new boolean[EXTRACT_TARGETS.length];
+        boolean[] rootAvailable = new boolean[EXTRACT_TARGETS.length];
+        boolean hasXposed = hasXposed();
+        boolean hasRoot = Capabilities.hasRoot(this);
         for (int i = 0; i < EXTRACT_TARGETS.length; i++) {
-            labels[i] = EXTRACT_TARGETS[i].label(this);
-            // Every target answers the module broadcast; Aegis and Microsoft
-            // Authenticator also expose an independent root route.
+            ExtractTarget target = EXTRACT_TARGETS[i];
+            labels[i] = target.label(this);
+            // Every target answers the module broadcast; several apps also expose an
+            // independent root route.
             lsposed[i] = true;
-            root[i] = supportsRootExtract(EXTRACT_TARGETS[i].packageName);
+            boolean supportsRoot = supportsRootExtract(target.packageName);
+            root[i] = supportsRoot;
+            boolean installed = isInstalled(target.packageName);
+            xposedAvailable[i] = hasXposed;
+            rootAvailable[i] = supportsRoot && hasRoot;
+            enabled[i] = installed && (xposedAvailable[i] || rootAvailable[i]);
+            if (!installed) {
+                statuses[i] = getString(R.string.app_not_installed);
+            } else if (!enabled[i] && supportsRoot) {
+                statuses[i] = getString(R.string.app_requires_xposed_or_root);
+            } else if (!enabled[i]) {
+                statuses[i] = getString(R.string.app_requires_xposed);
+            }
         }
         new MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.probe_title)
-                .setAdapter(iconRowAdapter(labels, lsposed, root),
-                        (d, which) -> startProbe(EXTRACT_TARGETS[which]))
+                .setAdapter(iconRowAdapter(labels, statuses, lsposed, root, enabled,
+                                xposedAvailable, rootAvailable),
+                        (d, which) -> {
+                            if (which >= 0 && which < EXTRACT_TARGETS.length
+                                    && enabled[which]) {
+                                startProbe(EXTRACT_TARGETS[which]);
+                            }
+                        })
                 .show();
     }
 
     /** Dialog rows showing a label plus the LSPosed and root capability icons. */
     private ArrayAdapter<String> iconRowAdapter(String[] labels, boolean[] lsposed, boolean[] root) {
+        boolean[] enabled = new boolean[labels.length];
+        boolean[] xposedAvailable = new boolean[labels.length];
+        boolean[] rootAvailable = new boolean[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            enabled[i] = true;
+            xposedAvailable[i] = lsposed[i];
+            rootAvailable[i] = root[i];
+        }
+        return iconRowAdapter(labels, null, lsposed, root, enabled, xposedAvailable, rootAvailable);
+    }
+
+    private ArrayAdapter<String> iconRowAdapter(
+            String[] labels,
+            String[] statuses,
+            boolean[] lsposed,
+            boolean[] root,
+            boolean[] enabled,
+            boolean[] xposedAvailable,
+            boolean[] rootAvailable) {
         return new ArrayAdapter<String>(this, R.layout.item_extract_target, labels) {
+            @Override
+            public boolean areAllItemsEnabled() {
+                return false;
+            }
+
+            @Override
+            public boolean isEnabled(int position) {
+                return position >= 0 && position < enabled.length && enabled[position];
+            }
+
             @NonNull
             @Override
             public View getView(int position, View convertView, @NonNull ViewGroup parent) {
@@ -1688,14 +1751,73 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     row = LayoutInflater.from(getContext())
                             .inflate(R.layout.item_extract_target, parent, false);
                 }
-                ((TextView) row.findViewById(R.id.target_label)).setText(getItem(position));
-                row.findViewById(R.id.target_lsposed).setVisibility(
-                        lsposed[position] ? View.VISIBLE : View.GONE);
-                row.findViewById(R.id.target_root).setVisibility(
-                        root[position] ? View.VISIBLE : View.GONE);
+                boolean rowEnabled = isEnabled(position);
+                TextView labelView = row.findViewById(R.id.target_label);
+                labelView.setText(getItem(position));
+                labelView.setTextColor(getColor(rowEnabled
+                        ? R.color.text_primary : R.color.text_tertiary));
+                labelView.setAlpha(rowEnabled ? 1f : 0.52f);
+
+                TextView statusView = row.findViewById(R.id.target_status);
+                String status = statuses != null && position < statuses.length
+                        ? statuses[position] : null;
+                if (status == null || status.isEmpty()) {
+                    statusView.setVisibility(View.GONE);
+                } else {
+                    statusView.setText(status);
+                    statusView.setVisibility(View.VISIBLE);
+                    statusView.setTextColor(getColor(R.color.status_warn_fg));
+                    statusView.setAlpha(0.85f);
+                }
+
+                bindCapabilityIcon(row.findViewById(R.id.target_lsposed),
+                        lsposed[position], xposedAvailable[position]);
+                bindCapabilityIcon(row.findViewById(R.id.target_root),
+                        root[position], rootAvailable[position]);
+                row.setEnabled(rowEnabled);
+                row.setAlpha(rowEnabled ? 1f : 0.72f);
                 return row;
             }
         };
+    }
+
+    private void bindCapabilityIcon(ImageView icon, boolean visible, boolean available) {
+        if (!visible) {
+            icon.setVisibility(View.GONE);
+            return;
+        }
+        icon.setVisibility(View.VISIBLE);
+        int color = getColor(available ? R.color.accent : R.color.text_tertiary);
+        icon.setColorFilter(color, PorterDuff.Mode.SRC_IN);
+        icon.setAlpha(available ? 1f : 0.35f);
+    }
+
+    /** Canonical Xposed / module readiness used by extract gating. */
+    private boolean hasXposed() {
+        return Boolean.TRUE.equals(_moduleReady) || HookStatus.isActive();
+    }
+
+    /**
+     * Defense-in-depth: refuse extraction when the source app is missing or neither
+     * Xposed nor Root (for root-capable targets) is available.
+     *
+     * @return true when the caller must stop
+     */
+    private boolean refuseExtractIfUnprivileged(ExtractTarget target) {
+        if (!isInstalled(target.packageName)) {
+            toast(getString(R.string.probe_not_installed, target.label(this)));
+            return true;
+        }
+        if (hasXposed()) {
+            return false;
+        }
+        if (supportsRootExtract(target.packageName) && Capabilities.hasRoot(this)) {
+            return false;
+        }
+        toast(getString(supportsRootExtract(target.packageName)
+                ? R.string.app_requires_xposed_or_root
+                : R.string.app_requires_xposed));
+        return true;
     }
 
     // ------------------------------------------------------------------ capabilities
@@ -1870,8 +1992,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
      * have been in the background for a while, hence the wake dialog further down.
      */
     private void startProbe(ExtractTarget target) {
-        if (!isInstalled(target.packageName)) {
-            toast(getString(R.string.probe_not_installed, target.label(this)));
+        if (refuseExtractIfUnprivileged(target)) {
             return;
         }
         if (AEGIS_PACKAGE.equals(target.packageName)) {
@@ -1912,17 +2033,38 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     /** Aegis has two valid transports: the unlocked in-memory vault, or the encrypted file. */
     private void showAegisRouteDialog(ExtractTarget target) {
+        showRouteDialog(target, R.string.route_aegis_title, R.string.route_root_file,
+                this::readAegisByRoot);
+    }
+
+    private void showRouteDialog(ExtractTarget target, int titleRes, int rootLabelRes,
+            java.util.function.Consumer<ExtractTarget> rootAction) {
+        boolean xposed = hasXposed();
+        boolean root = Capabilities.hasRoot(this);
+        boolean[] enabled = new boolean[]{xposed, root};
         new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.route_aegis_title)
+                .setTitle(titleRes)
                 .setAdapter(iconRowAdapter(
                         new String[]{getString(R.string.route_module_read),
-                                getString(R.string.route_root_file)},
+                                getString(rootLabelRes)},
+                        null,
                         new boolean[]{true, false},
-                        new boolean[]{false, true}), (dialog, which) -> {
+                        new boolean[]{false, true},
+                        enabled,
+                        new boolean[]{xposed, false},
+                        new boolean[]{false, root}), (dialog, which) -> {
                     if (which == 0) {
+                        if (!hasXposed()) {
+                            toast(getString(R.string.app_requires_xposed));
+                            return;
+                        }
                         probeViaBroadcast(target);
-                    } else {
-                        readAegisByRoot(target);
+                    } else if (which == 1) {
+                        if (!Capabilities.hasRoot(this)) {
+                            toast(getString(R.string.app_requires_xposed_or_root));
+                            return;
+                        }
+                        rootAction.accept(target);
                     }
                 })
                 .show();
@@ -1963,16 +2105,30 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /** Module read vs Root read for apps whose private files are plaintext on disk. */
     private void showGenericRouteDialog(ExtractTarget target) {
         boolean database = TWOFAS_PACKAGE.equals(target.packageName);
+        boolean xposed = hasXposed();
+        boolean root = Capabilities.hasRoot(this);
         new MaterialAlertDialogBuilder(this)
                 .setTitle(getString(R.string.route_app_title, target.label(this)))
                 .setAdapter(iconRowAdapter(
                         new String[]{getString(R.string.route_module_read),
                                 getString(database ? R.string.route_root_db : R.string.route_root_file)},
+                        null,
                         new boolean[]{true, false},
-                        new boolean[]{false, true}), (dialog, which) -> {
+                        new boolean[]{false, true},
+                        new boolean[]{xposed, root},
+                        new boolean[]{xposed, false},
+                        new boolean[]{false, root}), (dialog, which) -> {
                     if (which == 0) {
+                        if (!hasXposed()) {
+                            toast(getString(R.string.app_requires_xposed));
+                            return;
+                        }
                         probeViaBroadcast(target);
-                    } else {
+                    } else if (which == 1) {
+                        if (!Capabilities.hasRoot(this)) {
+                            toast(getString(R.string.app_requires_xposed_or_root));
+                            return;
+                        }
                         readTargetByRoot(target);
                     }
                 })
@@ -2142,20 +2298,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     /** Azure has two transports: module read (no root) or root database read. */
     private void showAzureRouteDialog(ExtractTarget target) {
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.route_azure_title)
-                .setAdapter(iconRowAdapter(
-                        new String[]{getString(R.string.route_module_read),
-                                getString(R.string.route_root_db)},
-                        new boolean[]{true, false},
-                        new boolean[]{false, true}), (dialog, which) -> {
-                    if (which == 0) {
-                        probeViaBroadcast(target);
-                    } else {
-                        readAzureByRoot(target);
-                    }
-                })
-                .show();
+        showRouteDialog(target, R.string.route_azure_title, R.string.route_root_db,
+                this::readAzureByRoot);
     }
 
     private void readAzureByRoot(ExtractTarget target) {

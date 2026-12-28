@@ -413,6 +413,8 @@
     <string name="probe_waiting_banner">正在等待 %1$s 返回…</string>
     <string name="probe_cancel">取消</string>
     <string name="app_not_installed">未安装</string>
+    <string name="app_requires_xposed">需要 Xposed 模块</string>
+    <string name="app_requires_xposed_or_root">需要 Xposed 或 Root 权限</string>
     <string name="folders_empty">还没有分组</string>
     <string name="folder_new">新建分组</string>
     <string name="folder_dissolve">解散分组</string>

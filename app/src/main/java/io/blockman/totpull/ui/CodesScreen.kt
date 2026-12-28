@@ -106,6 +106,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -2585,7 +2586,9 @@ private fun FilterSheetContent(onDismiss: () -> Unit) {
 @Composable
 private fun ImportSheetContent(onDismiss: () -> Unit) {
     val colors = FlTheme.colors
-    val targets = remember { UiBridge.host?.extractTargets() ?: emptyList() }
+    val targets = remember(UiBridge.moduleReady.value, UiBridge.infoVersion.intValue) {
+        UiBridge.host?.extractTargets() ?: emptyList()
+    }
 
     Column(
         modifier = Modifier
@@ -2674,19 +2677,42 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
             ) {
                 targets.forEachIndexed { idx, target ->
                     if (idx > 0) FlSectionDivider()
+                    val canExtract = target.canExtract
+                    val statusHint = when {
+                        !target.installed -> stringResource(R.string.app_not_installed)
+                        !canExtract && target.supportsRoot ->
+                            stringResource(R.string.app_requires_xposed_or_root)
+                        !canExtract -> stringResource(R.string.app_requires_xposed)
+                        else -> null
+                    }
                     val targetInteraction = remember { MutableInteractionSource() }
                     val targetPressed by targetInteraction.collectIsPressedAsState()
                     val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
                     val targetBg by animateColorAsState(
-                        targetValue = if (targetPressed && target.installed) pressedOverlay else Color.Transparent,
+                        targetValue = if (targetPressed && canExtract) pressedOverlay else Color.Transparent,
                         animationSpec = tween(durationMillis = if (targetPressed) 80 else 200),
                         label = "importTargetBg"
                     )
                     val targetScale by animateFloatAsState(
-                        targetValue = if (targetPressed && target.installed) 1.012f else 1f,
+                        targetValue = if (targetPressed && canExtract) 1.012f else 1f,
                         animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
                         label = "importTargetScale"
                     )
+                    val xposedTint = if (target.xposedAvailable) {
+                        colors.primary
+                    } else {
+                        colors.onSurfaceTertiary.copy(alpha = 0.35f)
+                    }
+                    val rootTint = if (target.rootAvailable) {
+                        colors.primary
+                    } else {
+                        colors.onSurfaceTertiary.copy(alpha = 0.35f)
+                    }
+                    val rowDescription = if (statusHint != null) {
+                        "${target.label}, $statusHint"
+                    } else {
+                        target.label
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2695,9 +2721,15 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
                                 scaleY = targetScale
                             }
                             .background(targetBg)
-                            .alpha(if (target.installed) 1f else 0.50f)
+                            .alpha(if (canExtract) 1f else 0.52f)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = rowDescription
+                                if (!canExtract) {
+                                    disabled()
+                                }
+                            }
                             .clickable(
-                                enabled = target.installed,
+                                enabled = canExtract,
                                 interactionSource = targetInteraction,
                                 indication = null
                             ) {
@@ -2711,7 +2743,7 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
                             BasicText(
                                 text = target.label,
                                 style = TextStyle(
-                                    color = colors.onSurface,
+                                    color = if (canExtract) colors.onSurface else colors.onSurfaceTertiary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
                                     letterSpacing = 0.sp
@@ -2719,11 +2751,15 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (!target.installed) {
+                            if (statusHint != null) {
                                 BasicText(
-                                    text = stringResource(R.string.app_not_installed),
+                                    text = statusHint,
                                     style = TextStyle(
-                                        color = colors.onSurfaceTertiary,
+                                        color = if (target.installed) {
+                                            colors.warning.copy(alpha = 0.85f)
+                                        } else {
+                                            colors.onSurfaceTertiary
+                                        },
                                         fontSize = 12.sp,
                                         letterSpacing = 0.sp
                                     )
@@ -2733,7 +2769,7 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
                         Image(
                             painter = painterResource(R.drawable.ic_lsposed),
                             contentDescription = null,
-                            colorFilter = ColorFilter.tint(colors.onSurfaceSecondary),
+                            colorFilter = ColorFilter.tint(xposedTint),
                             modifier = Modifier.size(16.dp)
                         )
                         if (target.supportsRoot) {
@@ -2741,11 +2777,11 @@ private fun ImportSheetContent(onDismiss: () -> Unit) {
                             Image(
                                 painter = painterResource(R.drawable.ic_root_hash),
                                 contentDescription = null,
-                                colorFilter = ColorFilter.tint(colors.onSurfaceSecondary),
+                                colorFilter = ColorFilter.tint(rootTint),
                                 modifier = Modifier.size(16.dp)
                             )
                         }
-                        if (target.installed) {
+                        if (canExtract) {
                             Spacer(Modifier.width(8.dp))
                             Image(
                                 painter = painterResource(R.drawable.ic_chevron_right),

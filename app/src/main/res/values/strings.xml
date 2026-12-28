@@ -413,6 +413,8 @@
     <string name="probe_waiting_banner">Waiting for %1$s…</string>
     <string name="probe_cancel">Cancel</string>
     <string name="app_not_installed">Not installed</string>
+    <string name="app_requires_xposed">Requires Xposed</string>
+    <string name="app_requires_xposed_or_root">Requires Xposed or Root</string>
     <string name="folders_empty">No folders yet</string>
     <string name="folder_new">New folder</string>
     <string name="folder_dissolve">Dissolve folder</string>
