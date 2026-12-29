@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.util.Log;
 
 import java.io.File;
@@ -39,7 +40,7 @@ public final class ModuleDexReloader {
     private ClassLoader targetAppClassLoader;
 
     private final List<HookHandle> handles = new ArrayList<>();
-    private ChildFirstApkClassLoader implementationLoader;
+    private ClassLoader implementationLoader;
     private String loadedApkPath = "";
     private long loadedApkLastUpdate;
     private int generation;
@@ -52,7 +53,7 @@ public final class ModuleDexReloader {
         targetPackage = packageName;
         targetAppClassLoader = appClassLoader;
         ModuleHotReloadHost.attach(this);
-        loadGeneration(null);
+        loadGeneration(resolveHostContext(null));
     }
 
     /** Framework-driven module hot reload (libxposed API 102 {@link HotReloadedParam}). */
@@ -62,7 +63,7 @@ public final class ModuleDexReloader {
             unhookQuietly(handle);
         }
         handles.removeAll(param.getOldHookHandles());
-        loadGeneration(null);
+        loadGeneration(resolveHostContext(null));
     }
 
     public boolean performHotReload(Context context) {
@@ -76,6 +77,7 @@ public final class ModuleDexReloader {
                 || moduleInfo.lastUpdateTime != loadedApkLastUpdate;
         if (dexChanged) {
             teardownCurrentGeneration(app);
+            moduleLog("hot reload: unhook before dex swap");
             unhookAll();
             boolean loaded = loadGeneration(app);
             if (!loaded) {
@@ -94,11 +96,14 @@ public final class ModuleDexReloader {
     private boolean loadGeneration(Context context) {
         ModuleApk apk = resolveModuleApk(context);
         if (apk == null || apk.sourceDir == null) {
+            moduleLog("load generation: module apk unknown");
             return false;
         }
         try {
             ClassLoader parent = module.getClass().getClassLoader();
-            implementationLoader = new ChildFirstApkClassLoader(apk.sourceDir, parent);
+            implementationLoader = selectImplementationLoader(apk, parent);
+            moduleLog("implementation loader="
+                    + implementationLoader.getClass().getSimpleName() + " apk=" + apk.sourceDir);
             Class<?> engineClass = implementationLoader.loadClass(ENGINE_CLASS);
             Constructor<?> ctor = engineClass.getConstructor(XposedModule.class);
             Object engine = ctor.newInstance(module);
@@ -193,15 +198,25 @@ public final class ModuleDexReloader {
             ack.putExtra(HotReloadManager.EXTRA_RELOAD_GENERATION, generation);
             ack.putExtra(HotReloadManager.EXTRA_MODULE_LAST_UPDATE, loadedApkLastUpdate);
             context.sendBroadcast(ack);
+            moduleLog("hot reload ACK generation=" + generation + " target=" + targetPackage);
         } catch (Throwable t) {
             moduleLog("ack failed: " + t);
         }
     }
 
     private ModuleApk resolveModuleApk(Context context) {
-        if (context != null) {
+        try {
+            ApplicationInfo moduleInfo = module.getModuleApplicationInfo();
+            if (moduleInfo != null && moduleInfo.sourceDir != null) {
+                return new ModuleApk(
+                        moduleInfo.sourceDir, new File(moduleInfo.sourceDir).lastModified());
+            }
+        } catch (Throwable ignored) {
+        }
+        Context host = resolveHostContext(context);
+        if (host != null) {
             try {
-                PackageManager pm = context.getPackageManager();
+                PackageManager pm = host.getPackageManager();
                 PackageInfo pkg = pm.getPackageInfo(MODULE_PACKAGE, 0);
                 ApplicationInfo info = pkg.applicationInfo;
                 return new ModuleApk(info.sourceDir, pkg.lastUpdateTime);
@@ -213,6 +228,62 @@ public final class ModuleDexReloader {
             return null;
         }
         return new ModuleApk(path, new File(path).lastModified());
+    }
+
+    /**
+     * ART/OEM builds reject custom {@link ChildFirstApkClassLoader}; {@link DelegateLastClassLoader}
+     * loads updated module bytecode from disk while resolving libxposed types from the parent.
+     */
+  /**
+     * Prefer the framework module {@link ClassLoader} when it already owns the reloadable classes.
+     * A secondary APK {@link ClassLoader} is used only when the installed module APK changed and
+     * we must bypass stale DEX cached on the parent.
+     */
+    private ClassLoader selectImplementationLoader(ModuleApk apk, ClassLoader parent) {
+        boolean apkChanged = !apk.sourceDir.equals(loadedApkPath)
+                || apk.lastUpdateTime != loadedApkLastUpdate;
+        if (!apkChanged) {
+            try {
+                parent.loadClass(ENGINE_CLASS);
+                moduleLog("using framework module ClassLoader (apk unchanged)");
+                return parent;
+            } catch (ClassNotFoundException ignored) {
+            }
+        }
+        if (generation == 0) {
+            try {
+                parent.loadClass(ENGINE_CLASS);
+                moduleLog("using framework module ClassLoader (initial generation)");
+                return parent;
+            } catch (ClassNotFoundException ignored) {
+            }
+        }
+        moduleLog("creating APK implementation ClassLoader apkChanged=" + apkChanged);
+        return createImplementationLoader(apk.sourceDir, parent);
+    }
+
+    private static ClassLoader createImplementationLoader(String apkPath, ClassLoader parent) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            return new ApkImplementationClassLoader(apkPath, parent);
+        }
+        return new ChildFirstApkClassLoader(apkPath, parent);
+    }
+
+    private static Context resolveHostContext(Context context) {
+        if (context != null) {
+            return context.getApplicationContext();
+        }
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Method current = at.getDeclaredMethod("currentApplication");
+            current.setAccessible(true);
+            Object app = current.invoke(null);
+            if (app instanceof Context) {
+                return ((Context) app).getApplicationContext();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     static String apkPathFromClassLoader(ClassLoader loader) {
