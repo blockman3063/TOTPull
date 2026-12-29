@@ -53,6 +53,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.blockman.totpull.Capabilities;
 import io.blockman.totpull.HookStatus;
+import io.blockman.totpull.HotReloadController;
+import io.blockman.totpull.HotReloadManager;
 import io.blockman.totpull.ProbeReceiver;
 import io.blockman.totpull.ProbeRound;
 import io.blockman.totpull.R;
@@ -533,6 +535,31 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             }
         }
         return out;
+    }
+
+    @Override
+    public void onHotReload() {
+        new HotReloadController(this).perform();
+    }
+
+    public void reloadVaultForHotReload() {
+        reload();
+    }
+
+    public void syncModuleReadyFromHookStatusForHotReload() {
+        syncModuleReadyFromHookStatus();
+    }
+
+    public void refreshModuleStateForHotReload() {
+        refreshModuleStateBlocking();
+    }
+
+    public void toastForHotReloadDone(HotReloadManager.HotReloadResult result) {
+        if (result == null) {
+            toast(getString(R.string.hot_reload_done));
+            return;
+        }
+        toast(getString(R.string.hot_reload_done_detail, result.ackCount, result.targetCount));
     }
 
     @Override

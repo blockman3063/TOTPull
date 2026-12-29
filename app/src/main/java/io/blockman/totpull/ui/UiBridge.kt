@@ -184,6 +184,9 @@ object UiBridge {
         fun onExportAll()
         fun onClearVault()
         fun onPickLanguage()
+
+        /** Settings hot reload: refresh capabilities, vault, and scoped module processes. */
+        fun onHotReload()
     }
 
     @Volatile

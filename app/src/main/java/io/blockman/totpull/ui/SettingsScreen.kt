@@ -281,6 +281,12 @@ fun SettingsScreen(
                     UiBridge.host?.onFastPathChanged(enabled)
                 }
             )
+            FlSectionDivider()
+            SettingsClickableRow(
+                iconRes = R.drawable.ic_tools,
+                title = stringResource(R.string.hot_reload),
+                onClick = { UiBridge.host?.onHotReload() }
+            )
         }
 
         Spacer(Modifier.height(18.dp))

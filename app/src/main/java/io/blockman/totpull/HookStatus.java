@@ -95,4 +95,9 @@ public final class HookStatus {
         FRAMEWORK = "";
         loggedScope = null;
     }
+
+    /** Forces the next scope query to log again; used after hot reload. */
+    static void refreshScopeLogging() {
+        loggedScope = null;
+    }
 }

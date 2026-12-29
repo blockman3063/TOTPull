@@ -37,6 +37,7 @@ import io.blockman.totpull.format.OtpAuth;
 import io.blockman.totpull.format.TwoFasSqlCipher;
 import io.blockman.totpull.format.StratumStore;
 import io.blockman.totpull.format.TwoFasStore;
+import io.blockman.totpull.shell.ModuleHotReloadHost;
 
 
 /**
@@ -82,6 +83,7 @@ public final class HookCore {
     private static final String ACTION_RESULT = "io.blockman.totpull.action.RESULT";
     /** Sent unprompted once this process can answer, so the vault need not keep asking. */
     private static final String ACTION_READY = "io.blockman.totpull.action.READY";
+    private static final String ACTION_HOT_RELOAD = HotReloadManager.ACTION_HOT_RELOAD;
 
     /** Riot's own TOTP parameters, confirmed by reverse-matching its on-screen code. */
     private static final String ALGORITHM = "SHA256";
@@ -119,6 +121,7 @@ public final class HookCore {
     private static volatile Application _application;
 
     private static boolean _receiverInstalled;
+    private static BroadcastReceiver _probeReceiver;
 
     /** The vault's open round as published through the framework; null when unsupported. */
     private static volatile SharedPreferences _roundPrefs;
@@ -788,6 +791,23 @@ public final class HookCore {
         _roundPrefs = prefs;
     }
 
+    /** Tears down the manifest receiver before the shell loads a new DEX generation. */
+    public static void teardown(Context context) {
+        if (context == null || !_receiverInstalled || _probeReceiver == null) {
+            _receiverInstalled = false;
+            _probeReceiver = null;
+            return;
+        }
+        Context app = context.getApplicationContext();
+        try {
+            app.unregisterReceiver(_probeReceiver);
+        } catch (Throwable t) {
+            log("unregisterReceiver failed: " + t);
+        }
+        _receiverInstalled = false;
+        _probeReceiver = null;
+    }
+
     /** Called once by the modern module entry after Application.onCreate(). */
     public static void onApplication(Context app, String packageName, String label) {
         if (app == null || _receiverInstalled) {
@@ -798,19 +818,29 @@ public final class HookCore {
         _label = label;
         _receiverInstalled = true;
         try {
-            BroadcastReceiver receiver = new BroadcastReceiver() {
+            _probeReceiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
-                    if (intent != null && ACTION_PROBE.equals(intent.getAction())) {
+                    if (intent == null) {
+                        return;
+                    }
+                    String action = intent.getAction();
+                    if (ACTION_PROBE.equals(action)) {
                         handleProbe(context);
+                    } else if (ACTION_HOT_RELOAD.equals(action)) {
+                        if (!ModuleHotReloadHost.dispatchHotReload(context)) {
+                            handleHotReload(context);
+                        }
                     }
                 }
             };
-            IntentFilter filter = new IntentFilter(ACTION_PROBE);
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(ACTION_PROBE);
+            filter.addAction(ACTION_HOT_RELOAD);
             if (Build.VERSION.SDK_INT >= 33) {
-                app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+                app.registerReceiver(_probeReceiver, filter, Context.RECEIVER_EXPORTED);
             } else {
-                app.registerReceiver(receiver, filter);
+                app.registerReceiver(_probeReceiver, filter);
             }
             log("probe receiver ready");
             announceWithRetries(app);
@@ -920,6 +950,45 @@ public final class HookCore {
         _lastTwoFasAnnounce = now;
         announce(context);
         answerOpenRound(context);
+    }
+
+    /**
+     * Drops stale snapshot and announce throttles, re-reads live handles where possible, and
+     * re-announces readiness to TOTPull.
+     */
+    public static void handleHotReload(Context context) {
+        if (context == null) {
+            return;
+        }
+        log("hot reload requested");
+        _lastSnapshotBody = null;
+        _answeredRound = 0L;
+        _lastAegisAnnounce = 0L;
+        _lastAndOtpAnnounce = 0L;
+        _lastFreeOtpAnnounce = 0L;
+        _lastTwoFasAnnounce = 0L;
+        _lastBitwardenAnnounce = 0L;
+        _bitwardenDedupe.clear();
+        Application app = _application;
+        if (app == null && context.getApplicationContext() instanceof Application) {
+            app = (Application) context.getApplicationContext();
+        }
+        if (app != null) {
+            Object twoFasDb = _twoFasSqlCipherDb == null ? null : _twoFasSqlCipherDb.get();
+            if (twoFasDb != null) {
+                captureTwoFasFromSqlCipherDb(twoFasDb);
+            }
+            announceAegisIfReady(app);
+            announceAndOtpIfReady(app);
+            announceFreeOtpIfReady(app);
+            announceTwoFasIfReady(app);
+            announceBitwardenIfReady(app);
+            if (STEAM.equals(_package) && _steamSecret != null) {
+                writeSteamSnapshot();
+            }
+            announce(app);
+            answerOpenRound(app);
+        }
     }
 
     // ------------------------------------------------------------------ probe plumbing

@@ -448,6 +448,10 @@
     <string name="vault_tools_title">保险库工具</string>
     <string name="tool_deduplicate">查找并清理重复项</string>
     <string name="tool_manage_folders">管理分组</string>
+    <string name="hot_reload">热重载</string>
+    <string name="hot_reload_hint">无需重启即可重新检测 Root、LSPosed 作用域、保险库与模块缓存。</string>
+    <string name="hot_reload_done">热重载完成</string>
+    <string name="hot_reload_done_detail">热重载完成 — %1$d / %2$d 个已勾选应用已在不重启的情况下重载</string>
     <string name="dedup_none">未发现重复条目</string>
     <string name="dedup_confirm_title">清理重复条目</string>
     <string name="dedup_confirm_message">发现 %1$d 条重复条目（服务商、账号与密钥完全相同），确定清理？</string>
