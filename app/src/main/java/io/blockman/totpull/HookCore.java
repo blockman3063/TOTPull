@@ -82,6 +82,7 @@ public final class HookCore {
     private static final String ACTION_RESULT = "io.blockman.totpull.action.RESULT";
     /** Sent unprompted once this process can answer, so the vault need not keep asking. */
     private static final String ACTION_READY = "io.blockman.totpull.action.READY";
+    private static final String ACTION_HOT_RELOAD = HotReloadManager.ACTION_HOT_RELOAD;
 
     /** Riot's own TOTP parameters, confirmed by reverse-matching its on-screen code. */
     private static final String ALGORITHM = "SHA256";
@@ -801,12 +802,20 @@ public final class HookCore {
             BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
-                    if (intent != null && ACTION_PROBE.equals(intent.getAction())) {
+                    if (intent == null) {
+                        return;
+                    }
+                    String action = intent.getAction();
+                    if (ACTION_PROBE.equals(action)) {
                         handleProbe(context);
+                    } else if (ACTION_HOT_RELOAD.equals(action)) {
+                        handleHotReload(context);
                     }
                 }
             };
-            IntentFilter filter = new IntentFilter(ACTION_PROBE);
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(ACTION_PROBE);
+            filter.addAction(ACTION_HOT_RELOAD);
             if (Build.VERSION.SDK_INT >= 33) {
                 app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
             } else {
@@ -920,6 +929,45 @@ public final class HookCore {
         _lastTwoFasAnnounce = now;
         announce(context);
         answerOpenRound(context);
+    }
+
+    /**
+     * Drops stale snapshot and announce throttles, re-reads live handles where possible, and
+     * re-announces readiness to TOTPull.
+     */
+    public static void handleHotReload(Context context) {
+        if (context == null) {
+            return;
+        }
+        log("hot reload requested");
+        _lastSnapshotBody = null;
+        _answeredRound = 0L;
+        _lastAegisAnnounce = 0L;
+        _lastAndOtpAnnounce = 0L;
+        _lastFreeOtpAnnounce = 0L;
+        _lastTwoFasAnnounce = 0L;
+        _lastBitwardenAnnounce = 0L;
+        _bitwardenDedupe.clear();
+        Application app = _application;
+        if (app == null && context.getApplicationContext() instanceof Application) {
+            app = (Application) context.getApplicationContext();
+        }
+        if (app != null) {
+            Object twoFasDb = _twoFasSqlCipherDb == null ? null : _twoFasSqlCipherDb.get();
+            if (twoFasDb != null) {
+                captureTwoFasFromSqlCipherDb(twoFasDb);
+            }
+            announceAegisIfReady(app);
+            announceAndOtpIfReady(app);
+            announceFreeOtpIfReady(app);
+            announceTwoFasIfReady(app);
+            announceBitwardenIfReady(app);
+            if (STEAM.equals(_package) && _steamSecret != null) {
+                writeSteamSnapshot();
+            }
+            announce(app);
+            answerOpenRound(app);
+        }
     }
 
     // ------------------------------------------------------------------ probe plumbing

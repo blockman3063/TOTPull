@@ -171,6 +171,23 @@ public final class Capabilities {
      * out for as long as it lives, so it is closed first: otherwise a grant made since then would
      * go unnoticed until the process restarts.
      */
+    /**
+     * Drops the in-process libsu shell and last refusal so the next {@link #detectRoot} asks
+     * again. Used by hot reload when the user may have changed root grant in another app.
+     */
+    public static void invalidateRootShell() {
+        lastRefusal = ROOT_UNKNOWN;
+        lastDiagnostic = "";
+        try {
+            Shell cached = Shell.getCachedShell();
+            if (cached != null) {
+                cached.close();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "invalidate root shell", t);
+        }
+    }
+
     public static synchronized int detectRoot(Context context) {
         long started = SystemClock.elapsedRealtime();
         boolean root = false;
