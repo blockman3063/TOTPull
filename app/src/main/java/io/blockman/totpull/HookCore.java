@@ -30,6 +30,8 @@ import javax.crypto.Cipher;
 
 import io.blockman.totpull.format.AndOtpStore;
 import io.blockman.totpull.format.AuthyStore;
+import io.blockman.totpull.format.BitwardenAuthStore;
+import io.blockman.totpull.format.BitwardenVaultParser;
 import io.blockman.totpull.format.FreeOtpStore;
 import io.blockman.totpull.format.OtpAuth;
 import io.blockman.totpull.format.TwoFasSqlCipher;
@@ -70,6 +72,8 @@ public final class HookCore {
     private static final String AUTHY = AuthyStore.PACKAGE;
     private static final String ANDOTP = AndOtpStore.PACKAGE;
     private static final String STRATUM = StratumStore.PACKAGE;
+    private static final String BITWARDEN_AUTH = BitwardenAuthStore.PACKAGE;
+    private static final String BITWARDEN = BitwardenVaultParser.PACKAGE;
     private static final String SELF_PACKAGE = "io.blockman.totpull";
 
     /** Sent by the vault app when the user taps "import from app". */
@@ -146,6 +150,11 @@ public final class HookCore {
     private static long _lastFreeOtpAnnounce;
     /** PBKDF2-derived AES backup master ({@code MasterKey#decrypt}); not the Keystore handle. */
     private static volatile byte[] _freeOtpBackupMasterAes;
+
+    /** otpauth URIs captured from decrypted Bitwarden {@link com.bitwarden.vault.CipherView}. */
+    private static volatile org.json.JSONArray _bitwardenUris = new org.json.JSONArray();
+    private static final java.util.HashSet<String> _bitwardenDedupe = new java.util.HashSet<>();
+    private static long _lastBitwardenAnnounce;
 
     /** SQLCipher passphrase and URIs observed inside 2FAS Auth 6.1. */
     private static volatile org.json.JSONArray _twoFasUris = new org.json.JSONArray();
@@ -1012,6 +1021,14 @@ public final class HookCore {
             handleStratumProbe(context);
             return;
         }
+        if (BITWARDEN_AUTH.equals(_package)) {
+            handleBitwardenAuthProbe(context);
+            return;
+        }
+        if (BITWARDEN.equals(_package)) {
+            handleBitwardenVaultProbe(context);
+            return;
+        }
         if (ANDOTP.equals(_package)) {
             handleAndOtpProbe(context);
             return;
@@ -1234,6 +1251,142 @@ public final class HookCore {
             log("stratum read failed: " + t);
         }
         finishBulkProbe(context, uris, "hook_stratum_no_accounts");
+    }
+
+    private static void handleBitwardenAuthProbe(Context context) {
+        org.json.JSONArray uris = new org.json.JSONArray();
+        try {
+            File db = context.getDatabasePath(BitwardenAuthStore.DATABASE);
+            if (db.isFile()) {
+                try (java.io.FileInputStream in = new java.io.FileInputStream(db)) {
+                    byte[] header = new byte[16];
+                    if (in.read(header) >= 16 && !TwoFasStore.isPlainSqlite(header)) {
+                        reply(context, false, null, null, null,
+                                ModuleStrings.get(context, "hook_bitwarden_auth_encrypted"));
+                        return;
+                    }
+                }
+                SQLiteDatabase database = SQLiteDatabase.openDatabase(
+                        db.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+                try {
+                    BitwardenAuthStore.ParseResult parsed = BitwardenAuthStore.parseOpenDatabase(
+                            database, _package, _label);
+                    for (TotpEntry entry : parsed.entries) {
+                        String uri = OtpAuth.fromEntry(entry);
+                        if (uri != null && !hasUri(uris, uri)) {
+                            uris.put(uri);
+                        }
+                    }
+                } finally {
+                    database.close();
+                }
+            }
+        } catch (Throwable t) {
+            log("bitwarden authenticator read failed: " + t);
+        }
+        finishBulkProbe(context, uris, "hook_bitwarden_auth_no_accounts");
+    }
+
+    private static void handleBitwardenVaultProbe(Context context) {
+        org.json.JSONArray uris = new org.json.JSONArray();
+        try {
+            if (_bitwardenUris.length() > 0) {
+                uris = new org.json.JSONArray(_bitwardenUris.toString());
+            }
+            mergeProbeUris(uris, urisFromSnapshotFile(context));
+        } catch (Throwable t) {
+            log("bitwarden vault probe merge failed: " + t);
+        }
+        if (uris.length() == 0) {
+            reply(context, false, null, null, null,
+                    ModuleStrings.get(context, "hook_bitwarden_vault_locked"));
+            return;
+        }
+        finishBulkProbe(context, uris, "hook_bitwarden_vault_no_accounts");
+    }
+
+    /**
+     * Observes fully decrypted {@code CipherView} instances from the Bitwarden SDK. The
+     * {@code CiphersClient.decrypt*} entry points are Kotlin {@code suspend} functions (their
+     * hooked return value is often {@code COROUTINE_SUSPENDED}), so we hook the synchronous
+     * {@code CipherView} constructor instead.
+     */
+    public static void captureBitwardenCipherView(Object cipherView) {
+        if (cipherView == null) {
+            return;
+        }
+        try {
+            Class<?> cv = cipherView.getClass();
+            if (!"com.bitwarden.vault.CipherView".equals(cv.getName())) {
+                return;
+            }
+            java.lang.reflect.Method getId = cv.getMethod("getId");
+            java.lang.reflect.Method getName = cv.getMethod("getName");
+            java.lang.reflect.Method getLogin = cv.getMethod("getLogin");
+            String cipherId = (String) getId.invoke(cipherView);
+            String cipherName = (String) getName.invoke(cipherView);
+            Object login = getLogin.invoke(cipherView);
+            if (login == null) {
+                return;
+            }
+            Class<?> lv = login.getClass();
+            java.lang.reflect.Method getTotp = lv.getMethod("getTotp");
+            java.lang.reflect.Method getUsername = lv.getMethod("getUsername");
+            String totp = (String) getTotp.invoke(login);
+            String username = (String) getUsername.invoke(login);
+            if (totp == null || totp.trim().isEmpty()) {
+                return;
+            }
+            TotpEntry entry = BitwardenVaultParser.parseLoginTotp(totp, cipherName, username);
+            if (entry == null) {
+                return;
+            }
+            String dedupe = BitwardenVaultParser.dedupeKey(cipherId, entry);
+            synchronized (_bitwardenDedupe) {
+                if (_bitwardenDedupe.contains(dedupe)) {
+                    return;
+                }
+                _bitwardenDedupe.add(dedupe);
+            }
+            String uri = OtpAuth.fromEntry(entry);
+            if (uri == null) {
+                return;
+            }
+            org.json.JSONArray uris = new org.json.JSONArray(_bitwardenUris.toString());
+            if (hasUri(uris, uri)) {
+                return;
+            }
+            uris.put(uri);
+            _bitwardenUris = uris;
+            Application app = _application;
+            if (app != null) {
+                String body = "{\"v\":1,\"entries\":" + uris + ",\"ts\":"
+                        + System.currentTimeMillis() + "}";
+                if (writeSnapshot(app, body)) {
+                    _lastSnapshotBody = body;
+                }
+                announceBitwarden(app);
+            }
+            log("captured Bitwarden TOTP cipherId=" + (cipherId == null ? "" : cipherId.length()));
+        } catch (Throwable t) {
+            log("bitwarden cipher capture failed: " + t);
+        }
+    }
+
+    private static void announceBitwarden(Context context) {
+        long now = System.currentTimeMillis();
+        if (now - _lastBitwardenAnnounce < 3000L) {
+            return;
+        }
+        _lastBitwardenAnnounce = now;
+        announce(context);
+        answerOpenRound(context);
+    }
+
+    public static void announceBitwardenIfReady(Context context) {
+        if (_bitwardenUris.length() > 0) {
+            announceBitwarden(context);
+        }
     }
 
     private static void handleFreeOtpProbe(Context context) {

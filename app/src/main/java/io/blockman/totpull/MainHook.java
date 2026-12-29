@@ -46,6 +46,8 @@ public class MainHook extends XposedModule {
     private static final String AUTHY = "com.authy.authy";
     private static final String ANDOTP = "org.shadowice.flocke.andotp";
     private static final String STRATUM = "com.stratumauth.app";
+    private static final String BITWARDEN_AUTH = "com.bitwarden.authenticator";
+    private static final String BITWARDEN = "com.x8bit.bitwarden";
 
     /** R8 name of Riot's androidx.security SharedPreferences wrapper. */
     private static final String RIOT_WRAPPER = "y43";
@@ -79,6 +81,8 @@ public class MainHook extends XposedModule {
             hookTwoFas(cl);
         } else if (FREEOTP.equals(pkg)) {
             hookFreeOtp(cl);
+        } else if (BITWARDEN.equals(pkg)) {
+            hookBitwarden(cl);
         }
     }
 
@@ -510,6 +514,48 @@ public class MainHook extends XposedModule {
         }
     }
 
+    /**
+     * Bitwarden vault decryption flows through Kotlin {@code suspend} methods on
+     * {@code com.bitwarden.sdk.CiphersClient}; hooking those sees
+     * {@code COROUTINE_SUSPENDED} instead of {@code CipherView}. The decrypted view is built
+     * synchronously in {@code com.bitwarden.vault.CipherView}'s constructor.
+     */
+    private void hookBitwarden(ClassLoader cl) {
+        try {
+            Class<?> cipherView = Class.forName("com.bitwarden.vault.CipherView", false, cl);
+            int i = 0;
+            for (Constructor<?> ctor : cipherView.getDeclaredConstructors()) {
+                if (ctor.getParameterCount() != 32) {
+                    continue;
+                }
+                final String id = "totpull-bitwarden-cipherview-" + (i++);
+                hookConstructor(ctor, id, chain -> {
+                    Object result = chain.proceed();
+                    HookCore.captureBitwardenCipherView(chain.getThisObject());
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("Bitwarden CipherView hook failed: " + t);
+        }
+        try {
+            Class<?> activity = Class.forName("com.x8bit.bitwarden.MainActivity", false, cl);
+            int j = 0;
+            for (Method method : methodsNamed(activity, "onResume")) {
+                final String id = "totpull-bitwarden-resume-" + (j++);
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    if (chain.getThisObject() instanceof Context) {
+                        HookCore.announceBitwardenIfReady((Context) chain.getThisObject());
+                    }
+                    return result;
+                });
+            }
+        } catch (Throwable t) {
+            moduleLog("Bitwarden onResume hook failed: " + t);
+        }
+    }
+
     private void inspectCipher(Object result, List<Object> args) {
         if (result instanceof byte[]) {
             HookCore.captureAegisVaultBytes((byte[]) result);
@@ -559,7 +605,9 @@ public class MainHook extends XposedModule {
                 || AEGIS.equals(pkg) || AZURE.equals(pkg)
                 || FREEOTP.equals(pkg) || FREEOTP_PLUS.equals(pkg)
                 || TWOFAS.equals(pkg) || AUTHY.equals(pkg) || ANDOTP.equals(pkg)
-                || STRATUM.equals(pkg);
+                || STRATUM.equals(pkg)
+                || BITWARDEN_AUTH.equals(pkg)
+                || BITWARDEN.equals(pkg);
     }
 
     private static String label(String pkg) {
@@ -574,6 +622,8 @@ public class MainHook extends XposedModule {
         if (AUTHY.equals(pkg)) return "Authy";
         if (ANDOTP.equals(pkg)) return "andOTP";
         if (STRATUM.equals(pkg)) return "Stratum";
+        if (BITWARDEN_AUTH.equals(pkg)) return "Bitwarden Authenticator";
+        if (BITWARDEN.equals(pkg)) return "Bitwarden";
         return pkg;
     }
 

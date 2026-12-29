@@ -25,7 +25,9 @@ class ExtractTargetInfoTest {
         Spec("2FAS", false),
         Spec("Authy", false),
         Spec("andOTP", false),
-        Spec("Stratum", true)
+        Spec("Stratum", true),
+        Spec("Bitwarden Authenticator", true),
+        Spec("Bitwarden", false)
     )
 
     private fun info(

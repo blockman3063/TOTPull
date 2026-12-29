@@ -9,3 +9,5 @@ com.twofasapp
 com.authy.authy
 org.shadowice.flocke.andotp
 com.stratumauth.app
+com.bitwarden.authenticator
+com.x8bit.bitwarden

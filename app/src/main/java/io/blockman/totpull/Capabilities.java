@@ -47,6 +47,10 @@ public final class Capabilities {
     public static final String ANDOTP_PACKAGE = "org.shadowice.flocke.andotp";
     /** Stratum / Authenticator Pro: plaintext {@code authenticator.db3}. */
     public static final String STRATUM_PACKAGE = "com.stratumauth.app";
+    /** Bitwarden Authenticator: plaintext {@code databases/authenticator_database}. */
+    public static final String BITWARDEN_AUTH_PACKAGE = "com.bitwarden.authenticator";
+    /** Bitwarden password manager: vault ciphertext on disk; extract after unlock via module. */
+    public static final String BITWARDEN_PACKAGE = "com.x8bit.bitwarden";
 
     /** Snapshot the module leaves behind inside the source app's private directory. */
     public static final String SNAPSHOT_NAME = ".totp_snapshot";
@@ -109,7 +113,8 @@ public final class Capabilities {
         return AZURE_PACKAGE.equals(packageName)
                 || "com.beemdevelopment.aegis".equals(packageName)
                 || FREEOTP_PLUS_PACKAGE.equals(packageName)
-                || STRATUM_PACKAGE.equals(packageName);
+                || STRATUM_PACKAGE.equals(packageName)
+                || BITWARDEN_AUTH_PACKAGE.equals(packageName);
     }
 
     /** Configures the shared shell. Has to run before anything asks libsu for one. */
@@ -409,6 +414,40 @@ public final class Capabilities {
         String dbName = io.blockman.totpull.format.StratumStore.DATABASE;
         for (String prefix : DATA_PREFIXES) {
             String src = prefix + STRATUM_PACKAGE + "/databases/" + dbName;
+            String dstDir = dir.getAbsolutePath();
+            String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
+                    + "chmod 666 " + dstDir + "/" + dbName + "* 2>/dev/null";
+            ShellResult result = su(cmd, 8000);
+            if (result == null) {
+                lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
+                return null;
+            }
+            File db = new File(dir, dbName);
+            attempts.append(src).append(": exit=").append(result.exitCode)
+                    .append(" size=").append(db.exists() ? db.length() : 0).append('\n');
+            if (db.exists() && db.length() > 0) {
+                lastDiagnostic = "";
+                return db;
+            }
+        }
+        lastDiagnostic = attempts.toString().trim();
+        return null;
+    }
+
+    /**
+     * Copies Bitwarden Authenticator's {@code databases/authenticator_database} (plus WAL/SHM)
+     * into our files directory.
+     */
+    public static File copyBitwardenAuthenticatorDatabase(Context context) {
+        File dir = new File(context.getFilesDir(), "bitwarden_auth_tmp");
+        if (!dir.exists() && !dir.mkdirs()) {
+            lastDiagnostic = AppStrings.get(R.string.diag_temp_dir);
+            return null;
+        }
+        StringBuilder attempts = new StringBuilder();
+        String dbName = io.blockman.totpull.format.BitwardenAuthStore.DATABASE;
+        for (String prefix : DATA_PREFIXES) {
+            String src = prefix + BITWARDEN_AUTH_PACKAGE + "/databases/" + dbName;
             String dstDir = dir.getAbsolutePath();
             String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
                     + "chmod 666 " + dstDir + "/" + dbName + "* 2>/dev/null";

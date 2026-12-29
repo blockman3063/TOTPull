@@ -81,6 +81,8 @@ public class ProbeReceiver extends BroadcastReceiver {
             "com.authy.authy",
             "org.shadowice.flocke.andotp",
             "com.stratumauth.app",
+            "com.bitwarden.authenticator",
+            "com.x8bit.bitwarden",
     };
 
     @Override

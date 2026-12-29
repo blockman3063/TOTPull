@@ -18,5 +18,7 @@
         <item>com.authy.authy</item>
         <item>org.shadowice.flocke.andotp</item>
         <item>com.stratumauth.app</item>
+        <item>com.bitwarden.authenticator</item>
+        <item>com.x8bit.bitwarden</item>
     </string-array>
 </resources>

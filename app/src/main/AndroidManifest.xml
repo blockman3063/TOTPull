@@ -20,6 +20,8 @@
         <package android:name="com.authy.authy" />
         <package android:name="org.shadowice.flocke.andotp" />
         <package android:name="com.stratumauth.app" />
+        <package android:name="com.bitwarden.authenticator" />
+        <package android:name="com.x8bit.bitwarden" />
         <package android:name="me.weishu.kernelsu" />
         <package android:name="com.topjohnwu.magisk" />
         <!-- Deep-link export: find validators that accept otpauth / migration URIs. -->

@@ -342,6 +342,9 @@
     <string name="andotp_missing">没有找到 andOTP 的 otp.json：%1$s</string>
     <string name="andotp_encrypted">andOTP 存储已加密。请导出明文备份，或关闭加密</string>
     <string name="stratum_db_encrypted">Stratum 数据库已加密。请在 Stratum 中移除数据库密码，或导出 JSON 备份</string>
+    <string name="bitwarden_auth_db_encrypted">Bitwarden 验证器数据库不是可读的明文 SQLite</string>
+    <string name="extract_bitwarden_authenticator">Bitwarden 验证器</string>
+    <string name="extract_bitwarden">Bitwarden</string>
     <string name="import_twofas_title">解密 2FAS 备份</string>
     <string name="import_twofas_wrong_password">密码不正确</string>
     <string name="import_twofas_bad_format">文件不是有效的 2FAS 加密备份</string>
@@ -387,6 +390,10 @@
     <string name="hook_andotp_encrypted">andOTP 存储已加密。请导出明文备份，或关闭加密</string>
     <string name="hook_stratum_no_accounts">没能从 Stratum 读到验证码账号，确认里面已有令牌</string>
     <string name="hook_stratum_encrypted">Stratum 数据库已加密。请在 Stratum 设置中移除数据库密码</string>
+    <string name="hook_bitwarden_auth_no_accounts">没能从 Bitwarden 验证器读到令牌，请确认里面已有条目</string>
+    <string name="hook_bitwarden_auth_encrypted">无法读取 Bitwarden 验证器数据库</string>
+    <string name="hook_bitwarden_vault_locked">Bitwarden 保险库仍锁定。请先解锁 Bitwarden；解密出 TOTP 登录项后会自动继续导入</string>
+    <string name="hook_bitwarden_vault_no_accounts">解锁后的 Bitwarden 保险库里没有找到带验证码的登录项</string>
 
     <!-- 扫码页 -->
     <string name="scan_camera_permission">需要相机权限才能扫码</string>

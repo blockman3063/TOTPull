@@ -114,6 +114,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private static final String AUTHY_PACKAGE = "com.authy.authy";
     private static final String ANDOTP_PACKAGE = "org.shadowice.flocke.andotp";
     private static final String STRATUM_PACKAGE = Capabilities.STRATUM_PACKAGE;
+    private static final String BITWARDEN_AUTH_PACKAGE = Capabilities.BITWARDEN_AUTH_PACKAGE;
+    private static final String BITWARDEN_PACKAGE = Capabilities.BITWARDEN_PACKAGE;
 
     static final ExtractTarget[] EXTRACT_TARGETS = {
             new ExtractTarget("com.riotgames.mobile.leagueconnect", "Riot Mobile"),
@@ -127,6 +129,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             new ExtractTarget(AUTHY_PACKAGE, "Authy"),
             new ExtractTarget(ANDOTP_PACKAGE, "andOTP"),
             new ExtractTarget(STRATUM_PACKAGE, "Stratum"),
+            new ExtractTarget(BITWARDEN_AUTH_PACKAGE, R.string.extract_bitwarden_authenticator),
+            new ExtractTarget(BITWARDEN_PACKAGE, R.string.extract_bitwarden),
     };
 
     static final class ExtractTarget {
@@ -2252,6 +2256,21 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     } else {
                         io.blockman.totpull.format.StratumStore.ParseResult parsed =
                                 io.blockman.totpull.format.StratumStore.parse(
+                                        db, target.packageName, target.label(this));
+                        if (!parsed.warnings.isEmpty()) {
+                            error = parsed.warnings.get(0);
+                        } else {
+                            entries = parsed.entries;
+                        }
+                    }
+                } else if (BITWARDEN_AUTH_PACKAGE.equals(target.packageName)) {
+                    File db = Capabilities.copyBitwardenAuthenticatorDatabase(this);
+                    if (db == null) {
+                        error = getString(R.string.app_data_unreadable,
+                                target.label(this), Capabilities.lastDiagnostic);
+                    } else {
+                        io.blockman.totpull.format.BitwardenAuthStore.ParseResult parsed =
+                                io.blockman.totpull.format.BitwardenAuthStore.parse(
                                         db, target.packageName, target.label(this));
                         if (!parsed.warnings.isEmpty()) {
                             error = parsed.warnings.get(0);
