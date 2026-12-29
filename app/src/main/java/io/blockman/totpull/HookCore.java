@@ -1436,7 +1436,8 @@ public final class HookCore {
                 }
                 announceBitwarden(app);
             }
-            log("captured Bitwarden TOTP cipherId=" + (cipherId == null ? "" : cipherId.length()));
+            log("captured Bitwarden TOTP total=" + _bitwardenUris.length()
+                    + " totpLen=" + totp.length());
         } catch (Throwable t) {
             log("bitwarden cipher capture failed: " + t);
         }

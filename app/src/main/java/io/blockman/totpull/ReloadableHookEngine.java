@@ -503,20 +503,43 @@ public final class ReloadableHookEngine {
      * synchronously in {@code com.bitwarden.vault.CipherView}'s constructor.
      */
     private void hookBitwarden(ClassLoader cl) {
+        hookBitwardenCipherViewFactories(cl,
+                "com.bitwarden.vault.FfiConverterTypeCipherView",
+                "com.bitwarden.sdk.FfiConverterTypeCipherView");
+        try {
+            Class<?> wrapper = Class.forName("com.bitwarden.sdk.CipherViewWrapper", false, cl);
+            int w = 0;
+            for (Method method : wrapper.getDeclaredMethods()) {
+                if (method.getParameterCount() != 0
+                        || !"com.bitwarden.vault.CipherView".equals(method.getReturnType().getName())) {
+                    continue;
+                }
+                final String id = "totpull-bitwarden-wrapper-" + method.getName() + "-" + (w++);
+                hook(method, id, chain -> {
+                    Object result = chain.proceed();
+                    HookCore.captureBitwardenCipherView(result);
+                    return result;
+                });
+            }
+            if (w > 0) {
+                moduleLog("Bitwarden CipherViewWrapper hooks=" + w);
+            }
+        } catch (Throwable t) {
+            moduleLog("Bitwarden CipherViewWrapper hook failed: " + t);
+        }
         try {
             Class<?> cipherView = Class.forName("com.bitwarden.vault.CipherView", false, cl);
             int i = 0;
             for (Constructor<?> ctor : cipherView.getDeclaredConstructors()) {
-                if (ctor.getParameterCount() != 32) {
-                    continue;
-                }
-                final String id = "totpull-bitwarden-cipherview-" + (i++);
+                final String id = "totpull-bitwarden-cipherview-" + ctor.getParameterCount() + "-" + (i++);
                 hookConstructor(ctor, id, chain -> {
                     Object result = chain.proceed();
-                    HookCore.captureBitwardenCipherView(chain.getThisObject());
+                    Object view = result != null ? result : chain.getThisObject();
+                    HookCore.captureBitwardenCipherView(view);
                     return result;
                 });
             }
+            moduleLog("Bitwarden CipherView ctor hooks=" + i);
         } catch (Throwable t) {
             moduleLog("Bitwarden CipherView hook failed: " + t);
         }
@@ -535,6 +558,40 @@ public final class ReloadableHookEngine {
             }
         } catch (Throwable t) {
             moduleLog("Bitwarden onResume hook failed: " + t);
+        }
+    }
+
+  /**
+     * Uniffi may materialize {@code CipherView} through FFI {@code read}/{@code lift} without a
+     * reliably hookable Java constructor entry; hook those factories as well.
+     */
+    private void hookBitwardenCipherViewFactories(ClassLoader cl, String... classNames) {
+        for (String className : classNames) {
+            try {
+                Class<?> ffi = Class.forName(className, false, cl);
+                int n = 0;
+                for (Method method : ffi.getDeclaredMethods()) {
+                    if (method.getParameterCount() != 1
+                            || !"com.bitwarden.vault.CipherView".equals(method.getReturnType().getName())) {
+                        continue;
+                    }
+                    String mn = method.getName();
+                    if (!"read".equals(mn) && !"lift".equals(mn) && !"liftFromRustBuffer".equals(mn)) {
+                        continue;
+                    }
+                    final String id = "totpull-bitwarden-ffi-" + className + "-" + mn + "-" + (n++);
+                    hook(method, id, chain -> {
+                        Object result = chain.proceed();
+                        HookCore.captureBitwardenCipherView(result);
+                        return result;
+                    });
+                }
+                if (n > 0) {
+                    moduleLog("Bitwarden FFI hooks " + className + "=" + n);
+                }
+            } catch (Throwable t) {
+                moduleLog("Bitwarden FFI hook " + className + " failed: " + t);
+            }
         }
     }
 
