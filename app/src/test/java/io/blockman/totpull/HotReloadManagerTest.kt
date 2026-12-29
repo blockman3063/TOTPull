@@ -68,4 +68,14 @@ class HotReloadManagerTest {
     assertEquals(listOf("com.example.app"), targets)
     assertFalse(targets.any { it.isBlank() })
   }
+
+  @Test
+  fun `basePackageName strips process suffix`() {
+    assertEquals("com.x8bit.bitwarden", HotReloadManager.basePackageName("com.x8bit.bitwarden"))
+    assertEquals(
+        "com.x8bit.bitwarden",
+        HotReloadManager.basePackageName("com.x8bit.bitwarden:autofill"),
+    )
+    assertEquals("", HotReloadManager.basePackageName(null))
+  }
 }

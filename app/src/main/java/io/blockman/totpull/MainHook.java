@@ -37,7 +37,7 @@ public class MainHook extends XposedModule {
     @Override
     public boolean onHotReloading(HotReloadingParam param) {
         moduleLog("framework hot reloading");
-        return true;
+        return reloader.onFrameworkHotReloading(param);
     }
 
     @Override

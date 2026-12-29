@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Resources;
 
+import java.util.Locale;
+
 /**
  * String resources for code running inside a hooked host process. The host cannot use
  * {@link AppStrings} directly (that resolves against the host's resources), so this loads
@@ -35,5 +37,30 @@ public final class ModuleStrings {
             // Fall through: a broken lookup must never break a probe reply.
         }
         return "";
+    }
+
+    /**
+     * Resolves a string from the module APK, formatting {@code args} when supplied, and falling
+     * back to localized defaults when the host process cannot query the module package resources.
+     */
+    public static String getOrFallback(
+            Context hostContext, String name, String fallbackZh, String fallbackEn, Object... args) {
+        String pattern = get(hostContext, name);
+        if (pattern == null || pattern.isEmpty()) {
+            pattern = isChineseLocale() ? fallbackZh : fallbackEn;
+        }
+        if (args == null || args.length == 0) {
+            return pattern;
+        }
+        try {
+            return String.format(Locale.getDefault(), pattern, args);
+        } catch (Throwable ignored) {
+            return pattern;
+        }
+    }
+
+    private static boolean isChineseLocale() {
+        Locale locale = Locale.getDefault();
+        return locale != null && "zh".equalsIgnoreCase(locale.getLanguage());
     }
 }

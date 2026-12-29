@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Process;
 import android.util.Log;
 
 import java.util.ArrayList;
@@ -14,10 +16,17 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.libxposed.service.HookedTarget;
+import io.github.libxposed.service.XposedService;
 
 /**
- * Coordinates a full hot reload: refresh local capability/vault state in TOTPull and wake every
- * scoped target process to drop stale module caches and re-announce readiness.
+ * Coordinates a full hot reload: refreshes local capability/vault state in TOTPull and triggers
+ * libxposed API 102 {@link XposedService#hotReloadModule} on every running target process (with
+ * broadcast fallback for frameworks that do not support API 102 hot reload).
  */
 public final class HotReloadManager {
     private static final String TAG = "HotReload";
@@ -31,7 +40,9 @@ public final class HotReloadManager {
     public static final String EXTRA_RELOAD_GENERATION = "reload_generation";
     public static final String EXTRA_MODULE_LAST_UPDATE = "module_last_update";
 
-    private static final long ACK_WAIT_MS = 2_500L;
+    private static final long SERVICE_RELOAD_TIMEOUT_MS = 5_000L;
+    private static final long ACK_WAIT_MS = 2_000L;
+    private static final int PER_USER_RANGE = 100_000;
 
     private HotReloadManager() {
     }
@@ -95,11 +106,145 @@ public final class HotReloadManager {
         }
     }
 
-    /** Sends {@link #ACTION_HOT_RELOAD} and counts distinct {@link #ACTION_HOT_RELOAD_ACK} replies. */
+    /**
+     * Triggers libxposed API 102 {@link XposedService#hotReloadModule} for every running hooked
+     * process first, then falls back to {@link #ACTION_HOT_RELOAD} broadcasts for any remaining
+     * scoped packages not reloaded by the framework.
+     */
     public static HotReloadResult sendAndCollectAcks(Context context) {
         Context app = context.getApplicationContext();
-        List<String> targets = planBroadcastTargets(app);
-        Set<String> acks = ConcurrentHashMap.newKeySet();
+        List<String> scopedTargets = planBroadcastTargets(app);
+        Set<String> reloadedPackages = ConcurrentHashMap.newKeySet();
+
+        hotReloadViaFrameworkService(reloadedPackages);
+
+        List<String> fallbackTargets = new ArrayList<>();
+        for (String pkg : scopedTargets) {
+            if (!reloadedPackages.contains(pkg)) {
+                fallbackTargets.add(pkg);
+            }
+        }
+        if (!fallbackTargets.isEmpty()) {
+            sendBroadcastsAndCollectAcks(app, fallbackTargets, reloadedPackages);
+        }
+
+        int total = Math.max(scopedTargets.size(), reloadedPackages.size());
+        return new HotReloadResult(total, reloadedPackages.size());
+    }
+
+    /**
+     * Attempts an in-place libxposed API 102 hot reload for a single running target package when
+     * its loaded module is stale, avoiding a destructive {@code force-stop} whenever possible.
+     *
+     * @return true when the target's main process was hot-reloaded successfully
+     */
+    public static boolean hotReloadTargetIfStale(XposedService service, String packageName) {
+        if (service == null || packageName == null || packageName.isEmpty()
+                || HookStatus.API < XposedService.API_102) {
+            return false;
+        }
+        try {
+            int myUserId = Process.myUid() / PER_USER_RANGE;
+            List<HookedTarget> running = service.getRunningTargets();
+            if (running == null || running.isEmpty()) {
+                return false;
+            }
+            HookedTarget match = null;
+            for (HookedTarget target : running) {
+                if (target == null) {
+                    continue;
+                }
+                if (packageName.equals(target.getProcessName())
+                        && target.getUid() / PER_USER_RANGE == myUserId) {
+                    if (target.getState() == HookedTarget.State.UP_TO_DATE) {
+                        return false;
+                    }
+                    match = target;
+                    break;
+                }
+            }
+            if (match == null) {
+                return false;
+            }
+            CountDownLatch latch = new CountDownLatch(1);
+            AtomicBoolean ok = new AtomicBoolean(false);
+            Bundle extras = new Bundle();
+            extras.putString("reason", "probe_stale");
+            Log.i(TAG, "requesting framework hotReloadModule for stale " + packageName
+                    + " pid=" + match.getPid() + " state=" + match.getState());
+            service.hotReloadModule(match, extras, (target, result) -> {
+                io.github.libxposed.service.HotReloadResult.Status status =
+                        result == null ? null : result.status();
+                String msg = result == null ? "" : result.message();
+                Log.i(TAG, "hotReloadModule(" + packageName + ") -> " + status + " " + msg);
+                if (status == io.github.libxposed.service.HotReloadResult.Status.SUCCEEDED) {
+                    ok.set(true);
+                }
+                latch.countDown();
+            });
+            latch.await(SERVICE_RELOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            return ok.get();
+        } catch (Throwable t) {
+            Log.w(TAG, "hotReloadTargetIfStale failed for " + packageName, t);
+            return false;
+        }
+    }
+
+    private static void hotReloadViaFrameworkService(Set<String> reloadedPackages) {
+        XposedService service = HookStatus.SERVICE;
+        if (service == null || HookStatus.API < XposedService.API_102) {
+            return;
+        }
+        List<HookedTarget> running;
+        try {
+            running = service.getRunningTargets();
+        } catch (Throwable t) {
+            Log.w(TAG, "getRunningTargets failed", t);
+            return;
+        }
+        if (running == null || running.isEmpty()) {
+            Log.i(TAG, "framework hotReloadModule: no running hooked targets");
+            return;
+        }
+        CountDownLatch latch = new CountDownLatch(running.size());
+        Bundle extras = new Bundle();
+        extras.putString("reason", "manual_hot_reload");
+        for (HookedTarget target : running) {
+            if (target == null) {
+                latch.countDown();
+                continue;
+            }
+            final String proc = target.getProcessName();
+            final String pkg = basePackageName(proc);
+            try {
+                Log.i(TAG, "framework hotReloadModule -> " + proc
+                        + " pid=" + target.getPid() + " state=" + target.getState());
+                service.hotReloadModule(target, extras, (reloadedTarget, result) -> {
+                    io.github.libxposed.service.HotReloadResult.Status status =
+                            result == null ? null : result.status();
+                    String msg = result == null ? "" : result.message();
+                    Log.i(TAG, "framework hotReloadModule result " + proc
+                            + " -> " + status + " " + msg);
+                    if (status == io.github.libxposed.service.HotReloadResult.Status.SUCCEEDED
+                            && !pkg.isEmpty()) {
+                        reloadedPackages.add(pkg);
+                    }
+                    latch.countDown();
+                });
+            } catch (Throwable t) {
+                Log.w(TAG, "framework hotReloadModule failed for " + proc, t);
+                latch.countDown();
+            }
+        }
+        try {
+            latch.await(SERVICE_RELOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void sendBroadcastsAndCollectAcks(
+            Context app, List<String> targets, Set<String> acks) {
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context ctx, Intent intent) {
@@ -131,7 +276,14 @@ public final class HotReloadManager {
             } catch (Throwable ignored) {
             }
         }
-        return new HotReloadResult(targets.size(), acks.size());
+    }
+
+    static String basePackageName(String processName) {
+        if (processName == null) {
+            return "";
+        }
+        int colon = processName.indexOf(':');
+        return colon < 0 ? processName : processName.substring(0, colon);
     }
 
     /** Clears in-app probe/import scratch state without touching the vault file. */

@@ -490,4 +490,16 @@
     <string name="edit_discard_title">放弃修改？</string>
     <string name="edit_discard_message">当前有未保存的更改。</string>
     <string name="edit_discard">放弃</string>
+
+    <!-- 目标应用内状态浮窗 -->
+    <string name="overlay_title_reading">TOTPull · 正在读取</string>
+    <string name="overlay_title_waiting">TOTPull · 等待操作</string>
+    <string name="overlay_title_success">TOTPull · 读取成功</string>
+    <string name="overlay_title_restricted">TOTPull · 读取成功（跳转受限）</string>
+    <string name="overlay_title_error">TOTPull · 读取失败</string>
+    <string name="overlay_msg_reading">正在从 %1$s 读取验证码…</string>
+    <string name="overlay_msg_success">已读取 %1$d 条验证码，正在返回 TOTPull…</string>
+    <string name="overlay_msg_success_manual">已读取 %1$d 条验证码。跳转权限受限，即将退出当前应用以返回 TOTPull。</string>
+    <string name="overlay_btn_retry">重试</string>
+    <string name="overlay_btn_close">关闭</string>
 </resources>

@@ -13,7 +13,9 @@ import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import dalvik.system.BaseDexClassLoader;
 
@@ -22,6 +24,7 @@ import io.blockman.totpull.MainHook;
 import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam;
+import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam;
 
 /**
  * Tracks libxposed {@link HookHandle} instances (API 102 return type of {@code hook(...)} — there
@@ -49,6 +52,10 @@ public final class ModuleDexReloader {
         this.module = module;
     }
 
+    private static final String STATE_PACKAGE = "packageName";
+    private static final String STATE_CLASS_LOADER = "classLoader";
+    private static final String STATE_GENERATION = "generation";
+
     public void onPackageReady(String packageName, ClassLoader appClassLoader) {
         targetPackage = packageName;
         targetAppClassLoader = appClassLoader;
@@ -56,14 +63,100 @@ public final class ModuleDexReloader {
         loadGeneration(resolveHostContext(null));
     }
 
-    /** Framework-driven module hot reload (libxposed API 102 {@link HotReloadedParam}). */
-    public void onFrameworkHotReloaded(HotReloadedParam param) {
-        moduleLog("framework hot reloaded, retiring hooks=" + param.getOldHookHandles().size());
-        for (HookHandle handle : param.getOldHookHandles()) {
-            unhookQuietly(handle);
+    /**
+     * Framework-driven hot reload preparation (libxposed API 102 {@link HotReloadingParam}).
+     * Tears down receivers/callbacks owned by the outgoing module ClassLoader and hands boot-safe
+     * target metadata to the incoming module instance via {@code setSavedInstanceState}.
+     */
+    public boolean onFrameworkHotReloading(HotReloadingParam param) {
+        Context host = resolveHostContext(null);
+        teardownCurrentGeneration(host);
+        ModuleHotReloadHost.detach(this);
+        if (param != null) {
+            HashMap<String, Object> saved = new HashMap<>();
+            if (targetPackage != null) {
+                saved.put(STATE_PACKAGE, targetPackage);
+            }
+            if (targetAppClassLoader != null) {
+                saved.put(STATE_CLASS_LOADER, targetAppClassLoader);
+            }
+            saved.put(STATE_GENERATION, generation);
+            param.setSavedInstanceState(saved);
         }
-        handles.removeAll(param.getOldHookHandles());
-        loadGeneration(resolveHostContext(null));
+        moduleLog("framework hot reloading prepared target=" + targetPackage
+                + " generation=" + generation);
+        return true;
+    }
+
+    /**
+     * Framework-driven module hot reload completion (libxposed API 102 {@link HotReloadedParam}).
+     * Runs on a fresh {@link MainHook} instance in the new module ClassLoader where
+     * {@code onPackageReady} will not be invoked again.
+     */
+    public void onFrameworkHotReloaded(HotReloadedParam param) {
+        Context host = resolveHostContext(null);
+        restoreStateFromHotReload(param, host);
+        ModuleHotReloadHost.attach(this);
+
+        List<HookHandle> oldHandles = param == null ? null : param.getOldHookHandles();
+        int retired = oldHandles == null ? 0 : oldHandles.size();
+        moduleLog("framework hot reloaded target=" + targetPackage
+                + " retiring hooks=" + retired);
+        if (oldHandles != null) {
+            for (HookHandle handle : oldHandles) {
+                unhookQuietly(handle);
+            }
+            handles.removeAll(oldHandles);
+        }
+        if (targetPackage == null || targetAppClassLoader == null) {
+            moduleLog("framework hot reload skipped: missing target package or classLoader");
+            return;
+        }
+        if (loadGeneration(host)) {
+            if (host != null) {
+                rebindApplicationAfterReload(host);
+                invokeHookCoreHotReload(host, true);
+                sendAck(host);
+            }
+            moduleLog("framework hot reload complete generation=" + generation
+                    + " target=" + targetPackage + " hooks=" + handles.size());
+        }
+    }
+
+    private void restoreStateFromHotReload(HotReloadedParam param, Context host) {
+        if (param != null) {
+            Object savedObj = param.getSavedInstanceState();
+            if (savedObj instanceof Map<?, ?>) {
+                Map<?, ?> saved = (Map<?, ?>) savedObj;
+                Object pkg = saved.get(STATE_PACKAGE);
+                if (pkg instanceof String && !((String) pkg).isEmpty()) {
+                    targetPackage = (String) pkg;
+                }
+                Object cl = saved.get(STATE_CLASS_LOADER);
+                if (cl instanceof ClassLoader) {
+                    targetAppClassLoader = (ClassLoader) cl;
+                }
+                Object gen = saved.get(STATE_GENERATION);
+                if (gen instanceof Number) {
+                    generation = ((Number) gen).intValue();
+                }
+            }
+        }
+        if (host != null) {
+            if (targetPackage == null || targetPackage.isEmpty()) {
+                targetPackage = host.getPackageName();
+            }
+            if (targetAppClassLoader == null) {
+                targetAppClassLoader = host.getClassLoader();
+            }
+        }
+        if ((targetPackage == null || targetPackage.isEmpty()) && param != null) {
+            String proc = param.getProcessName();
+            if (proc != null && !proc.isEmpty()) {
+                int colon = proc.indexOf(':');
+                targetPackage = colon < 0 ? proc : proc.substring(0, colon);
+            }
+        }
     }
 
     public boolean performHotReload(Context context) {
@@ -250,7 +343,7 @@ public final class ModuleDexReloader {
             } catch (ClassNotFoundException ignored) {
             }
         }
-        if (generation == 0) {
+        if (loadedApkPath.isEmpty()) {
             try {
                 parent.loadClass(ENGINE_CLASS);
                 moduleLog("using framework module ClassLoader (initial generation)");

@@ -102,6 +102,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     /** Retry schedule while the source app boots up; all of them fire only if still waiting. */
     private static final int[] PROBE_RETRY_MS = {1200, 3000, 5500, 9000};
+    private static final Object PROBE_RETRY_TOKEN = new Object();
 
     /** How long a round stays open before the UI calls it a timeout. */
     private static final long PROBE_TIMEOUT_MS = 60_000L;
@@ -842,8 +843,13 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     @Override
     public void onCancelPendingProbe() {
+        cancelPendingProbeQuietly();
+    }
+
+    private void cancelPendingProbeQuietly() {
         _pendingProbe = null;
         _handler.removeCallbacks(_probeTimeout);
+        _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
         ProbeReceiver.clearPending(this);
         UiBridge.INSTANCE.setPendingProbeLabel(null);
     }
@@ -1001,6 +1007,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     protected void onDestroy() {
         _pendingProbe = null;
         _handler.removeCallbacks(_probeTimeout);
+        _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
         UiBridge.INSTANCE.setPendingProbeLabel(null);
         _importIo.shutdownNow();
         super.onDestroy();
@@ -2012,7 +2019,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
      */
     private void tryFastPathThenBroadcast(ExtractTarget target) {
         if (_pendingProbe != null) {
-            return;
+            cancelPendingProbeQuietly();
         }
         if (Capabilities.hasRoot(this) && Capabilities.fastPathEnabled(this)) {
             toast(getString(R.string.probe_requesting, target.label(this)));
@@ -2124,6 +2131,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (incoming != null && !incoming.isEmpty()) {
             _pendingProbe = null;
             _handler.removeCallbacks(_probeTimeout);
+            _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
             ProbeReceiver.clearPending(this);
             UiBridge.INSTANCE.setPendingProbeLabel(null);
             setModuleReady(Boolean.TRUE);
@@ -2158,6 +2166,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (report != null) {
             _pendingProbe = null;
             _handler.removeCallbacks(_probeTimeout);
+            _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
             ProbeReceiver.clearPending(this);
             UiBridge.INSTANCE.setPendingProbeLabel(null);
 
@@ -2192,9 +2201,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         long since = ProbeReceiver.pendingSince(this);
         if (since > 0 && System.currentTimeMillis() - since > PROBE_TIMEOUT_MS) {
             ProbeReceiver.clearPending(this);
-            String label = _pendingProbe == null ? "Riot Mobile" : _pendingProbe.label(this);
+            String label = _pendingProbe == null ? getString(R.string.app_name) : _pendingProbe.label(this);
             _pendingProbe = null;
             _handler.removeCallbacks(_probeTimeout);
+            _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
             UiBridge.INSTANCE.setPendingProbeLabel(null);
             new MaterialAlertDialogBuilder(this)
                     .setTitle(R.string.report_title)
@@ -2636,6 +2646,13 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         try {
             JSONObject json = new JSONObject(body);
 
+            // Bitwarden snapshots written from single-item CipherView hooks are partial; only
+            // accept fast-path snapshots produced from a full vault decrypt batch.
+            if (BITWARDEN_PACKAGE.equals(target.packageName)
+                    && !json.optBoolean("complete", false)) {
+                return false;
+            }
+
             // Google Authenticator (and any other bulk source) drops every account into one
             // "entries" array. Fold the whole batch in with a single vault write.
             org.json.JSONArray entries = json.optJSONArray("entries");
@@ -2754,14 +2771,24 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         UiBridge.INSTANCE.setPendingProbeLabel(target.label(this));
         toast(getString(R.string.probe_go_hint, target.label(this)));
         new Thread(() -> {
-            ProbeRound.arm(HookStatus.SERVICE, target.packageName);
-            // Launching only resumes a process that is already there, and one that predates the
-            // module (or its last update) would never answer.
-            boolean restart = ProbeRound.needsRestart(HookStatus.SERVICE, target.packageName);
-            boolean stopped = restart && Capabilities.hasRoot(this)
-                    && Capabilities.forceStop(target.packageName);
-            _restartAdvised = restart && !stopped;
+            boolean restartAdvised = false;
+            try {
+                ProbeRound.arm(HookStatus.SERVICE, target.packageName);
+                // If the target process is already hooked with an older module generation,
+                // prefer an in-place libxposed API 102 hot reload over killing the process.
+                boolean hotReloaded = HotReloadManager.hotReloadTargetIfStale(
+                        HookStatus.SERVICE, target.packageName);
+                boolean restart = !hotReloaded
+                        && ProbeRound.needsRestart(HookStatus.SERVICE, target.packageName);
+                boolean stopped = restart && Capabilities.hasRoot(this)
+                        && Capabilities.forceStop(target.packageName);
+                restartAdvised = restart && !stopped;
+            } catch (Throwable t) {
+                android.util.Log.w("TOTPull", "prepare probe round failed", t);
+            }
+            final boolean advised = restartAdvised;
             runOnUiThread(() -> {
+                _restartAdvised = advised;
                 if (_pendingProbe != target) {
                     // Cancelled meanwhile; take back what we just published.
                     ProbeRound.disarm(HookStatus.SERVICE);
@@ -2777,13 +2804,14 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         // process gets this one as soon as it is in front.
         sendProbe(target);
         launchTarget(target);
+        long now = SystemClock.uptimeMillis();
         for (int delay : PROBE_RETRY_MS) {
-            _handler.postDelayed(() -> {
-                if (_pendingProbe == null) {
+            _handler.postAtTime(() -> {
+                if (_pendingProbe != target) {
                     return;
                 }
                 sendProbe(target);
-            }, delay);
+            }, PROBE_RETRY_TOKEN, now + delay);
         }
         _handler.postDelayed(_probeTimeout, PROBE_TIMEOUT_MS);
     }
@@ -2845,35 +2873,53 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /** Stops waiting quietly. The dialog itself is driven by the pending timestamp on resume. */
     private final Runnable _probeTimeout = () -> {
         _pendingProbe = null;
+        _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
         UiBridge.INSTANCE.setPendingProbeLabel(null);
     };
 
     /**
-     * Wakes the source app so its module can answer. The launch intent returned by
-     * {@code getLaunchIntentForPackage} carries CATEGORY_LAUNCHER, and OEM launchers (ColorOS in
-     * particular) intercept those and pop an app-clone/dual-app chooser instead of just starting
-     * the app. Rebuilding the intent around the resolved component, without the category, goes
-     * straight through.
+     * Wakes the source app so its module can answer.
+     *
+     * <p>Rebuilding around the resolved component (with {@code ACTION_MAIN} and without
+     * {@code CATEGORY_LAUNCHER}) avoids OEM dual-app choosers on ColorOS. Launching without
+     * {@code FLAG_ACTIVITY_NEW_TASK} first places standard target activities directly on top of
+     * TOTPull's task, so exiting the target app (manually or via our fallback) returns straight
+     * back to TOTPull instead of the home screen.
      */
     private void launchTarget(ExtractTarget target) {
-        try {
-            android.content.pm.PackageManager pm = getPackageManager();
-            Intent base = pm.getLaunchIntentForPackage(target.packageName);
-            android.content.ComponentName component = base == null ? null : base.getComponent();
-
-            Intent launch;
-            if (component != null) {
-                launch = new Intent();
-                launch.setComponent(component);
-            } else {
-                launch = base;
-            }
-            if (launch == null) {
+        android.content.pm.PackageManager pm = getPackageManager();
+        Intent base = pm.getLaunchIntentForPackage(target.packageName);
+        if (base == null) {
+            android.util.Log.w("TOTPull", "no launch intent for " + target.packageName);
+            return;
+        }
+        android.content.ComponentName component = base.getComponent();
+        if (component != null) {
+            try {
+                Intent inTask = new Intent(Intent.ACTION_MAIN);
+                inTask.setComponent(component);
+                startActivity(inTask);
                 return;
+            } catch (Throwable t) {
+                android.util.Log.w("TOTPull", "in-task launch failed for "
+                        + target.packageName + ", trying new task", t);
             }
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(launch);
-        } catch (Throwable ignored) {
+            try {
+                Intent direct = new Intent(Intent.ACTION_MAIN);
+                direct.setComponent(component);
+                direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(direct);
+                return;
+            } catch (Throwable t) {
+                android.util.Log.w("TOTPull", "direct launch failed for "
+                        + target.packageName + ", falling back", t);
+            }
+        }
+        try {
+            base.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(base);
+        } catch (Throwable t) {
+            android.util.Log.w("TOTPull", "fallback launch failed for " + target.packageName, t);
         }
     }
 

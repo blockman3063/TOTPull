@@ -490,4 +490,16 @@
     <string name="edit_discard_title">Discard changes?</string>
     <string name="edit_discard_message">You have unsaved edits.</string>
     <string name="edit_discard">Discard</string>
+
+    <!-- target-scope status overlay -->
+    <string name="overlay_title_reading">TOTPull · Reading</string>
+    <string name="overlay_title_waiting">TOTPull · Action needed</string>
+    <string name="overlay_title_success">TOTPull · Read succeeded</string>
+    <string name="overlay_title_restricted">TOTPull · Jump restricted</string>
+    <string name="overlay_title_error">TOTPull · Read failed</string>
+    <string name="overlay_msg_reading">Reading codes from %1$s…</string>
+    <string name="overlay_msg_success">Read %1$d code(s). Returning to TOTPull…</string>
+    <string name="overlay_msg_success_manual">Read %1$d code(s). Auto-jump is restricted by the system; exiting this app to return to TOTPull.</string>
+    <string name="overlay_btn_retry">Retry</string>
+    <string name="overlay_btn_close">Close</string>
 </resources>

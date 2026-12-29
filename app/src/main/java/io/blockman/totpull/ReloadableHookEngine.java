@@ -518,12 +518,44 @@ public final class ReloadableHookEngine {
 
     /**
      * Bitwarden vault decryption flows through Kotlin {@code suspend} methods on
-     * {@code com.bitwarden.sdk.CiphersClient}; hooking those sees
-     * {@code COROUTINE_SUSPENDED} instead of {@code CipherView}. The decrypted view is built
-     * synchronously in {@code com.bitwarden.vault.CipherView}'s constructor.
+     * {@code com.bitwarden.sdk.CiphersClient}; hooking those sees {@code COROUTINE_SUSPENDED}.
+     * Modern Bitwarden (2025+) decrypts the entire vault list into
+     * {@code com.bitwarden.vault.DecryptCipherListResult} / {@code CipherListView} (whose
+     * {@code CipherListViewType$Login -> LoginListView} carries the decrypted {@code totp}
+     * secret), and only builds full {@code CipherView} objects when a single item is opened.
+     * Hook both the list-level and single-item materialization paths.
      */
     private void hookBitwarden(ClassLoader cl) {
-        hookBitwardenCipherViewFactories(cl,
+        hookBitwardenFfiFactories(cl,
+                "com.bitwarden.vault.DecryptCipherListResult",
+                HookCore::captureBitwardenDecryptResult,
+                "com.bitwarden.vault.FfiConverterTypeDecryptCipherListResult");
+        hookBitwardenConstructors(cl,
+                "com.bitwarden.vault.DecryptCipherListResult",
+                "totpull-bitwarden-decryptlist",
+                HookCore::captureBitwardenDecryptResult);
+
+        hookBitwardenFfiFactories(cl,
+                "com.bitwarden.vault.DecryptCipherResult",
+                HookCore::captureBitwardenDecryptResult,
+                "com.bitwarden.vault.FfiConverterTypeDecryptCipherResult");
+        hookBitwardenConstructors(cl,
+                "com.bitwarden.vault.DecryptCipherResult",
+                "totpull-bitwarden-decryptresult",
+                HookCore::captureBitwardenDecryptResult);
+
+        hookBitwardenFfiFactories(cl,
+                "com.bitwarden.vault.CipherListView",
+                HookCore::captureBitwardenCipherListView,
+                "com.bitwarden.vault.FfiConverterTypeCipherListView");
+        hookBitwardenConstructors(cl,
+                "com.bitwarden.vault.CipherListView",
+                "totpull-bitwarden-cipherlistview",
+                HookCore::captureBitwardenCipherListView);
+
+        hookBitwardenFfiFactories(cl,
+                "com.bitwarden.vault.CipherView",
+                HookCore::captureBitwardenCipherView,
                 "com.bitwarden.vault.FfiConverterTypeCipherView",
                 "com.bitwarden.sdk.FfiConverterTypeCipherView");
         try {
@@ -547,22 +579,10 @@ public final class ReloadableHookEngine {
         } catch (Throwable t) {
             moduleLog("Bitwarden CipherViewWrapper hook failed: " + t);
         }
-        try {
-            Class<?> cipherView = Class.forName("com.bitwarden.vault.CipherView", false, cl);
-            int i = 0;
-            for (Constructor<?> ctor : cipherView.getDeclaredConstructors()) {
-                final String id = "totpull-bitwarden-cipherview-" + ctor.getParameterCount() + "-" + (i++);
-                hookConstructor(ctor, id, chain -> {
-                    Object result = chain.proceed();
-                    Object view = result != null ? result : chain.getThisObject();
-                    HookCore.captureBitwardenCipherView(view);
-                    return result;
-                });
-            }
-            moduleLog("Bitwarden CipherView ctor hooks=" + i);
-        } catch (Throwable t) {
-            moduleLog("Bitwarden CipherView hook failed: " + t);
-        }
+        hookBitwardenConstructors(cl,
+                "com.bitwarden.vault.CipherView",
+                "totpull-bitwarden-cipherview",
+                HookCore::captureBitwardenCipherView);
         try {
             Class<?> activity = Class.forName("com.x8bit.bitwarden.MainActivity", false, cl);
             int j = 0;
@@ -581,18 +601,22 @@ public final class ReloadableHookEngine {
         }
     }
 
-  /**
-     * Uniffi may materialize {@code CipherView} through FFI {@code read}/{@code lift} without a
+    /**
+     * Uniffi may materialize vault views through FFI {@code read}/{@code lift} without a
      * reliably hookable Java constructor entry; hook those factories as well.
      */
-    private void hookBitwardenCipherViewFactories(ClassLoader cl, String... classNames) {
+    private void hookBitwardenFfiFactories(
+            ClassLoader cl,
+            String returnTypeName,
+            java.util.function.Consumer<Object> sink,
+            String... classNames) {
         for (String className : classNames) {
             try {
                 Class<?> ffi = Class.forName(className, false, cl);
                 int n = 0;
                 for (Method method : ffi.getDeclaredMethods()) {
                     if (method.getParameterCount() != 1
-                            || !"com.bitwarden.vault.CipherView".equals(method.getReturnType().getName())) {
+                            || !returnTypeName.equals(method.getReturnType().getName())) {
                         continue;
                     }
                     String mn = method.getName();
@@ -602,7 +626,7 @@ public final class ReloadableHookEngine {
                     final String id = "totpull-bitwarden-ffi-" + className + "-" + mn + "-" + (n++);
                     hook(method, id, chain -> {
                         Object result = chain.proceed();
-                        HookCore.captureBitwardenCipherView(result);
+                        sink.accept(result);
                         return result;
                     });
                 }
@@ -612,6 +636,31 @@ public final class ReloadableHookEngine {
             } catch (Throwable t) {
                 moduleLog("Bitwarden FFI hook " + className + " failed: " + t);
             }
+        }
+    }
+
+    private void hookBitwardenConstructors(
+            ClassLoader cl,
+            String className,
+            String idPrefix,
+            java.util.function.Consumer<Object> sink) {
+        try {
+            Class<?> target = Class.forName(className, false, cl);
+            int i = 0;
+            for (Constructor<?> ctor : target.getDeclaredConstructors()) {
+                final String id = idPrefix + "-" + ctor.getParameterCount() + "-" + (i++);
+                hookConstructor(ctor, id, chain -> {
+                    Object result = chain.proceed();
+                    Object created = result != null ? result : chain.getThisObject();
+                    sink.accept(created);
+                    return result;
+                });
+            }
+            if (i > 0) {
+                moduleLog("Bitwarden ctor hooks " + className + "=" + i);
+            }
+        } catch (Throwable t) {
+            moduleLog("Bitwarden ctor hook " + className + " failed: " + t);
         }
     }
 

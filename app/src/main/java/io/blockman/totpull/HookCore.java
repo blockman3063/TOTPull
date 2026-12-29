@@ -1,5 +1,6 @@
 package io.blockman.totpull;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Application;
 import android.content.BroadcastReceiver;
@@ -10,6 +11,7 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -122,6 +124,11 @@ public final class HookCore {
 
     private static boolean _receiverInstalled;
     private static BroadcastReceiver _probeReceiver;
+    private static Application.ActivityLifecycleCallbacks _activityCallbacks;
+    private static volatile long _lastProbeReceivedAt;
+    private static volatile long _broughtBackRound;
+    private static final long _processStartedAt = System.currentTimeMillis();
+    private static volatile boolean _twoFasDbEncrypted;
 
     /** The vault's open round as published through the framework; null when unsupported. */
     private static volatile SharedPreferences _roundPrefs;
@@ -154,10 +161,17 @@ public final class HookCore {
     /** PBKDF2-derived AES backup master ({@code MasterKey#decrypt}); not the Keystore handle. */
     private static volatile byte[] _freeOtpBackupMasterAes;
 
-    /** otpauth URIs captured from decrypted Bitwarden {@link com.bitwarden.vault.CipherView}. */
+    /** otpauth URIs captured from decrypted Bitwarden {@code CipherListView} / {@code CipherView}. */
+    private static final Object BITWARDEN_LOCK = new Object();
+    private static final java.util.LinkedHashMap<String, String> _bitwardenEntriesByKey =
+            new java.util.LinkedHashMap<>();
     private static volatile org.json.JSONArray _bitwardenUris = new org.json.JSONArray();
-    private static final java.util.HashSet<String> _bitwardenDedupe = new java.util.HashSet<>();
+    private static volatile boolean _bitwardenDirty;
+    private static volatile boolean _bitwardenBatchSeen;
     private static long _lastBitwardenAnnounce;
+    private static final long BITWARDEN_DEBOUNCE_MS = 450L;
+    private static volatile Handler _bitwardenHandler;
+    private static final Runnable BITWARDEN_FLUSH_TASK = HookCore::flushBitwardenCaptured;
 
     /** SQLCipher passphrase and URIs observed inside 2FAS Auth 6.1. */
     private static volatile org.json.JSONArray _twoFasUris = new org.json.JSONArray();
@@ -728,6 +742,10 @@ public final class HookCore {
             if (writeSnapshot(app, body)) {
                 _lastSnapshotBody = body;
             }
+            if (activeRoundId() != 0L) {
+                announce(app);
+                answerOpenRound(app);
+            }
         } catch (Throwable t) {
             log("snapshot failed: " + t);
         } finally {
@@ -793,19 +811,31 @@ public final class HookCore {
 
     /** Tears down the manifest receiver before the shell loads a new DEX generation. */
     public static void teardown(Context context) {
-        if (context == null || !_receiverInstalled || _probeReceiver == null) {
+        TargetStatusOverlay.teardown();
+        if (context == null) {
             _receiverInstalled = false;
             _probeReceiver = null;
+            _activityCallbacks = null;
             return;
         }
         Context app = context.getApplicationContext();
-        try {
-            app.unregisterReceiver(_probeReceiver);
-        } catch (Throwable t) {
-            log("unregisterReceiver failed: " + t);
+        if (_probeReceiver != null) {
+            try {
+                app.unregisterReceiver(_probeReceiver);
+            } catch (Throwable t) {
+                log("unregisterReceiver failed: " + t);
+            }
+        }
+        if (_activityCallbacks != null && app instanceof Application) {
+            try {
+                ((Application) app).unregisterActivityLifecycleCallbacks(_activityCallbacks);
+            } catch (Throwable t) {
+                log("unregisterActivityLifecycleCallbacks failed: " + t);
+            }
         }
         _receiverInstalled = false;
         _probeReceiver = null;
+        _activityCallbacks = null;
     }
 
     /** Called once by the modern module entry after Application.onCreate(). */
@@ -818,6 +848,41 @@ public final class HookCore {
         _label = label;
         _receiverInstalled = true;
         try {
+            _activityCallbacks = new Application.ActivityLifecycleCallbacks() {
+                @Override
+                public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
+                }
+
+                @Override
+                public void onActivityStarted(Activity activity) {
+                }
+
+                @Override
+                public void onActivityResumed(Activity activity) {
+                    TargetStatusOverlay.onActivityResumed(activity);
+                    onTargetActivityResumed(activity);
+                }
+
+                @Override
+                public void onActivityPaused(Activity activity) {
+                    TargetStatusOverlay.onActivityPaused(activity);
+                }
+
+                @Override
+                public void onActivityStopped(Activity activity) {
+                }
+
+                @Override
+                public void onActivitySaveInstanceState(Activity activity, Bundle outState) {
+                }
+
+                @Override
+                public void onActivityDestroyed(Activity activity) {
+                    TargetStatusOverlay.onActivityDestroyed(activity);
+                }
+            };
+            _application.registerActivityLifecycleCallbacks(_activityCallbacks);
+
             _probeReceiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
@@ -826,6 +891,19 @@ public final class HookCore {
                     }
                     String action = intent.getAction();
                     if (ACTION_PROBE.equals(action)) {
+                        long roundId = activeRoundId();
+                        if (roundId == 0L) {
+                            _lastProbeReceivedAt = System.currentTimeMillis();
+                            roundId = _lastProbeReceivedAt;
+                        }
+                        if (roundId != 0L && roundId == _answeredRound) {
+                            // Already answered this round; ignore retry broadcasts so the
+                            // overlay state never flickers back to reading/green.
+                            return;
+                        }
+                        if (roundId != 0L) {
+                            TargetStatusOverlay.showReading(context, _label, roundId);
+                        }
                         handleProbe(context);
                     } else if (ACTION_HOT_RELOAD.equals(action)) {
                         if (!ModuleHotReloadHost.dispatchHotReload(context)) {
@@ -851,6 +929,27 @@ public final class HookCore {
             _receiverInstalled = false;
             log("registerReceiver failed: " + t);
         }
+    }
+
+    /**
+     * Universal resume hook for every supported target app. Covers apps that were already running
+     * in the background (so {@code Application.onCreate} does not re-run and OEM freezers may
+     * delay or drop {@code ACTION_PROBE}), and surfaces the status overlay immediately.
+     */
+    private static void onTargetActivityResumed(final Activity activity) {
+        final long roundId = activeRoundId();
+        if (roundId == 0L || roundId == _answeredRound) {
+            return;
+        }
+        TargetStatusOverlay.showReading(activity, _label, roundId);
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            long current = activeRoundId();
+            if (current == 0L || current == _answeredRound) {
+                return;
+            }
+            announce(activity);
+            answerOpenRound(activity);
+        }, 180L);
     }
 
     /** Aegis is already foreground: wake TOTPull if it has an open import round. */
@@ -963,12 +1062,13 @@ public final class HookCore {
         log("hot reload requested");
         _lastSnapshotBody = null;
         _answeredRound = 0L;
+        _broughtBackRound = 0L;
+        _lastBringBack = 0L;
         _lastAegisAnnounce = 0L;
         _lastAndOtpAnnounce = 0L;
         _lastFreeOtpAnnounce = 0L;
         _lastTwoFasAnnounce = 0L;
         _lastBitwardenAnnounce = 0L;
-        _bitwardenDedupe.clear();
         Application app = _application;
         if (app == null && context.getApplicationContext() instanceof Application) {
             app = (Application) context.getApplicationContext();
@@ -1025,8 +1125,12 @@ public final class HookCore {
      */
     private static void announceWithRetries(final Context context) {
         announce(context);
+        long initialRound = activeRoundId();
+        if (initialRound != 0L && initialRound != _answeredRound) {
+            TargetStatusOverlay.showReading(context, _label, initialRound);
+        }
         Handler handler = new Handler(Looper.getMainLooper());
-        int[] delays = {1000, 2500, 4500, 7000};
+        int[] delays = {300, 1000, 2500, 4500, 7000};
         for (final int delay : delays) {
             handler.postDelayed(new Runnable() {
                 @Override
@@ -1043,7 +1147,7 @@ public final class HookCore {
      * the time we are up, so the READY it should react to stays queued until the user returns.
      */
     private static void answerOpenRound(Context context) {
-        long since = ProbeRound.openSince(_roundPrefs, _package);
+        long since = activeRoundId();
         if (since == 0L || since == _answeredRound) {
             return;
         }
@@ -1358,11 +1462,21 @@ public final class HookCore {
 
     private static void handleBitwardenVaultProbe(Context context) {
         org.json.JSONArray uris = new org.json.JSONArray();
+        boolean complete = false;
         try {
-            if (_bitwardenUris.length() > 0) {
-                uris = new org.json.JSONArray(_bitwardenUris.toString());
+            synchronized (BITWARDEN_LOCK) {
+                if (_bitwardenUris.length() > 0) {
+                    uris = new org.json.JSONArray(_bitwardenUris.toString());
+                    complete = _bitwardenBatchSeen;
+                }
             }
-            mergeProbeUris(uris, urisFromSnapshotFile(context));
+            if (uris.length() == 0) {
+                org.json.JSONArray fromSnap = urisFromCompleteSnapshotFile(context);
+                if (fromSnap.length() > 0) {
+                    mergeProbeUris(uris, fromSnap);
+                    complete = true;
+                }
+            }
         } catch (Throwable t) {
             log("bitwarden vault probe merge failed: " + t);
         }
@@ -1371,76 +1485,209 @@ public final class HookCore {
                     ModuleStrings.get(context, "hook_bitwarden_vault_locked"));
             return;
         }
-        finishBulkProbe(context, uris, "hook_bitwarden_vault_no_accounts");
+        Application app = _application;
+        if (app != null) {
+            writeBitwardenSnapshot(app, uris, complete);
+        }
+        replyEntries(context, uris);
     }
 
     /**
-     * Observes fully decrypted {@code CipherView} instances from the Bitwarden SDK. The
-     * {@code CiphersClient.decrypt*} entry points are Kotlin {@code suspend} functions (their
-     * hooked return value is often {@code COROUTINE_SUSPENDED}), so we hook the synchronous
-     * {@code CipherView} constructor instead.
+     * Observes a full decrypted batch ({@code DecryptCipherListResult} /
+     * {@code DecryptCipherResult}) so every TOTP item in the unlocked vault is captured atomically
+     * instead of racing on the first item.
      */
-    public static void captureBitwardenCipherView(Object cipherView) {
-        if (cipherView == null) {
+    public static void captureBitwardenDecryptResult(Object decryptResult) {
+        if (decryptResult == null) {
             return;
         }
         try {
-            Class<?> cv = cipherView.getClass();
-            if (!"com.bitwarden.vault.CipherView".equals(cv.getName())) {
+            java.util.List<BitwardenVaultParser.CapturedEntry> captured =
+                    BitwardenVaultParser.extractFromDecryptResult(decryptResult);
+            if (captured.isEmpty()) {
                 return;
             }
-            java.lang.reflect.Method getId = cv.getMethod("getId");
-            java.lang.reflect.Method getName = cv.getMethod("getName");
-            java.lang.reflect.Method getLogin = cv.getMethod("getLogin");
-            String cipherId = (String) getId.invoke(cipherView);
-            String cipherName = (String) getName.invoke(cipherView);
-            Object login = getLogin.invoke(cipherView);
-            if (login == null) {
-                return;
-            }
-            Class<?> lv = login.getClass();
-            java.lang.reflect.Method getTotp = lv.getMethod("getTotp");
-            java.lang.reflect.Method getUsername = lv.getMethod("getUsername");
-            String totp = (String) getTotp.invoke(login);
-            String username = (String) getUsername.invoke(login);
-            if (totp == null || totp.trim().isEmpty()) {
-                return;
-            }
-            TotpEntry entry = BitwardenVaultParser.parseLoginTotp(totp, cipherName, username);
-            if (entry == null) {
-                return;
-            }
-            String dedupe = BitwardenVaultParser.dedupeKey(cipherId, entry);
-            synchronized (_bitwardenDedupe) {
-                if (_bitwardenDedupe.contains(dedupe)) {
-                    return;
+            org.json.JSONArray snapshotUris = null;
+            int total;
+            boolean changed = false;
+            synchronized (BITWARDEN_LOCK) {
+                for (BitwardenVaultParser.CapturedEntry item : captured) {
+                    if (putBitwardenEntryLocked(item)) {
+                        changed = true;
+                    }
                 }
-                _bitwardenDedupe.add(dedupe);
+                boolean newlyComplete = !_bitwardenBatchSeen;
+                _bitwardenBatchSeen = true;
+                total = _bitwardenUris.length();
+                if (total > 0 && (changed || newlyComplete || _bitwardenDirty)) {
+                    _bitwardenDirty = false;
+                    snapshotUris = new org.json.JSONArray(_bitwardenUris.toString());
+                }
             }
-            String uri = OtpAuth.fromEntry(entry);
-            if (uri == null) {
-                return;
-            }
-            org.json.JSONArray uris = new org.json.JSONArray(_bitwardenUris.toString());
-            if (hasUri(uris, uri)) {
-                return;
-            }
-            uris.put(uri);
-            _bitwardenUris = uris;
             Application app = _application;
-            if (app != null) {
-                String body = "{\"v\":1,\"entries\":" + uris + ",\"ts\":"
-                        + System.currentTimeMillis() + "}";
-                if (writeSnapshot(app, body)) {
-                    _lastSnapshotBody = body;
-                }
-                announceBitwarden(app);
+            if (app != null && snapshotUris != null) {
+                writeBitwardenSnapshot(app, snapshotUris, true);
             }
-            log("captured Bitwarden TOTP total=" + _bitwardenUris.length()
-                    + " totpLen=" + totp.length());
+            if (changed || snapshotUris != null) {
+                scheduleBitwardenFlush();
+                log("captured Bitwarden batch size=" + captured.size() + " total=" + total);
+            }
+        } catch (Throwable t) {
+            log("bitwarden batch capture failed: " + t);
+        }
+    }
+
+    /**
+     * Observes decrypted {@code CipherListView} items produced while listing the unlocked vault.
+     * Flushes/announces are debounced so a multi-item decryption loop never answers early with a
+     * single entry.
+     */
+    public static void captureBitwardenCipherListView(Object cipherListView) {
+        captureBitwardenSingleCipher(cipherListView);
+    }
+
+    /**
+     * Observes fully decrypted {@code CipherView} instances from the Bitwarden SDK (e.g. when a
+     * single login item is opened or on older SDK paths).
+     */
+    public static void captureBitwardenCipherView(Object cipherView) {
+        captureBitwardenSingleCipher(cipherView);
+    }
+
+    private static void captureBitwardenSingleCipher(Object cipher) {
+        if (cipher == null) {
+            return;
+        }
+        try {
+            BitwardenVaultParser.CapturedEntry item =
+                    BitwardenVaultParser.extractFromCipherObject(cipher);
+            if (item == null) {
+                return;
+            }
+            int total;
+            boolean changed;
+            synchronized (BITWARDEN_LOCK) {
+                changed = putBitwardenEntryLocked(item);
+                if (changed) {
+                    _bitwardenDirty = true;
+                }
+                total = _bitwardenUris.length();
+            }
+            if (changed) {
+                scheduleBitwardenFlush();
+                log("captured Bitwarden TOTP total=" + total + " totpLen=" + item.rawTotpLength);
+            }
         } catch (Throwable t) {
             log("bitwarden cipher capture failed: " + t);
         }
+    }
+
+    private static boolean putBitwardenEntryLocked(BitwardenVaultParser.CapturedEntry item) {
+        if (item == null || item.entry == null) {
+            return false;
+        }
+        String uri = OtpAuth.fromEntry(item.entry);
+        if (uri == null || uri.isEmpty()) {
+            return false;
+        }
+        String key = item.dedupeKey;
+        if (key == null || key.isEmpty()) {
+            key = uri;
+        }
+        String prev = _bitwardenEntriesByKey.get(key);
+        if (uri.equals(prev)) {
+            return false;
+        }
+        _bitwardenEntriesByKey.put(key, uri);
+        org.json.JSONArray uris = new org.json.JSONArray();
+        for (String value : _bitwardenEntriesByKey.values()) {
+            if (!hasUri(uris, value)) {
+                uris.put(value);
+            }
+        }
+        _bitwardenUris = uris;
+        return true;
+    }
+
+    private static void scheduleBitwardenFlush() {
+        Handler handler = _bitwardenHandler;
+        if (handler == null) {
+            Looper main = Looper.getMainLooper();
+            if (main == null) {
+                flushBitwardenCaptured();
+                return;
+            }
+            handler = new Handler(main);
+            _bitwardenHandler = handler;
+        }
+        handler.removeCallbacks(BITWARDEN_FLUSH_TASK);
+        handler.postDelayed(BITWARDEN_FLUSH_TASK, BITWARDEN_DEBOUNCE_MS);
+    }
+
+    private static void flushBitwardenCaptured() {
+        org.json.JSONArray snapshotUris = null;
+        boolean complete = false;
+        boolean hasAny;
+        synchronized (BITWARDEN_LOCK) {
+            hasAny = _bitwardenUris.length() > 0;
+            if (hasAny && _bitwardenDirty) {
+                _bitwardenDirty = false;
+                complete = _bitwardenBatchSeen;
+                try {
+                    snapshotUris = new org.json.JSONArray(_bitwardenUris.toString());
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        Application app = _application;
+        if (app == null || !hasAny) {
+            return;
+        }
+        if (snapshotUris != null) {
+            writeBitwardenSnapshot(app, snapshotUris, complete);
+        }
+        announceBitwarden(app);
+    }
+
+    private static void writeBitwardenSnapshot(
+            Application app, org.json.JSONArray uris, boolean complete) {
+        String body = "{\"v\":1,\"complete\":" + complete
+                + ",\"entries\":" + uris
+                + ",\"ts\":" + System.currentTimeMillis() + "}";
+        if (writeSnapshot(app, body)) {
+            _lastSnapshotBody = body;
+        }
+    }
+
+    private static org.json.JSONArray urisFromCompleteSnapshotFile(Context context) {
+        org.json.JSONArray out = new org.json.JSONArray();
+        if (context == null) {
+            return out;
+        }
+        try {
+            File snap = new File(context.getFilesDir(), SNAPSHOT_NAME);
+            if (!snap.isFile()) {
+                return out;
+            }
+            byte[] raw = java.nio.file.Files.readAllBytes(snap.toPath());
+            org.json.JSONObject body = new org.json.JSONObject(new String(raw, "UTF-8"));
+            if (!body.optBoolean("complete", false)) {
+                return out;
+            }
+            org.json.JSONArray entries = body.optJSONArray("entries");
+            if (entries == null) {
+                return out;
+            }
+            for (int i = 0; i < entries.length(); i++) {
+                String uri = entries.optString(i, "");
+                if (!uri.isEmpty()) {
+                    out.put(uri);
+                }
+            }
+        } catch (Throwable t) {
+            log("bitwarden snapshot read failed: " + t);
+        }
+        return out;
     }
 
     private static void announceBitwarden(Context context) {
@@ -1595,10 +1842,12 @@ public final class HookCore {
             if (db.isFile()) {
                 byte[] header = readFileBytes(db);
                 if (header != null && header.length >= 16 && !TwoFasStore.isPlainSqlite(header)) {
+                    _twoFasDbEncrypted = true;
                     log("2fas database is SQLCipher-encrypted and no in-process handle yet");
                     finishBulkProbe(context, legacy, "hook_twofas_no_accounts");
                     return;
                 }
+                _twoFasDbEncrypted = false;
                 SQLiteDatabase database = SQLiteDatabase.openDatabase(
                         db.getPath(), null, SQLiteDatabase.OPEN_READONLY);
                 try {
@@ -1921,7 +2170,11 @@ public final class HookCore {
             out.putExtra("source_label", _label);
             context.sendBroadcast(out);
             log("sent " + uris.length() + " accounts");
-            _answeredRound = ProbeRound.openSince(_roundPrefs, _package);
+            long roundId = activeRoundId();
+            _answeredRound = roundId;
+            if (roundId != 0L) {
+                TargetStatusOverlay.showSuccess(context, uris.length(), roundId);
+            }
             bringBack(context);
         } catch (Throwable t) {
             log("entries reply failed: " + t);
@@ -2047,6 +2300,16 @@ public final class HookCore {
 
     private static void reply(Context context, boolean ok, String otpauth,
                               String puuid, String note, String error) {
+        long roundId = activeRoundId();
+        if (roundId != 0L) {
+            if (ok) {
+                TargetStatusOverlay.showSuccess(context, 1, roundId);
+            } else if (isWaitingForUnlockError(context, error)) {
+                TargetStatusOverlay.showWaiting(context, error, roundId);
+            } else {
+                TargetStatusOverlay.showError(context, error, roundId);
+            }
+        }
         if (!ok && _unasked) {
             return;
         }
@@ -2070,12 +2333,140 @@ public final class HookCore {
             out.putExtra("source_label", _label);
             context.sendBroadcast(out);
             if (ok) {
-                _answeredRound = ProbeRound.openSince(_roundPrefs, _package);
+                _answeredRound = roundId;
                 bringBack(context);
             }
         } catch (Throwable t) {
             log("reply failed: " + t);
         }
+    }
+
+    private static boolean isWaitingForUnlockError(Context context, String error) {
+        if (BITWARDEN.equals(_package) && matchesModuleString(context, error, "hook_bitwarden_vault_locked")) {
+            return true;
+        }
+        if (AEGIS.equals(_package) && matchesModuleString(context, error, "hook_aegis_locked")) {
+            return true;
+        }
+        if (ANDOTP.equals(_package) && matchesModuleString(context, error, "hook_andotp_encrypted")) {
+            return true;
+        }
+        if (TWOFAS.equals(_package) && _twoFasDbEncrypted
+                && matchesModuleString(context, error, "hook_twofas_no_accounts")) {
+            return true;
+        }
+        if (TARGET.equals(_package)
+                && System.currentTimeMillis() - _processStartedAt < 10_000L
+                && (matchesModuleString(context, error, "hook_riot_no_storage")
+                || matchesModuleString(context, error, "hook_riot_no_codes"))) {
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean matchesModuleString(Context context, String actual, String key) {
+        if (actual == null || actual.isEmpty()) {
+            return false;
+        }
+        String expected = ModuleStrings.get(context, key);
+        return expected != null && !expected.isEmpty() && expected.equals(actual);
+    }
+
+    /** Active import round timestamp from remote prefs or a recent PROBE broadcast, or 0 if idle. */
+    private static long activeRoundId() {
+        long remote = ProbeRound.openSince(_roundPrefs, _package);
+        if (remote != 0L) {
+            return remote;
+        }
+        long received = _lastProbeReceivedAt;
+        if (received > 0L && System.currentTimeMillis() - received <= ProbeRound.TTL_MS) {
+            return received;
+        }
+        return 0L;
+    }
+
+    /**
+     * Fallback when direct cross-app jump back to TOTPull is restricted by Android/OEM policy:
+     * exit the target app's own Activity stack so Android naturally reveals TOTPull underneath.
+     */
+    static void exitTargetToReturnToVault(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        TargetStatusOverlay.hide();
+        try {
+            activity.finishAffinity();
+            log("exited target activity via finishAffinity to return to vault");
+            if (!activity.isFinishing()) {
+                activity.moveTaskToBack(true);
+            }
+        } catch (Throwable t) {
+            log("finishAffinity fallback failed: " + t);
+            try {
+                if (!activity.moveTaskToBack(true)) {
+                    activity.finish();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** User tapped "Retry" inside the target-scope status overlay. */
+    static void retryProbeNow(Context context) {
+        if (context == null) {
+            return;
+        }
+        _answeredRound = 0L;
+        _broughtBackRound = 0L;
+        _lastBringBack = 0L;
+        if (activeRoundId() == 0L) {
+            _lastProbeReceivedAt = System.currentTimeMillis();
+        }
+        long roundId = activeRoundId();
+        TargetStatusOverlay.resetForRetry();
+        if (roundId != 0L) {
+            TargetStatusOverlay.showReading(context, _label, roundId);
+        }
+        handleProbe(context);
+    }
+
+    /** Best-effort lookup of the live resumed Activity when callbacks attached after onResume. */
+    static Activity findResumedActivity() {
+        try {
+            Class<?> atClass = Class.forName("android.app.ActivityThread");
+            Object thread = atClass.getMethod("currentActivityThread").invoke(null);
+            if (thread == null) {
+                return null;
+            }
+            java.lang.reflect.Field field = atClass.getDeclaredField("mActivities");
+            field.setAccessible(true);
+            Object mapObj = field.get(thread);
+            if (!(mapObj instanceof Map<?, ?>)) {
+                return null;
+            }
+            for (Object record : ((Map<?, ?>) mapObj).values()) {
+                if (record == null) {
+                    continue;
+                }
+                Class<?> rc = record.getClass();
+                java.lang.reflect.Field pausedField = rc.getDeclaredField("paused");
+                pausedField.setAccessible(true);
+                if (pausedField.getBoolean(record)) {
+                    continue;
+                }
+                java.lang.reflect.Field actField = rc.getDeclaredField("activity");
+                actField.setAccessible(true);
+                Object act = actField.get(record);
+                if (act instanceof Activity) {
+                    Activity a = (Activity) act;
+                    if (!a.isFinishing() && !a.isDestroyed()) {
+                        return a;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     /** When we last pulled the vault app forward, so the retry rounds do not keep doing it. */
@@ -2093,12 +2484,17 @@ public final class HookCore {
     private static void bringBack(final Context context) {
         // A probe that was deferred while we were frozen can surface long after its round ended;
         // answering it must not yank the user out of this app.
+        final long roundId = activeRoundId();
         final boolean openNow = roundMayBeOpen();
         long now = System.currentTimeMillis();
-        if (now - _lastBringBack < 20_000L) {
+        if (roundId != 0L && roundId == _broughtBackRound && now - _lastBringBack < 20_000L) {
+            return;
+        }
+        if (roundId == 0L && now - _lastBringBack < 3_000L) {
             return;
         }
         _lastBringBack = now;
+        _broughtBackRound = roundId;
         try {
             final Intent back = new Intent(Intent.ACTION_MAIN);
             back.setClassName(SELF_PACKAGE, SELF_PACKAGE + ".ui.MainActivity");
@@ -2116,6 +2512,7 @@ public final class HookCore {
                     // Checked again because the round may reach us just after the probe did.
                     if (!openNow && !roundMayBeOpen()) {
                         _lastBringBack = 0L;
+                        _broughtBackRound = 0L;
                         return;
                     }
                     // Android silently drops the start until our own window is up.
@@ -2124,21 +2521,28 @@ public final class HookCore {
                         return;
                     }
                     try {
-                        context.startActivity(back);
+                        Activity fg = TargetStatusOverlay.currentActivity();
+                        Context starter = fg != null ? fg : context;
+                        starter.startActivity(back);
                         log("brought vault back");
                     } catch (Throwable t) {
                         log("bring back failed: " + t);
+                        TargetStatusOverlay.markAutoReturnRestricted();
                     }
                 }
             }, 600L);
         } catch (Throwable t) {
             log("bring back failed: " + t);
+            TargetStatusOverlay.markAutoReturnRestricted();
         }
     }
 
     /** Without remote preferences there is no way to tell, so assume the vault is waiting. */
     private static boolean roundMayBeOpen() {
-        return _roundPrefs == null || ProbeRound.openSince(_roundPrefs, _package) != 0L;
+        if (_roundPrefs == null) {
+            return true;
+        }
+        return activeRoundId() != 0L;
     }
 
     private static boolean isForeground() {
