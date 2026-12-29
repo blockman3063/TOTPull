@@ -34,4 +34,7 @@ fun AppCompatActivity.installUi(host: UiBridge.Host) {
     setContent {
         TOTPullTheme { MainScreen() }
     }
+    // AppCompat 1.4.1 setContentView / activity-compose 1.13.0 can drop the tags that
+    // PredictiveBackHandler needs; re-bind after the Compose hierarchy is attached.
+    installBackDispatcherOwners()
 }

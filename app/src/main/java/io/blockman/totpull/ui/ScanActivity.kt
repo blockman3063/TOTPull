@@ -129,6 +129,13 @@ class ScanActivity : AppCompatActivity() {
                 onClose = { finish() }
             )
         }
+        installBackDispatcherOwners()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        installBackDispatcherOwners()
+        PredictiveBackWindow.refreshProgressDispatch(window)
     }
 }
 

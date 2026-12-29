@@ -384,25 +384,25 @@
     <string name="warn_authy_encrypted">Skipped Authy tokens that are still encrypted</string>
 
     <!-- module-side probe replies -->
-    <string name="hook_aegis_locked">Aegis is still locked. Unlock Aegis once; the import continues automatically when the module reads it</string>
+    <string name="hook_aegis_locked">Unlock Aegis first; reading continues automatically once unlocked.</string>
     <string name="hook_aegis_wrap_failed">Failed to wrap the Aegis entries</string>
-    <string name="hook_riot_no_storage">The encrypted storage has not been captured yet. Open the login page once in Riot Mobile</string>
-    <string name="hook_riot_no_codes">The encrypted storage is readable but has no codes yet. Generate one in Riot Mobile first</string>
+    <string name="hook_riot_no_storage">Open the login or authenticator screen in Riot Mobile to continue.</string>
+    <string name="hook_riot_no_codes">Open the login or authenticator screen in Riot Mobile to continue.</string>
     <string name="hook_riot_bad_key">The captured key format cannot be recognized</string>
     <string name="hook_ga_no_accounts">Could not read accounts from Google Authenticator. Make sure it is logged in and has shown a code</string>
     <string name="hook_azure_no_accounts">Could not read accounts from Microsoft Authenticator. Make sure it is logged in and has shown a code</string>
     <string name="hook_steam_no_secret">Steam Guard secret not found. Make sure the Steam mobile token is logged in on this device</string>
-    <string name="hook_freeotp_no_accounts">Could not read accounts from FreeOTP. Make sure it has tokens and is unlocked</string>
-    <string name="hook_twofas_no_accounts">Could not read accounts from 2FAS. Make sure it is unlocked and has shown a code</string>
-    <string name="hook_authy_no_accounts">Could not read accounts from Authy. Unlock Authy once, then retry</string>
+    <string name="hook_freeotp_no_accounts">Unlock FreeOTP or open your tokens to continue reading.</string>
+    <string name="hook_twofas_no_accounts">Unlock 2FAS and open your token list; reading continues automatically.</string>
+    <string name="hook_authy_no_accounts">Unlock Authy so tokens are visible, then tap Retry.</string>
     <string name="hook_andotp_no_accounts">Could not read accounts from andOTP</string>
     <string name="hook_andotp_missing">andOTP otp.json was not found</string>
-    <string name="hook_andotp_encrypted">andOTP storage is encrypted. Export a plaintext backup, or disable encryption</string>
+    <string name="hook_andotp_encrypted">Unlock andOTP first; reading continues automatically once decrypted.</string>
     <string name="hook_stratum_no_accounts">Could not read accounts from Stratum. Make sure it has tokens</string>
     <string name="hook_stratum_encrypted">Stratum database is encrypted. Remove the database password in Stratum settings</string>
     <string name="hook_bitwarden_auth_no_accounts">Could not read tokens from Bitwarden Authenticator. Make sure it has entries</string>
     <string name="hook_bitwarden_auth_encrypted">Bitwarden Authenticator database is not readable</string>
-    <string name="hook_bitwarden_vault_locked">Bitwarden vault is still locked. Unlock Bitwarden once; import continues when TOTP logins are decrypted</string>
+    <string name="hook_bitwarden_vault_locked">Unlock Bitwarden vault first; reading continues automatically once decrypted.</string>
     <string name="hook_bitwarden_vault_no_accounts">No logins with authenticator keys were found in the unlocked Bitwarden vault</string>
 
     <!-- scan screen -->
@@ -502,4 +502,9 @@
     <string name="overlay_msg_success_manual">Read %1$d code(s). Auto-jump is restricted by the system; exiting this app to return to TOTPull.</string>
     <string name="overlay_btn_retry">Retry</string>
     <string name="overlay_btn_close">Close</string>
+    <string name="overlay_pill_reading">Reading</string>
+    <string name="overlay_pill_waiting">Action needed</string>
+    <string name="overlay_pill_success">Read succeeded</string>
+    <string name="overlay_pill_restricted">Jump restricted</string>
+    <string name="overlay_pill_error">Read failed</string>
 </resources>

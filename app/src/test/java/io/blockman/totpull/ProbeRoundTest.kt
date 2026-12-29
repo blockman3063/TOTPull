@@ -26,6 +26,18 @@ class ProbeRoundTest {
     }
 
     @Test
+    fun `heartbeat keeps the round alive without mutating since`() {
+        val since = 1_000L
+        val heartbeat = since + ProbeRound.TTL_MS - 1_000L
+        val now = since + ProbeRound.TTL_MS + 5_000L
+        assertFalse(ProbeRound.isOpen(steam, since, steam, now))
+        assertTrue(ProbeRound.isOpen(steam, since, heartbeat, steam, now))
+        assertFalse(
+            ProbeRound.isOpen(steam, since, heartbeat, steam, heartbeat + ProbeRound.TTL_MS + 1L)
+        )
+    }
+
+    @Test
     fun `current main process does not need a restart`() {
         assertFalse(ProbeRound.needsRestart(listOf(hooked(steam)), steam, 0))
     }

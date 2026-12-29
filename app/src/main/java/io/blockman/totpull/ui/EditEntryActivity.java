@@ -123,6 +123,7 @@ public class EditEntryActivity extends AppCompatActivity {
         initializeViewTreeOwners();
         ViewTreeOnBackPressedDispatcherOwner.set(getWindow().getDecorView(), this);
         ViewTreeNavigationEventDispatcherOwner.set(getWindow().getDecorView(), this);
+        PredictiveBackWindow.refreshProgressDispatch(getWindow());
 
         _store = new TotpStore(this);
         _entries = _store.load();
@@ -178,6 +179,12 @@ public class EditEntryActivity extends AppCompatActivity {
             syncBackCallback();
         });
         _group.setOnItemClickListener((parent, view, position, rowId) -> syncBackCallback());
+    }
+
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        PredictiveBackWindow.refreshProgressDispatch(getWindow());
     }
 
     @Override

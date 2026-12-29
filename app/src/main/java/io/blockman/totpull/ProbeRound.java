@@ -26,9 +26,10 @@ public final class ProbeRound {
     public static final String GROUP = "probe_round";
     private static final String KEY_PACKAGE = "package";
     private static final String KEY_SINCE = "since";
+    private static final String KEY_HEARTBEAT = "heartbeat";
 
-    /** How long an opened round may still be answered. */
-    public static final long TTL_MS = 120_000L;
+    /** How long an opened round may still be answered. Heartbeats extend this window. */
+    public static final long TTL_MS = 180_000L;
 
     private static final int PER_USER_RANGE = 100_000;
 
@@ -38,8 +39,16 @@ public final class ProbeRound {
     // ------------------------------------------------------------------ decisions
 
     static boolean isOpen(String armedPackage, long since, String packageName, long now) {
-        return packageName != null && packageName.equals(armedPackage)
-                && since > 0 && now >= since && now - since <= TTL_MS;
+        return isOpen(armedPackage, since, 0L, packageName, now);
+    }
+
+    static boolean isOpen(
+            String armedPackage, long since, long heartbeat, String packageName, long now) {
+        if (packageName == null || !packageName.equals(armedPackage) || since <= 0L || now < since) {
+            return false;
+        }
+        long last = Math.max(since, heartbeat);
+        return now - last <= TTL_MS;
     }
 
     /** One process the framework reports as carrying this module. */
@@ -74,15 +83,25 @@ public final class ProbeRound {
 
     /** Publishes the round. Without a bound framework the broadcast handshake is all we have. */
     public static void arm(XposedService service, String packageName) {
+        arm(service, packageName, System.currentTimeMillis());
+    }
+
+    /**
+     * Publishes the round with the vault's pending timestamp so {@code EXTRA_ROUND_ID},
+     * {@code pendingSince}, and {@link #openSince} share one id.
+     */
+    public static void arm(XposedService service, String packageName, long since) {
         if (service == null) {
             return;
         }
+        long stamp = since > 0L ? since : System.currentTimeMillis();
         try {
             boolean written = service.getRemotePreferences(GROUP).edit()
                     .putString(KEY_PACKAGE, packageName)
-                    .putLong(KEY_SINCE, System.currentTimeMillis())
+                    .putLong(KEY_SINCE, stamp)
+                    .putLong(KEY_HEARTBEAT, stamp)
                     .commit();
-            Log.i(TAG, "armed=" + written + " for " + packageName);
+            Log.i(TAG, "armed=" + written + " for " + packageName + " since=" + stamp);
         } catch (Throwable t) {
             Log.w(TAG, "arm failed", t);
         }
@@ -94,9 +113,50 @@ public final class ProbeRound {
         }
         try {
             service.getRemotePreferences(GROUP).edit()
-                    .remove(KEY_PACKAGE).remove(KEY_SINCE).commit();
+                    .remove(KEY_PACKAGE).remove(KEY_SINCE).remove(KEY_HEARTBEAT).commit();
         } catch (Throwable t) {
             Log.w(TAG, "disarm failed", t);
+        }
+    }
+
+    /**
+     * Records that the target is still working on {@code roundId} without changing {@code since}.
+     */
+    public static void heartbeat(XposedService service, String packageName, long roundId) {
+        heartbeat(service, packageName, roundId, System.currentTimeMillis());
+    }
+
+    public static void heartbeat(XposedService service, String packageName, long roundId, long now) {
+        if (service == null || packageName == null || roundId == 0L) {
+            return;
+        }
+        try {
+            android.content.SharedPreferences prefs = service.getRemotePreferences(GROUP);
+            if (!packageName.equals(prefs.getString(KEY_PACKAGE, null))) {
+                return;
+            }
+            if (prefs.getLong(KEY_SINCE, 0L) != roundId) {
+                return;
+            }
+            prefs.edit().putLong(KEY_HEARTBEAT, now).commit();
+        } catch (Throwable t) {
+            Log.w(TAG, "heartbeat failed", t);
+        }
+    }
+
+    static void heartbeatRemote(SharedPreferences remote, String packageName, long roundId, long now) {
+        if (remote == null || packageName == null || roundId == 0L) {
+            return;
+        }
+        try {
+            if (!packageName.equals(remote.getString(KEY_PACKAGE, null))) {
+                return;
+            }
+            if (remote.getLong(KEY_SINCE, 0L) != roundId) {
+                return;
+            }
+            remote.edit().putLong(KEY_HEARTBEAT, now).commit();
+        } catch (Throwable ignored) {
         }
     }
 
@@ -130,7 +190,8 @@ public final class ProbeRound {
         }
         try {
             long since = remote.getLong(KEY_SINCE, 0L);
-            return isOpen(remote.getString(KEY_PACKAGE, null), since, packageName,
+            long heartbeat = remote.getLong(KEY_HEARTBEAT, 0L);
+            return isOpen(remote.getString(KEY_PACKAGE, null), since, heartbeat, packageName,
                     System.currentTimeMillis()) ? since : 0L;
         } catch (Throwable t) {
             return 0L;

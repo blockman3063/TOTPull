@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -1132,6 +1133,7 @@ private fun CodesPage(
     val groupMode = UiBridge.groupMode.value
     val collapsed = UiBridge.collapsed.toSet()
     val pendingProbe = UiBridge.pendingProbeLabel.value
+    val pendingProbeDetail = UiBridge.pendingProbeDetail.value
     val hideCodes = UiBridge.hideCodes.value
 
     val entries = (UiBridge.host?.entries() ?: emptyList()).filter { it.isSupported() }
@@ -1325,6 +1327,8 @@ private fun CodesPage(
         if (!pendingProbe.isNullOrEmpty()) {
             PendingProbeBanner(
                 appLabel = pendingProbe,
+                detail = pendingProbeDetail,
+                onResume = { UiBridge.host?.onResumePendingProbe() },
                 onCancel = { UiBridge.host?.onCancelPendingProbe() }
             )
         }
@@ -1676,6 +1680,8 @@ private fun MultiSelectHeaderBar(
 @Composable
 private fun PendingProbeBanner(
     appLabel: String,
+    detail: String?,
+    onResume: () -> Unit,
     onCancel: () -> Unit
 ) {
     val colors = FlTheme.colors
@@ -1685,21 +1691,41 @@ private fun PendingProbeBanner(
             .padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(colors.warningContainer)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onResume
+            )
             .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        BasicText(
-            text = stringResource(R.string.probe_waiting_banner, appLabel),
-            style = TextStyle(
-                color = colors.warning,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.sp
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            BasicText(
+                text = stringResource(R.string.probe_waiting_banner, appLabel),
+                style = TextStyle(
+                    color = colors.warning,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!detail.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                BasicText(
+                    text = detail,
+                    style = TextStyle(
+                        color = colors.warning,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         Spacer(Modifier.width(8.dp))
         BasicText(
             text = stringResource(R.string.probe_cancel),

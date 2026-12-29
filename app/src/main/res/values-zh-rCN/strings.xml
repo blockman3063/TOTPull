@@ -384,25 +384,25 @@
     <string name="warn_authy_encrypted">跳过仍处于加密状态的 Authy 令牌</string>
 
     <!-- 模块侧探测回复 -->
-    <string name="hook_aegis_locked">Aegis 还没解锁，请先解锁一次 Aegis，模块读到后会自动回来</string>
+    <string name="hook_aegis_locked">请先解锁 Aegis，解锁后会自动继续读取验证码。</string>
     <string name="hook_aegis_wrap_failed">Aegis 条目封装失败</string>
-    <string name="hook_riot_no_storage">模块还没捕获到加密存储，请在 Riot Mobile 里打开一次登录页</string>
-    <string name="hook_riot_no_codes">加密存储读到了，但里面还没有验证码，先在 Riot Mobile 里生成一次</string>
+    <string name="hook_riot_no_storage">请在 Riot Mobile 中打开登录页或验证页，加载后会自动继续读取。</string>
+    <string name="hook_riot_no_codes">请在 Riot Mobile 中打开登录页或验证页，加载后会自动继续读取。</string>
     <string name="hook_riot_bad_key">拿到的密钥格式无法识别</string>
     <string name="hook_ga_no_accounts">没能从谷歌验证器读到验证码账号，确认它已经登录并显示过验证码</string>
     <string name="hook_azure_no_accounts">没能从 Microsoft Authenticator 读到验证码账号，确认它已经登录并显示过验证码</string>
     <string name="hook_steam_no_secret">没读到 Steam Guard 密钥，确认这台机器上登录过 Steam 手机令牌</string>
-    <string name="hook_freeotp_no_accounts">没能从 FreeOTP 读到验证码账号，确认里面已有令牌并且已解锁</string>
-    <string name="hook_twofas_no_accounts">没能从 2FAS 读到验证码账号，确认它已解锁并显示过验证码</string>
-    <string name="hook_authy_no_accounts">没能从 Authy 读到验证码账号，请先解锁一次 Authy 再试</string>
+    <string name="hook_freeotp_no_accounts">请先解锁 FreeOTP 或打开令牌页，捕获后会自动继续读取。</string>
+    <string name="hook_twofas_no_accounts">请先解锁 2FAS 并进入验证码列表，加载后会自动继续读取。</string>
+    <string name="hook_authy_no_accounts">请先解锁 Authy 并打开验证码列表，然后点击重试。</string>
     <string name="hook_andotp_no_accounts">没能从 andOTP 读到验证码账号</string>
     <string name="hook_andotp_missing">没有找到 andOTP 的 otp.json</string>
-    <string name="hook_andotp_encrypted">andOTP 存储已加密。请导出明文备份，或关闭加密</string>
+    <string name="hook_andotp_encrypted">请先解锁 andOTP，解锁后会自动继续读取验证码。</string>
     <string name="hook_stratum_no_accounts">没能从 Stratum 读到验证码账号，确认里面已有令牌</string>
     <string name="hook_stratum_encrypted">Stratum 数据库已加密。请在 Stratum 设置中移除数据库密码</string>
     <string name="hook_bitwarden_auth_no_accounts">没能从 Bitwarden 验证器读到令牌，请确认里面已有条目</string>
     <string name="hook_bitwarden_auth_encrypted">无法读取 Bitwarden 验证器数据库</string>
-    <string name="hook_bitwarden_vault_locked">Bitwarden 保险库仍锁定。请先解锁 Bitwarden；解密出 TOTP 登录项后会自动继续导入</string>
+    <string name="hook_bitwarden_vault_locked">请先解锁 Bitwarden 保险库，加载完成后会自动继续读取。</string>
     <string name="hook_bitwarden_vault_no_accounts">解锁后的 Bitwarden 保险库里没有找到带验证码的登录项</string>
 
     <!-- 扫码页 -->
@@ -502,4 +502,9 @@
     <string name="overlay_msg_success_manual">已读取 %1$d 条验证码。跳转权限受限，即将退出当前应用以返回 TOTPull。</string>
     <string name="overlay_btn_retry">重试</string>
     <string name="overlay_btn_close">关闭</string>
+    <string name="overlay_pill_reading">正在读取</string>
+    <string name="overlay_pill_waiting">等待操作</string>
+    <string name="overlay_pill_success">读取成功</string>
+    <string name="overlay_pill_restricted">跳转受限</string>
+    <string name="overlay_pill_error">读取失败</string>
 </resources>

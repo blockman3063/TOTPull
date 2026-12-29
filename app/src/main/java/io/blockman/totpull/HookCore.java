@@ -85,6 +85,9 @@ public final class HookCore {
     private static final String ACTION_RESULT = "io.blockman.totpull.action.RESULT";
     /** Sent unprompted once this process can answer, so the vault need not keep asking. */
     private static final String ACTION_READY = "io.blockman.totpull.action.READY";
+    /** Sent by TOTPull once it is back in the foreground and has consumed or cancelled the round. */
+    private static final String ACTION_ROUND_DONE = "io.blockman.totpull.action.ROUND_DONE";
+    static final String EXTRA_ROUND_ID = "round_id";
     private static final String ACTION_HOT_RELOAD = HotReloadManager.ACTION_HOT_RELOAD;
 
     /** Riot's own TOTP parameters, confirmed by reverse-matching its on-screen code. */
@@ -134,8 +137,24 @@ public final class HookCore {
     private static volatile SharedPreferences _roundPrefs;
     /** Round we already answered unasked, so the startup retries answer it only once. */
     private static long _answeredRound;
+    /** Round finished by success, overlay dismiss, or {@code ACTION_ROUND_DONE}. */
+    private static long _lastFinishedRound;
+    /** Last {@code ACTION_ROUND_DONE} timestamp; bring-back stays authorized until this arrives. */
+    private static long _lastDoneRound;
     /** Set while answering unasked: "nothing yet" is then not worth reporting. */
     private static boolean _unasked;
+
+    private static final long HEARTBEAT_MS = 12_000L;
+    private static final long WAITING_BROADCAST_GAP_MS = 2_500L;
+    private static final Runnable HEARTBEAT_TASK = HookCore::tickStatusHeartbeat;
+    private static volatile boolean _heartbeatRunning;
+    private static long _lastWaitingBroadcastAt;
+    private static String _lastWaitingDetail;
+    private static String _lastSuccessEntries;
+    private static String _lastSuccessOtpauth;
+    private static String _lastSuccessNote;
+    private static String _lastSuccessPuuid;
+    private static long _lastSuccessRoundId;
 
     /** Package and human label of the app we are injected into; one value per process. */
     private static volatile String _package = TARGET;
@@ -525,15 +544,14 @@ public final class HookCore {
 
     private static void handleAegisProbe(Context context) {
         if (_aegisUris.length() == 0) {
-            reply(context, false, null, null, null,
-                    ModuleStrings.get(context, "hook_aegis_locked"));
+            replyWaiting(context, "hook_aegis_locked");
             return;
         }
         try {
             replyEntries(context, new org.json.JSONArray(_aegisUris.toString()));
         } catch (Throwable t) {
             log("aegis reply failed: " + t);
-            reply(context, false, null, null, null, ModuleStrings.get(context, "hook_aegis_wrap_failed"));
+            replyError(context, "hook_aegis_wrap_failed");
         }
     }
 
@@ -855,6 +873,7 @@ public final class HookCore {
 
                 @Override
                 public void onActivityStarted(Activity activity) {
+                    TargetStatusOverlay.onActivityStarted(activity);
                 }
 
                 @Override
@@ -870,6 +889,7 @@ public final class HookCore {
 
                 @Override
                 public void onActivityStopped(Activity activity) {
+                    TargetStatusOverlay.onActivityStopped(activity);
                 }
 
                 @Override
@@ -891,20 +911,40 @@ public final class HookCore {
                     }
                     String action = intent.getAction();
                     if (ACTION_PROBE.equals(action)) {
-                        long roundId = activeRoundId();
-                        if (roundId == 0L) {
-                            _lastProbeReceivedAt = System.currentTimeMillis();
-                            roundId = _lastProbeReceivedAt;
-                        }
-                        if (roundId != 0L && roundId == _answeredRound) {
-                            // Already answered this round; ignore retry broadcasts so the
-                            // overlay state never flickers back to reading/green.
+                        long extraRound = intent.getLongExtra(EXTRA_ROUND_ID, 0L);
+                        ImportRoundGate.Decision decision = ImportRoundGate.resolveProbe(
+                                extraRound,
+                                ProbeRound.openSince(_roundPrefs, _package),
+                                _roundPrefs != null,
+                                _lastProbeReceivedAt,
+                                System.currentTimeMillis(),
+                                _answeredRound,
+                                _lastFinishedRound);
+                        if (decision.ignore || decision.roundId == 0L) {
+                            log("ignored stale probe round=" + extraRound
+                                    + " answered=" + _answeredRound
+                                    + " finished=" + _lastFinishedRound);
                             return;
                         }
-                        if (roundId != 0L) {
-                            TargetStatusOverlay.showReading(context, _label, roundId);
+                        long roundId = decision.roundId;
+                        if (decision.invented || extraRound != 0L || _lastProbeReceivedAt == 0L) {
+                            _lastProbeReceivedAt = roundId;
                         }
+                        TargetStatusOverlay.showReading(context, _label, roundId);
                         handleProbe(context);
+                    } else if (ACTION_ROUND_DONE.equals(action)) {
+                        long extraRound = intent.getLongExtra(EXTRA_ROUND_ID, 0L);
+                        long active = activeRoundId();
+                        long roundId = extraRound;
+                        if (roundId == 0L) {
+                            roundId = _answeredRound != 0L ? _answeredRound : active;
+                        }
+                        markRoundDone(roundId, extraRound, active);
+                        stopStatusHeartbeat();
+                        long overlayRound = Math.max(roundId, Math.max(_answeredRound, active));
+                        TargetStatusOverlay.finishRound(overlayRound);
+                        TargetStatusOverlay.hide();
+                        log("round done " + overlayRound);
                     } else if (ACTION_HOT_RELOAD.equals(action)) {
                         if (!ModuleHotReloadHost.dispatchHotReload(context)) {
                             handleHotReload(context);
@@ -914,6 +954,7 @@ public final class HookCore {
             };
             IntentFilter filter = new IntentFilter();
             filter.addAction(ACTION_PROBE);
+            filter.addAction(ACTION_ROUND_DONE);
             filter.addAction(ACTION_HOT_RELOAD);
             if (Build.VERSION.SDK_INT >= 33) {
                 app.registerReceiver(_probeReceiver, filter, Context.RECEIVER_EXPORTED);
@@ -938,13 +979,14 @@ public final class HookCore {
      */
     private static void onTargetActivityResumed(final Activity activity) {
         final long roundId = activeRoundId();
-        if (roundId == 0L || roundId == _answeredRound) {
+        if (roundId == 0L || ImportRoundGate.isFinished(roundId, _answeredRound, _lastFinishedRound)) {
             return;
         }
         TargetStatusOverlay.showReading(activity, _label, roundId);
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             long current = activeRoundId();
-            if (current == 0L || current == _answeredRound) {
+            if (current == 0L
+                    || ImportRoundGate.isFinished(current, _answeredRound, _lastFinishedRound)) {
                 return;
             }
             announce(activity);
@@ -1062,8 +1104,11 @@ public final class HookCore {
         log("hot reload requested");
         _lastSnapshotBody = null;
         _answeredRound = 0L;
+        _lastFinishedRound = 0L;
+        _lastDoneRound = 0L;
         _broughtBackRound = 0L;
         _lastBringBack = 0L;
+        _lastProbeReceivedAt = 0L;
         _lastAegisAnnounce = 0L;
         _lastAndOtpAnnounce = 0L;
         _lastFreeOtpAnnounce = 0L;
@@ -1126,7 +1171,8 @@ public final class HookCore {
     private static void announceWithRetries(final Context context) {
         announce(context);
         long initialRound = activeRoundId();
-        if (initialRound != 0L && initialRound != _answeredRound) {
+        if (initialRound != 0L
+                && !ImportRoundGate.isFinished(initialRound, _answeredRound, _lastFinishedRound)) {
             TargetStatusOverlay.showReading(context, _label, initialRound);
         }
         Handler handler = new Handler(Looper.getMainLooper());
@@ -1148,7 +1194,7 @@ public final class HookCore {
      */
     private static void answerOpenRound(Context context) {
         long since = activeRoundId();
-        if (since == 0L || since == _answeredRound) {
+        if (since == 0L || ImportRoundGate.isFinished(since, _answeredRound, _lastFinishedRound)) {
             return;
         }
         log("open round found, answering unasked");
@@ -1234,14 +1280,12 @@ public final class HookCore {
 
         if (secret == null) {
             int seen = INSTANCES.size();
-            reply(context, false, null, null, null, seen == 0
-                    ? ModuleStrings.get(context, "hook_riot_no_storage")
-                    : ModuleStrings.get(context, "hook_riot_no_codes"));
+            replyWaiting(context, seen == 0 ? "hook_riot_no_storage" : "hook_riot_no_codes");
             return;
         }
         secret = normalizeSecret(secret);
         if (secret.isEmpty()) {
-            reply(context, false, null, null, null, ModuleStrings.get(context, "hook_riot_bad_key"));
+            replyError(context, "hook_riot_bad_key");
             return;
         }
 
@@ -1313,8 +1357,7 @@ public final class HookCore {
             log("google authenticator read failed: " + t);
         }
         if (uris.length() == 0) {
-            reply(context, false, null, null, null,
-                    ModuleStrings.get(context, "hook_ga_no_accounts"));
+            replyError(context, "hook_ga_no_accounts");
             return;
         }
         Application app = _application;
@@ -1373,8 +1416,7 @@ public final class HookCore {
             log("microsoft authenticator read failed: " + t);
         }
         if (uris.length() == 0) {
-            reply(context, false, null, null, null,
-                    ModuleStrings.get(context, "hook_azure_no_accounts"));
+            replyError(context, "hook_azure_no_accounts");
             return;
         }
         Application app = _application;
@@ -1400,8 +1442,7 @@ public final class HookCore {
                 try (java.io.FileInputStream in = new java.io.FileInputStream(db)) {
                     byte[] header = new byte[16];
                     if (in.read(header) >= 16 && !TwoFasStore.isPlainSqlite(header)) {
-                        reply(context, false, null, null, null,
-                                ModuleStrings.get(context, "hook_stratum_encrypted"));
+                        replyError(context, "hook_stratum_encrypted");
                         return;
                     }
                 }
@@ -1434,8 +1475,7 @@ public final class HookCore {
                 try (java.io.FileInputStream in = new java.io.FileInputStream(db)) {
                     byte[] header = new byte[16];
                     if (in.read(header) >= 16 && !TwoFasStore.isPlainSqlite(header)) {
-                        reply(context, false, null, null, null,
-                                ModuleStrings.get(context, "hook_bitwarden_auth_encrypted"));
+                        replyError(context, "hook_bitwarden_auth_encrypted");
                         return;
                     }
                 }
@@ -1481,8 +1521,7 @@ public final class HookCore {
             log("bitwarden vault probe merge failed: " + t);
         }
         if (uris.length() == 0) {
-            reply(context, false, null, null, null,
-                    ModuleStrings.get(context, "hook_bitwarden_vault_locked"));
+            replyWaiting(context, "hook_bitwarden_vault_locked");
             return;
         }
         Application app = _application;
@@ -1994,8 +2033,7 @@ public final class HookCore {
                 replyEntries(context, new org.json.JSONArray(_andOtpUris.toString()));
             } catch (Throwable t) {
                 log("andOTP reply failed: " + t);
-                reply(context, false, null, null, null,
-                        ModuleStrings.get(context, "hook_andotp_no_accounts"));
+                replyError(context, "hook_andotp_no_accounts");
             }
             return;
         }
@@ -2053,7 +2091,7 @@ public final class HookCore {
 
     private static void finishBulkProbe(Context context, org.json.JSONArray uris, String emptyKey) {
         if (uris.length() == 0) {
-            reply(context, false, null, null, null, ModuleStrings.get(context, emptyKey));
+            replyFailure(context, emptyKey);
             return;
         }
         Application app = _application;
@@ -2168,14 +2206,19 @@ public final class HookCore {
             out.putExtra("count", uris.length());
             out.putExtra("source_package", _package);
             out.putExtra("source_label", _label);
+            long roundId = activeRoundId();
+            if (roundId != 0L) {
+                out.putExtra(EXTRA_ROUND_ID, roundId);
+            }
+            rememberSuccessPayload(roundId, uris.toString(), null, null, null);
             context.sendBroadcast(out);
             log("sent " + uris.length() + " accounts");
-            long roundId = activeRoundId();
-            _answeredRound = roundId;
+            markRoundAnswered(roundId);
+            stopStatusHeartbeat();
             if (roundId != 0L) {
                 TargetStatusOverlay.showSuccess(context, uris.length(), roundId);
             }
-            bringBack(context);
+            bringBack(context, roundId);
         } catch (Throwable t) {
             log("entries reply failed: " + t);
         }
@@ -2187,8 +2230,7 @@ public final class HookCore {
         }
         String secret = _steamSecret;
         if (secret == null) {
-            reply(context, false, null, null, null,
-                    ModuleStrings.get(context, "hook_steam_no_secret"));
+            replyError(context, "hook_steam_no_secret");
             return;
         }
         String account = _steamAccount == null ? "" : _steamAccount;
@@ -2298,25 +2340,58 @@ public final class HookCore {
                 + "&period=" + PERIOD;
     }
 
+    private static void replyWaiting(Context context, String key) {
+        replyFailure(context, key, ProbeFailureKind.Kind.WAITING_ACTION);
+    }
+
+    private static void replyError(Context context, String key) {
+        replyFailure(context, key, ProbeFailureKind.Kind.ERROR);
+    }
+
+    private static void replyFailure(Context context, String key) {
+        replyFailure(context, key, ProbeFailureKind.classify(key));
+    }
+
+    private static void replyFailure(Context context, String key, ProbeFailureKind.Kind kind) {
+        String error = ModuleStrings.getOrFallback(
+                context, key, ProbeFailureKind.fallbackZh(key), ProbeFailureKind.fallbackEn(key));
+        reply(context, false, null, null, null, error, kind);
+    }
+
     private static void reply(Context context, boolean ok, String otpauth,
                               String puuid, String note, String error) {
+        reply(context, ok, otpauth, puuid, note, error, ProbeFailureKind.Kind.ERROR);
+    }
+
+    private static void reply(Context context, boolean ok, String otpauth,
+                              String puuid, String note, String error,
+                              ProbeFailureKind.Kind kind) {
         long roundId = activeRoundId();
         if (roundId != 0L) {
             if (ok) {
                 TargetStatusOverlay.showSuccess(context, 1, roundId);
-            } else if (isWaitingForUnlockError(context, error)) {
+            } else if (ProbeFailureKind.isWaiting(kind)) {
                 TargetStatusOverlay.showWaiting(context, error, roundId);
             } else {
                 TargetStatusOverlay.showError(context, error, roundId);
             }
         }
-        if (!ok && _unasked) {
+        boolean waiting = !ok && ProbeFailureKind.isWaiting(kind);
+        if (!ok && _unasked && !waiting) {
             return;
         }
         try {
+            if (waiting) {
+                sendWaitingStatus(context, error, roundId, "waiting");
+                startStatusHeartbeat();
+                return;
+            }
             Intent out = new Intent(ACTION_RESULT);
             out.setPackage(SELF_PACKAGE);
             out.putExtra("ok", ok);
+            if (roundId != 0L) {
+                out.putExtra(EXTRA_ROUND_ID, roundId);
+            }
             if (otpauth != null) {
                 out.putExtra("otpauth", otpauth);
             }
@@ -2331,45 +2406,157 @@ public final class HookCore {
             }
             out.putExtra("source_package", _package);
             out.putExtra("source_label", _label);
+            if (ok) {
+                rememberSuccessPayload(roundId, null, otpauth, note, puuid);
+            } else {
+                stopStatusHeartbeat();
+            }
             context.sendBroadcast(out);
             if (ok) {
-                _answeredRound = roundId;
-                bringBack(context);
+                markRoundAnswered(roundId);
+                stopStatusHeartbeat();
+                bringBack(context, roundId);
             }
         } catch (Throwable t) {
             log("reply failed: " + t);
         }
     }
 
-    private static boolean isWaitingForUnlockError(Context context, String error) {
-        if (BITWARDEN.equals(_package) && matchesModuleString(context, error, "hook_bitwarden_vault_locked")) {
-            return true;
-        }
-        if (AEGIS.equals(_package) && matchesModuleString(context, error, "hook_aegis_locked")) {
-            return true;
-        }
-        if (ANDOTP.equals(_package) && matchesModuleString(context, error, "hook_andotp_encrypted")) {
-            return true;
-        }
-        if (TWOFAS.equals(_package) && _twoFasDbEncrypted
-                && matchesModuleString(context, error, "hook_twofas_no_accounts")) {
-            return true;
-        }
-        if (TARGET.equals(_package)
-                && System.currentTimeMillis() - _processStartedAt < 10_000L
-                && (matchesModuleString(context, error, "hook_riot_no_storage")
-                || matchesModuleString(context, error, "hook_riot_no_codes"))) {
-            return true;
-        }
-        return false;
+    private static void rememberSuccessPayload(
+            long roundId, String entries, String otpauth, String note, String puuid) {
+        _lastSuccessRoundId = roundId;
+        _lastSuccessEntries = entries;
+        _lastSuccessOtpauth = otpauth;
+        _lastSuccessNote = note;
+        _lastSuccessPuuid = puuid;
     }
 
-    private static boolean matchesModuleString(Context context, String actual, String key) {
-        if (actual == null || actual.isEmpty()) {
-            return false;
+    private static void sendWaitingStatus(
+            Context context, String error, long roundId, String phase) {
+        long now = System.currentTimeMillis();
+        String detail = error == null ? "" : error;
+        if (detail.equals(_lastWaitingDetail)
+                && now - _lastWaitingBroadcastAt < WAITING_BROADCAST_GAP_MS) {
+            ProbeRound.heartbeatRemote(_roundPrefs, _package, roundId, now);
+            return;
         }
-        String expected = ModuleStrings.get(context, key);
-        return expected != null && !expected.isEmpty() && expected.equals(actual);
+        _lastWaitingBroadcastAt = now;
+        _lastWaitingDetail = detail;
+        Intent out = new Intent(ACTION_RESULT);
+        out.setPackage(SELF_PACKAGE);
+        out.putExtra("ok", false);
+        out.putExtra("waiting", true);
+        out.putExtra("phase", phase == null ? "waiting" : phase);
+        if (roundId != 0L) {
+            out.putExtra(EXTRA_ROUND_ID, roundId);
+        }
+        if (error != null) {
+            out.putExtra("error", error);
+        }
+        out.putExtra("source_package", _package);
+        out.putExtra("source_label", _label);
+        context.sendBroadcast(out);
+        ProbeRound.heartbeatRemote(_roundPrefs, _package, roundId, now);
+        log("waiting status sent phase=" + phase);
+    }
+
+    static void onOverlayBecameLive(TargetStatusOverlay.State state) {
+        if (state == TargetStatusOverlay.State.WAITING
+                || state == TargetStatusOverlay.State.READING) {
+            startStatusHeartbeat();
+        } else {
+            stopStatusHeartbeat();
+        }
+    }
+
+    static void onOverlayBackgrounded() {
+        stopStatusHeartbeat();
+    }
+
+    private static void startStatusHeartbeat() {
+        if (_heartbeatRunning) {
+            return;
+        }
+        Handler handler = new Handler(Looper.getMainLooper());
+        _heartbeatRunning = true;
+        handler.removeCallbacks(HEARTBEAT_TASK);
+        handler.postDelayed(HEARTBEAT_TASK, HEARTBEAT_MS);
+    }
+
+    private static void stopStatusHeartbeat() {
+        _heartbeatRunning = false;
+        try {
+            new Handler(Looper.getMainLooper()).removeCallbacks(HEARTBEAT_TASK);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void tickStatusHeartbeat() {
+        if (!_heartbeatRunning) {
+            return;
+        }
+        TargetStatusOverlay.State state = TargetStatusOverlay.currentState();
+        if (state != TargetStatusOverlay.State.WAITING
+                && state != TargetStatusOverlay.State.READING) {
+            stopStatusHeartbeat();
+            return;
+        }
+        if (!isForeground()) {
+            stopStatusHeartbeat();
+            return;
+        }
+        Context context = _application;
+        long roundId = activeRoundId();
+        if (context == null || roundId == 0L) {
+            stopStatusHeartbeat();
+            return;
+        }
+        String phase = state == TargetStatusOverlay.State.READING ? "reading" : "waiting";
+        String detail = TargetStatusOverlay.currentMessage();
+        _lastWaitingBroadcastAt = 0L;
+        sendWaitingStatus(context, detail, roundId, phase);
+        Handler handler = new Handler(Looper.getMainLooper());
+        handler.postDelayed(HEARTBEAT_TASK, HEARTBEAT_MS);
+    }
+
+    private static void attachSuccessPayload(Intent back, long roundId) {
+        if (back == null) {
+            return;
+        }
+        String entries = _lastSuccessEntries;
+        String otpauth = _lastSuccessOtpauth;
+        if ((entries == null || entries.isEmpty()) && (otpauth == null || otpauth.isEmpty())) {
+            return;
+        }
+        try {
+            String payload = entries != null && !entries.isEmpty() ? entries : otpauth;
+            int bytes = payload.getBytes("UTF-8").length;
+            if (bytes > 192 * 1024) {
+                log("success payload too large for Intent extras: " + bytes);
+                return;
+            }
+            back.putExtra("ok", true);
+            back.putExtra("source_package", _package);
+            back.putExtra("source_label", _label);
+            long id = roundId != 0L ? roundId : _lastSuccessRoundId;
+            if (id != 0L) {
+                back.putExtra(EXTRA_ROUND_ID, id);
+            }
+            if (entries != null && !entries.isEmpty()) {
+                back.putExtra("entries", entries);
+            }
+            if (otpauth != null && !otpauth.isEmpty()) {
+                back.putExtra("otpauth", otpauth);
+            }
+            if (_lastSuccessNote != null && !_lastSuccessNote.isEmpty()) {
+                back.putExtra("note", _lastSuccessNote);
+            }
+            if (_lastSuccessPuuid != null) {
+                back.putExtra("puuid", _lastSuccessPuuid);
+            }
+        } catch (Throwable t) {
+            log("attach success payload failed: " + t);
+        }
     }
 
     /** Active import round timestamp from remote prefs or a recent PROBE broadcast, or 0 if idle. */
@@ -2417,6 +2604,8 @@ public final class HookCore {
             return;
         }
         _answeredRound = 0L;
+        _lastFinishedRound = 0L;
+        _lastDoneRound = 0L;
         _broughtBackRound = 0L;
         _lastBringBack = 0L;
         if (activeRoundId() == 0L) {
@@ -2481,11 +2670,13 @@ public final class HookCore {
      * here. Only on success — a failed answer may just mean we are still booting, and bouncing the
      * user out then would kill the round before the next retry.
      */
-    private static void bringBack(final Context context) {
+    private static void bringBack(final Context context, final long answeredRoundId) {
         // A probe that was deferred while we were frozen can surface long after its round ended;
-        // answering it must not yank the user out of this app.
-        final long roundId = activeRoundId();
-        final boolean openNow = roundMayBeOpen();
+        // answering it must not yank the user out of this app. The answered id stays valid after
+        // TOTPull disarms, until ACTION_ROUND_DONE arrives for that round.
+        final long roundId = answeredRoundId != 0L ? answeredRoundId : activeRoundId();
+        final boolean succeeded = ImportRoundGate.canBringBackSucceededRound(roundId, _lastDoneRound);
+        final boolean openNow = succeeded || roundMayBeOpen();
         long now = System.currentTimeMillis();
         if (roundId != 0L && roundId == _broughtBackRound && now - _lastBringBack < 20_000L) {
             return;
@@ -2501,6 +2692,7 @@ public final class HookCore {
             back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            attachSuccessPayload(back, roundId);
             // Give the answer broadcast a moment to land, so the report is already on disk by the
             // time the activity resumes and goes looking for it.
             final Handler handler = new Handler(Looper.getMainLooper());
@@ -2509,8 +2701,14 @@ public final class HookCore {
 
                 @Override
                 public void run() {
-                    // Checked again because the round may reach us just after the probe did.
-                    if (!openNow && !roundMayBeOpen()) {
+                    if (succeeded) {
+                        if (!ImportRoundGate.canBringBackSucceededRound(roundId, _lastDoneRound)) {
+                            _lastBringBack = 0L;
+                            _broughtBackRound = 0L;
+                            return;
+                        }
+                    } else if (!openNow && !roundMayBeOpen()) {
+                        // Checked again because the round may reach us just after the probe did.
                         _lastBringBack = 0L;
                         _broughtBackRound = 0L;
                         return;
@@ -2518,6 +2716,11 @@ public final class HookCore {
                     // Android silently drops the start until our own window is up.
                     if (!isForeground() && _waits++ < 20) {
                         handler.postDelayed(this, 300L);
+                        return;
+                    }
+                    if (succeeded && !isForeground()) {
+                        _lastBringBack = 0L;
+                        _broughtBackRound = 0L;
                         return;
                     }
                     try {
@@ -2545,7 +2748,29 @@ public final class HookCore {
         return activeRoundId() != 0L;
     }
 
-    private static boolean isForeground() {
+    /** Records a successful answer without dropping bring-back dedup for that round. */
+    static void markRoundAnswered(long roundId) {
+        if (roundId != 0L) {
+            _answeredRound = ImportRoundGate.keepAnsweredRound(_answeredRound, roundId);
+            _lastFinishedRound = Math.max(_lastFinishedRound, roundId);
+        }
+        _lastProbeReceivedAt = 0L;
+    }
+
+    static void markRoundFinished(long roundId) {
+        markRoundDone(roundId, roundId, activeRoundId());
+    }
+
+    static void markRoundDone(long roundId, long extraRound, long activeRound) {
+        _answeredRound = ImportRoundGate.keepAnsweredRound(_answeredRound, extraRound != 0L ? extraRound : roundId);
+        _lastFinishedRound = ImportRoundGate.mergeFinishedRound(
+                _lastFinishedRound, roundId, _answeredRound, activeRound);
+        _lastDoneRound = Math.max(_lastDoneRound, _lastFinishedRound);
+        _lastProbeReceivedAt = 0L;
+        _broughtBackRound = 0L;
+    }
+
+    static boolean isForeground() {
         ActivityManager.RunningAppProcessInfo info = new ActivityManager.RunningAppProcessInfo();
         ActivityManager.getMyMemoryState(info);
         return info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;

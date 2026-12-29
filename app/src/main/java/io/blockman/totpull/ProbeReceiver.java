@@ -41,6 +41,16 @@ public class ProbeReceiver extends BroadcastReceiver {
     public static final String ACTION_READY = "io.blockman.totpull.action.READY";
     /** Sent to the module to ask for the seed. */
     public static final String ACTION_PROBE = "io.blockman.totpull.action.PROBE";
+    /**
+     * Sent by {@link MainActivity} once TOTPull is back in the foreground and has consumed or
+     * cancelled the round. Must not be sent from this receiver while TOTPull is still
+     * backgrounded: the target app may still need its one-shot fallback exit.
+     */
+    public static final String ACTION_ROUND_DONE = "io.blockman.totpull.action.ROUND_DONE";
+    public static final String EXTRA_ROUND_ID = "round_id";
+
+    /** Binder-safe UTF-8 cap for attaching a success payload to the return Intent. */
+    public static final int MAX_DIRECT_PAYLOAD_BYTES = 192 * 1024;
 
     /** How long an opened round may still react to the module waking up. */
     private static final long ROUND_TTL_MS = ProbeRound.TTL_MS;
@@ -55,6 +65,13 @@ public class ProbeReceiver extends BroadcastReceiver {
     static final String KEY_INCOMING = "incoming_entries";
     /** Wall-clock millis when the user started a round, 0 when idle. */
     static final String KEY_PENDING_SINCE = "pending_since";
+    static final String KEY_ACTIVE_ROUND_ID = "active_round_id";
+    static final String KEY_CONSUMED_ROUND_ID = "consumed_round_id";
+    static final String KEY_SYNC_PHASE = "sync_phase";
+    static final String KEY_SYNC_DETAIL = "sync_detail";
+    static final String KEY_SYNC_AT = "sync_at";
+    static final String KEY_SYNC_PACKAGE = "sync_package";
+    static final String KEY_SYNC_LABEL = "sync_label";
 
     private static final String CHANNEL = "probe";
 
@@ -85,6 +102,27 @@ public class ProbeReceiver extends BroadcastReceiver {
             "com.x8bit.bitwarden",
     };
 
+    /** Live waiting/reading status mirrored from the scoped app. */
+    public static final class SyncStatus {
+        public final String phase;
+        public final String detail;
+        public final String packageName;
+        public final String label;
+        public final long at;
+
+        SyncStatus(String phase, String detail, String packageName, String label, long at) {
+            this.phase = phase;
+            this.detail = detail;
+            this.packageName = packageName;
+            this.label = label;
+            this.at = at;
+        }
+
+        public boolean isLive() {
+            return at > 0L && ("waiting".equals(phase) || "reading".equals(phase));
+        }
+    }
+
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null) {
@@ -105,37 +143,89 @@ public class ProbeReceiver extends BroadcastReceiver {
             return;
         }
 
-        // A failed answer may come from the module before the source app has unlocked its store.
-        // Keep the round open so a later retry still has a chance to answer.
         if (!intent.getBooleanExtra("ok", false)) {
-            String error = intent.getStringExtra("error");
-            if (error != null && !error.isEmpty()) {
-                writeReport(context, false, null, null, error, false);
+            handleFailure(context, intent);
+            return;
+        }
+        acceptSuccess(context, intent);
+    }
+
+    /**
+     * Accepts a success payload carried on the {@code bringBack} Intent, so ColorOS cannot
+     * defer the real entries behind a stale waiting report.
+     */
+    public static boolean acceptDirectResult(Context context, Intent intent) {
+        if (context == null || intent == null || !intent.getBooleanExtra("ok", false)) {
+            return false;
+        }
+        String claimed = intent.getStringExtra("source_package");
+        if (!isSupported(claimed)) {
+            return false;
+        }
+        if (intent.getStringExtra("entries") == null && intent.getStringExtra("otpauth") == null) {
+            return false;
+        }
+        return acceptSuccess(context.getApplicationContext(), intent);
+    }
+
+    private static void handleFailure(Context context, Intent intent) {
+        boolean waiting = intent.getBooleanExtra("waiting", false);
+        String phase = intent.getStringExtra("phase");
+        ProbeResultGate.Decision decision = ProbeResultGate.decideFailure(false, waiting, phase);
+        if (decision == ProbeResultGate.Decision.WAITING_SYNC) {
+            long roundId = intent.getLongExtra(EXTRA_ROUND_ID, 0L);
+            long pending = pendingSince(context);
+            long consumed = consumedRoundId(context);
+            if (pending <= 0L || (roundId != 0L && roundId == consumed)) {
+                Log.i(TAG, "waiting status ignored, round already closed");
+                return;
             }
+            writeSyncStatus(context, intent, phase);
+            if (roundId == 0L) {
+                roundId = activeRoundId(context);
+            }
+            String claimed = intent.getStringExtra("source_package");
+            ProbeRound.heartbeat(HookStatus.SERVICE, claimed, roundId, System.currentTimeMillis());
+            notifyForeground();
             return;
         }
 
-        // The module announces readiness several times (startup retries plus Aegis onResume),
-        // so one import can produce several successful answers that are already queued on the
-        // main thread. The first one closes the round; every later answer must be dropped or it
-        // would add another full copy of the same batch.
-        if (pendingSince(context) <= 0L) {
-            Log.i(TAG, "successful answer ignored, round already closed");
+        if (hasIncoming(context)) {
+            Log.i(TAG, "hard failure ignored, entries already buffered");
             return;
+        }
+        String error = intent.getStringExtra("error");
+        if (error != null && !error.isEmpty()) {
+            writeReport(context, false, null, null, error, false,
+                    intent.getLongExtra(EXTRA_ROUND_ID, 0L));
+        }
+    }
+
+    private static boolean acceptSuccess(Context context, Intent intent) {
+        long resultRoundId = intent.getLongExtra(EXTRA_ROUND_ID, 0L);
+        ProbeResultGate.Decision decision = ProbeResultGate.decideSuccess(
+                resultRoundId, pendingSince(context), activeRoundId(context),
+                consumedRoundId(context));
+        if (decision == ProbeResultGate.Decision.IGNORE_DUPLICATE) {
+            Log.i(TAG, "duplicate success ignored, round already consumed");
+            return true;
+        }
+        if (decision != ProbeResultGate.Decision.ACCEPT_SUCCESS) {
+            Log.i(TAG, "successful answer ignored, round already closed");
+            return false;
         }
 
         String bundled = intent.getStringExtra("entries");
         if (bundled != null) {
-            handleEntries(context, intent, bundled);
-            return;
+            return handleEntries(context, intent, bundled, resultRoundId);
         }
 
         String uri = intent.getStringExtra("otpauth");
         TotpEntry entry = uri == null ? null : TotpEntry.fromOtpauth(uri);
         if (entry == null) {
             writeReport(context, false, null, null,
-                    context.getString(R.string.probe_parse_failed), false);
-            return;
+                    context.getString(R.string.probe_parse_failed), false, resultRoundId);
+            return false;
         }
 
         String sourcePackage = intent.getStringExtra("source_package");
@@ -151,17 +241,13 @@ public class ProbeReceiver extends BroadcastReceiver {
             entry.note = note;
         }
 
-        // Buffer instead of saving: the import manager in MainActivity shows the entry for
-        // confirmation when the user comes back, and only then does the vault get written.
         List<TotpEntry> one = new ArrayList<>();
         one.add(entry);
         bufferIncoming(context, one);
-
-        // The module answered, so it is loaded and healthy in the target app.
         Capabilities.setModuleReady(context, Boolean.TRUE);
-        clearPending(context);
-
+        finishAcceptedRound(context, resultRoundId);
         notifyAndReturn(context);
+        return true;
     }
 
     /**
@@ -170,7 +256,8 @@ public class ProbeReceiver extends BroadcastReceiver {
      * <p>Google Authenticator can return dozens of entries; going through the single-entry path
      * once per account would write the vault dozens of times and show as many reports.
      */
-    private void handleEntries(Context context, Intent intent, String bundled) {
+    private static boolean handleEntries(
+            Context context, Intent intent, String bundled, long resultRoundId) {
         List<TotpEntry> incoming = new ArrayList<>();
         try {
             org.json.JSONArray array = new org.json.JSONArray(bundled);
@@ -192,26 +279,25 @@ public class ProbeReceiver extends BroadcastReceiver {
         } catch (Throwable t) {
             Log.w(TAG, "bad entries payload", t);
             writeReport(context, false, null, null,
-                    context.getString(R.string.probe_parse_failed), false);
-            return;
+                    context.getString(R.string.probe_parse_failed), false, resultRoundId);
+            return false;
         }
         if (incoming.isEmpty()) {
             writeReport(context, false, null, null,
-                    context.getString(R.string.probe_parse_failed), false);
-            return;
+                    context.getString(R.string.probe_parse_failed), false, resultRoundId);
+            return false;
         }
 
         try {
-            // Keep every row from every answer, even identical secrets. The entries wait in
-            // the incoming buffer; the vault is written only after the user confirms the
-            // selection in the import manager.
             bufferIncoming(context, incoming);
             Capabilities.setModuleReady(context, Boolean.TRUE);
-            clearPending(context);
+            finishAcceptedRound(context, resultRoundId);
             notifyAndReturn(context);
+            return true;
         } catch (Throwable t) {
             Log.w(TAG, "buffer failed", t);
-            writeReport(context, false, null, null, String.valueOf(t), false);
+            writeReport(context, false, null, null, String.valueOf(t), false, resultRoundId);
+            return false;
         }
     }
 
@@ -233,11 +319,16 @@ public class ProbeReceiver extends BroadcastReceiver {
         }
         long since = pendingSince(context);
         if (since <= 0 || System.currentTimeMillis() - since > ROUND_TTL_MS) {
-            return;
+            long lastSync = lastSyncAt(context);
+            if (since <= 0 || System.currentTimeMillis()
+                    - ProbeResultGate.lastActivity(since, lastSync) > ROUND_TTL_MS) {
+                return;
+            }
         }
         try {
             Intent probe = new Intent(ACTION_PROBE);
             probe.setPackage(claimed);
+            probe.putExtra(EXTRA_ROUND_ID, since);
             context.sendBroadcast(probe);
             Log.i(TAG, "module is up in " + claimed + ", asked for the seed");
         } catch (Throwable t) {
@@ -264,20 +355,58 @@ public class ProbeReceiver extends BroadcastReceiver {
         // commit() rather than apply(): the caller is about to send us into the background, and
         // ColorOS freezes the process within a second or so. An apply() queued on the background
         // writer thread dies with the freeze and the round would look like it never started.
+        long now = System.currentTimeMillis();
         prefs(context).edit()
-                .putLong(KEY_PENDING_SINCE, System.currentTimeMillis())
+                .putLong(KEY_PENDING_SINCE, now)
+                .putLong(KEY_ACTIVE_ROUND_ID, now)
+                .remove(KEY_CONSUMED_ROUND_ID)
                 .remove(KEY_REPORT)
                 .remove(KEY_INCOMING)
+                .remove(KEY_SYNC_PHASE)
+                .remove(KEY_SYNC_DETAIL)
+                .remove(KEY_SYNC_AT)
+                .remove(KEY_SYNC_PACKAGE)
+                .remove(KEY_SYNC_LABEL)
                 .commit();
     }
 
     public static void clearPending(Context context) {
-        prefs(context).edit().remove(KEY_PENDING_SINCE).commit();
+        consumeActiveRound(context);
+        prefs(context).edit()
+                .remove(KEY_PENDING_SINCE)
+                .remove(KEY_SYNC_PHASE)
+                .remove(KEY_SYNC_DETAIL)
+                .remove(KEY_SYNC_AT)
+                .remove(KEY_SYNC_PACKAGE)
+                .remove(KEY_SYNC_LABEL)
+                .commit();
         ProbeRound.disarm(HookStatus.SERVICE);
     }
 
     public static long pendingSince(Context context) {
         return prefs(context).getLong(KEY_PENDING_SINCE, 0L);
+    }
+
+    public static long activeRoundId(Context context) {
+        return prefs(context).getLong(KEY_ACTIVE_ROUND_ID, 0L);
+    }
+
+    public static long consumedRoundId(Context context) {
+        return prefs(context).getLong(KEY_CONSUMED_ROUND_ID, 0L);
+    }
+
+    public static long lastSyncAt(Context context) {
+        return prefs(context).getLong(KEY_SYNC_AT, 0L);
+    }
+
+    public static SyncStatus readSyncStatus(Context context) {
+        SharedPreferences p = prefs(context);
+        return new SyncStatus(
+                p.getString(KEY_SYNC_PHASE, null),
+                p.getString(KEY_SYNC_DETAIL, null),
+                p.getString(KEY_SYNC_PACKAGE, null),
+                p.getString(KEY_SYNC_LABEL, null),
+                p.getLong(KEY_SYNC_AT, 0L));
     }
 
     /** Returns the last report and consumes it, so a dialog is shown exactly once. */
@@ -289,13 +418,29 @@ public class ProbeReceiver extends BroadcastReceiver {
         }
         p.edit().remove(KEY_REPORT).commit();
         try {
-            return new JSONObject(raw);
+            JSONObject json = new JSONObject(raw);
+            long reportRound = json.optLong("round_id", 0L);
+            if (!ProbeResultGate.reportMatchesRound(
+                    reportRound, activeRoundId(context), pendingSince(context))) {
+                Log.i(TAG, "stale report ignored, round=" + reportRound);
+                return null;
+            }
+            if (!json.optBoolean("ok", false) && pendingSince(context) > 0L
+                    && readSyncStatus(context).isLive()) {
+                Log.i(TAG, "waiting-era failure report ignored while round is still live");
+                return null;
+            }
+            return json;
         } catch (Throwable t) {
             return null;
         }
     }
 
     // ------------------------------------------------------------------ incoming buffer
+
+    private static boolean hasIncoming(Context context) {
+        return prefs(context).getString(KEY_INCOMING, null) != null;
+    }
 
     /** Stashes the entries of a finished round until the user confirms them in the manager. */
     private static void bufferIncoming(Context context, List<TotpEntry> entries) {
@@ -353,8 +498,30 @@ public class ProbeReceiver extends BroadcastReceiver {
         return out;
     }
 
+    private static void writeSyncStatus(Context context, Intent intent, String phase) {
+        String resolved = phase;
+        if (resolved == null || resolved.isEmpty()) {
+            resolved = "waiting";
+        }
+        String detail = intent.getStringExtra("error");
+        if (detail == null) {
+            detail = "";
+        }
+        String pkg = intent.getStringExtra("source_package");
+        String label = intent.getStringExtra("source_label");
+        long now = System.currentTimeMillis();
+        boolean written = prefs(context).edit()
+                .putString(KEY_SYNC_PHASE, resolved)
+                .putString(KEY_SYNC_DETAIL, detail)
+                .putLong(KEY_SYNC_AT, now)
+                .putString(KEY_SYNC_PACKAGE, pkg == null ? "" : pkg)
+                .putString(KEY_SYNC_LABEL, label == null ? "" : label)
+                .commit();
+        Log.i(TAG, "sync written=" + written + " phase=" + resolved);
+    }
+
     private static void writeReport(Context context, boolean ok, String name, String issuer,
-                                    String error, boolean duplicate) {
+                                    String error, boolean duplicate, long roundId) {
         try {
             JSONObject json = new JSONObject();
             json.put("ok", ok);
@@ -363,6 +530,9 @@ public class ProbeReceiver extends BroadcastReceiver {
             if (issuer != null) json.put("issuer", issuer);
             if (error != null) json.put("error", error);
             json.put("duplicate", duplicate);
+            if (roundId != 0L) {
+                json.put("round_id", roundId);
+            }
             boolean written = prefs(context).edit().putString(KEY_REPORT, json.toString()).commit();
             Log.i(TAG, "report written=" + written + " ok=" + ok);
         } catch (Throwable t) {
@@ -370,9 +540,38 @@ public class ProbeReceiver extends BroadcastReceiver {
         }
     }
 
+    private static void finishAcceptedRound(Context context, long resultRoundId) {
+        long consumed = ProbeResultGate.consumedRoundId(resultRoundId, pendingSince(context));
+        prefs(context).edit()
+                .putLong(KEY_CONSUMED_ROUND_ID, consumed)
+                .remove(KEY_REPORT)
+                .remove(KEY_SYNC_PHASE)
+                .remove(KEY_SYNC_DETAIL)
+                .remove(KEY_SYNC_AT)
+                .remove(KEY_SYNC_PACKAGE)
+                .remove(KEY_SYNC_LABEL)
+                .commit();
+        clearPending(context);
+    }
+
+    private static void consumeActiveRound(Context context) {
+        long active = activeRoundId(context);
+        long pending = pendingSince(context);
+        long consumed = active != 0L ? active : pending;
+        if (consumed != 0L) {
+            prefs(context).edit().putLong(KEY_CONSUMED_ROUND_ID, consumed).commit();
+        }
+    }
+
     // ------------------------------------------------------------------ notify / come back
 
-    private void notifyAndReturn(Context context) {
+    private static void notifyForeground() {
+        if (sForegroundListener != null) {
+            sForegroundListener.run();
+        }
+    }
+
+    private static void notifyAndReturn(Context context) {
         if (sForegroundListener != null) {
             sForegroundListener.run();
             return;
@@ -395,7 +594,7 @@ public class ProbeReceiver extends BroadcastReceiver {
         }
     }
 
-    private boolean postNotification(Context context) {
+    private static boolean postNotification(Context context) {
         try {
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
                     Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {

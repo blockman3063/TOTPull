@@ -149,6 +149,7 @@ object UiBridge {
         fun onImportFile()
         fun onImportManual()
         fun onCancelPendingProbe()
+        fun onResumePendingProbe()
 
         // ---- Appearance, privacy & behavior settings ----
 
@@ -288,6 +289,8 @@ object UiBridge {
 
     /** Non-null while waiting for an external app broadcast probe to answer. */
     val pendingProbeLabel = mutableStateOf<String?>(null)
+    /** Live waiting/reading text mirrored from the scoped source app. */
+    val pendingProbeDetail = mutableStateOf<String?>(null)
 
     // ---------------------------------------------------------- Java-facing helpers
 
@@ -419,6 +422,12 @@ object UiBridge {
 
     fun setPendingProbeLabel(value: String?) {
         pendingProbeLabel.value = value
+    }
+
+    fun readPendingProbeDetail(): String? = pendingProbeDetail.value
+
+    fun setPendingProbeDetail(value: String?) {
+        pendingProbeDetail.value = value
     }
 
     /** Java asks for an info-page repaint after re-detecting root / module state. */

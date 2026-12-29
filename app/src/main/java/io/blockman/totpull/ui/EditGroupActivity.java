@@ -84,6 +84,7 @@ public class EditGroupActivity extends AppCompatActivity {
         initializeViewTreeOwners();
         ViewTreeOnBackPressedDispatcherOwner.set(getWindow().getDecorView(), this);
         ViewTreeNavigationEventDispatcherOwner.set(getWindow().getDecorView(), this);
+        PredictiveBackWindow.refreshProgressDispatch(getWindow());
 
         _store = new TotpStore(this);
         _entries = _store.load();
@@ -130,6 +131,12 @@ public class EditGroupActivity extends AppCompatActivity {
                 finish();
             });
         }
+    }
+
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        PredictiveBackWindow.refreshProgressDispatch(getWindow());
     }
 
     private void populate(TextView stats) {

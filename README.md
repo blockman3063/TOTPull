@@ -169,6 +169,12 @@ If the vault ever becomes unreadable, writing is refused rather than overwriting
 
 On startup the vault is normalised once: secrets that an older build double-encoded are rewritten to canonical base32 so exports and de-duplication use the same value as code generation.
 
+## Import overlay and predictive back
+
+When an Xposed import wakes a scoped source app, that app shows a TOTPull status window while the module reads. The window is hosted as its own `WindowManager` surface (`TYPE_APPLICATION_OVERLAY` when the host can draw overlays, otherwise `TYPE_APPLICATION_ABOVE_SUB_PANEL`) so it stays on top across Activity changes and unlock screens, and it uses the same prism_ui card language as the vault. If the source app still needs an unlock or another user action, the card switches to **Action needed** with the next step instead of a generic read failure, and retry probes do not flicker that card back to **Reading**. That waiting state is also sent back to TOTPull as a live status, not as a failed import: the codes list keeps a pending banner with the same unlock hint, tapping the banner returns to the source app, and heartbeats while the source app stays in the foreground keep the round open. When the vault is finally read, the success payload rides back on the return Intent as well as the result broadcast, and both copies share one `round_id` so ColorOS cannot drop the real entries behind a stale waiting report or import the same batch twice. After the vault consumes the result, the pending import is cancelled, or the round times out, TOTPull sends a round-done signal. The overlay is then dismissed and does not come back the next time the source app is opened, and a late retry probe cannot start a new fallback exit.
+
+On ColorOS 17, home-screen predictive back can still play the system return-to-home animation after a cold start, while in-app menus, nested submenus, sheets, dialogs, and editors freeze at the start of the gesture until the window attributes are pushed again. TOTPull re-applies the current window attributes when those activities attach, which restores follow-the-finger progress without toggling **Block screenshots**.
+
 ## Build
 
 ```

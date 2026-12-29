@@ -56,6 +56,7 @@ import io.blockman.totpull.HookStatus;
 import io.blockman.totpull.HotReloadController;
 import io.blockman.totpull.HotReloadManager;
 import io.blockman.totpull.ProbeReceiver;
+import io.blockman.totpull.ProbeResultGate;
 import io.blockman.totpull.ProbeRound;
 import io.blockman.totpull.R;
 import io.blockman.totpull.ScopeActionHelper;
@@ -99,6 +100,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /** Broadcast exchanged with the Xposed module running inside the source app. */
     static final String ACTION_PROBE = "io.blockman.totpull.action.PROBE";
     static final String ACTION_RESULT = "io.blockman.totpull.action.RESULT";
+    static final String ACTION_ROUND_DONE = ProbeReceiver.ACTION_ROUND_DONE;
 
     /** Retry schedule while the source app boots up; all of them fire only if still waiting. */
     private static final int[] PROBE_RETRY_MS = {1200, 3000, 5500, 9000};
@@ -190,6 +192,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /** The source app needed a restart to load the module and we had no root to do it. */
     private volatile boolean _restartAdvised;
 
+    /** Package and round timestamp of the in-flight (or just-finished) import, for ROUND_DONE. */
+    private String _lastProbePackage;
+    private long _lastProbeRoundId;
+
     /** Keeps the "vault is unreadable" warning to once per process. */
     private boolean _vaultWarnShown;
 
@@ -224,10 +230,13 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         UiBridge.INSTANCE.setNextCodePreview(AppPrefs.nextCodePreview(this));
         UiBridge.INSTANCE.setSecureScreen(AppPrefs.secureScreen(this));
         UiBridge.INSTANCE.setHapticFeedback(AppPrefs.hapticFeedback(this));
-        applySecureScreen(AppPrefs.secureScreen(this));
 
         // Swaps the View layout for Compose and binds this activity as the UiBridge.Host.
         AppUiKt.installUi(this, this);
+        // Apply FLAG_SECURE after Compose/back-dispatcher setup so a cold-start clearFlags()
+        // cannot race ViewRootImpl attach / OnBackInvokedCallback registration.
+        applySecureScreen(AppPrefs.secureScreen(this));
+        PredictiveBackWindow.refreshProgressDispatch(getWindow());
 
         // Module readiness survives restarts; a live XposedService bind also proves it immediately.
         _moduleReady = Capabilities.cachedModuleReady(this);
@@ -846,12 +855,97 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         cancelPendingProbeQuietly();
     }
 
+    @Override
+    public void onResumePendingProbe() {
+        ExtractTarget target = _pendingProbe;
+        if (target == null && _lastProbePackage != null) {
+            target = findTarget(_lastProbePackage);
+        }
+        if (target == null) {
+            ProbeReceiver.SyncStatus sync = ProbeReceiver.readSyncStatus(this);
+            if (sync.packageName != null && !sync.packageName.isEmpty()) {
+                target = findTarget(sync.packageName);
+            }
+        }
+        if (target == null || ProbeReceiver.pendingSince(this) <= 0L) {
+            return;
+        }
+        _pendingProbe = target;
+        launchTarget(target);
+    }
+
     private void cancelPendingProbeQuietly() {
+        String targetPackage = _pendingProbe != null ? _pendingProbe.packageName : _lastProbePackage;
+        long roundId = _lastProbeRoundId != 0L
+                ? _lastProbeRoundId : ProbeReceiver.pendingSince(this);
         _pendingProbe = null;
         _handler.removeCallbacks(_probeTimeout);
         _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
         ProbeReceiver.clearPending(this);
+        clearPendingProbeUi();
+        sendRoundDone(targetPackage, roundId);
+    }
+
+    private void clearPendingProbeUi() {
         UiBridge.INSTANCE.setPendingProbeLabel(null);
+        UiBridge.INSTANCE.setPendingProbeDetail(null);
+    }
+
+    private void syncPendingProbeUi() {
+        long since = ProbeReceiver.pendingSince(this);
+        if (since <= 0L && _pendingProbe == null) {
+            return;
+        }
+        ProbeReceiver.SyncStatus sync = ProbeReceiver.readSyncStatus(this);
+        ExtractTarget target = _pendingProbe;
+        if (target == null && _lastProbePackage != null) {
+            target = findTarget(_lastProbePackage);
+        }
+        if (target == null && sync.packageName != null && !sync.packageName.isEmpty()) {
+            target = findTarget(sync.packageName);
+        }
+        if (target != null) {
+            _pendingProbe = target;
+            UiBridge.INSTANCE.setPendingProbeLabel(target.label(this));
+        } else if (sync.label != null && !sync.label.isEmpty()) {
+            UiBridge.INSTANCE.setPendingProbeLabel(sync.label);
+        }
+        if (sync.detail != null && !sync.detail.isEmpty()) {
+            UiBridge.INSTANCE.setPendingProbeDetail(sync.detail);
+        }
+        scheduleProbeTimeout();
+    }
+
+    private void scheduleProbeTimeout() {
+        _handler.removeCallbacks(_probeTimeout);
+        long since = ProbeReceiver.pendingSince(this);
+        if (since <= 0L) {
+            return;
+        }
+        long last = ProbeResultGate.lastActivity(since, ProbeReceiver.lastSyncAt(this));
+        long elapsed = System.currentTimeMillis() - last;
+        long remain = PROBE_TIMEOUT_MS - elapsed;
+        _handler.postDelayed(_probeTimeout, Math.max(250L, remain));
+    }
+
+    /**
+     * Tells the scoped target app that this round is over. Only sent while TOTPull is in the
+     * foreground so a blocked {@code startActivity(back)} can still use the target's fallback exit.
+     */
+    private void sendRoundDone(String targetPackage, long roundId) {
+        if (targetPackage == null || targetPackage.isEmpty()) {
+            return;
+        }
+        try {
+            Intent done = new Intent(ACTION_ROUND_DONE);
+            done.setPackage(targetPackage);
+            if (roundId != 0L) {
+                done.putExtra(ProbeReceiver.EXTRA_ROUND_ID, roundId);
+            }
+            sendBroadcast(done);
+        } catch (Throwable t) {
+            Log.w("TOTPull", "round-done broadcast failed", t);
+        }
     }
 
     // ---- Appearance, privacy & behavior settings ----
@@ -892,6 +986,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         AppPrefs.setSecureScreen(this, enabled);
         UiBridge.INSTANCE.setSecureScreen(enabled);
         applySecureScreen(enabled);
+        rebindPredictiveBackDispatchers();
+        PredictiveBackWindow.refreshProgressDispatch(getWindow());
     }
 
     @Override
@@ -901,11 +997,30 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private void applySecureScreen(boolean enabled) {
+        int flags = getWindow().getAttributes().flags;
+        boolean currentlySecure = (flags & WindowManager.LayoutParams.FLAG_SECURE) != 0;
+        if (currentlySecure == enabled) {
+            return;
+        }
         if (enabled) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         } else {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
+    }
+
+    /** Re-tags the decor after window attribute changes so predictive back stays attached. */
+    private void rebindPredictiveBackDispatchers() {
+        AppUiKt.installBackDispatcherOwners(this);
+        getOnBackPressedDispatcher();
+    }
+
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        rebindPredictiveBackDispatchers();
+        // ColorOS 17 freezes TYPE_CALLBACK progress at 0 until attributes are pushed again.
+        PredictiveBackWindow.refreshProgressDispatch(getWindow());
     }
 
     private void saveEntriesAsync() {
@@ -1008,7 +1123,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         _pendingProbe = null;
         _handler.removeCallbacks(_probeTimeout);
         _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
-        UiBridge.INSTANCE.setPendingProbeLabel(null);
+        clearPendingProbeUi();
         _importIo.shutdownNow();
         super.onDestroy();
     }
@@ -1131,6 +1246,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private void handleIntent(Intent intent) {
         if (intent == null) {
             return;
+        }
+        if (ProbeReceiver.acceptDirectResult(this, intent)) {
+            intent.removeExtra("entries");
+            intent.removeExtra("otpauth");
+            intent.removeExtra("ok");
         }
         String action = intent.getAction();
         Uri data = intent.getData();
@@ -2129,11 +2249,18 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         // carried (count, source) plus per-entry control.
         List<TotpEntry> incoming = ProbeReceiver.takeIncoming(this);
         if (incoming != null && !incoming.isEmpty()) {
+            String targetPackage = incoming.get(0).sourcePackage;
+            if (targetPackage == null || targetPackage.isEmpty()) {
+                targetPackage = _pendingProbe != null ? _pendingProbe.packageName : _lastProbePackage;
+            }
+            long roundId = _lastProbeRoundId != 0L
+                    ? _lastProbeRoundId : ProbeReceiver.pendingSince(this);
             _pendingProbe = null;
             _handler.removeCallbacks(_probeTimeout);
             _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
             ProbeReceiver.clearPending(this);
-            UiBridge.INSTANCE.setPendingProbeLabel(null);
+            clearPendingProbeUi();
+            sendRoundDone(targetPackage, roundId);
             setModuleReady(Boolean.TRUE);
             reload();
 
@@ -2164,11 +2291,16 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
         JSONObject report = ProbeReceiver.takeReport(this);
         if (report != null) {
+            String targetPackage = _pendingProbe != null
+                    ? _pendingProbe.packageName : _lastProbePackage;
+            long roundId = _lastProbeRoundId != 0L
+                    ? _lastProbeRoundId : ProbeReceiver.pendingSince(this);
             _pendingProbe = null;
             _handler.removeCallbacks(_probeTimeout);
             _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
             ProbeReceiver.clearPending(this);
-            UiBridge.INSTANCE.setPendingProbeLabel(null);
+            clearPendingProbeUi();
+            sendRoundDone(targetPackage, roundId);
 
             boolean ok = report.optBoolean("ok", false);
             boolean duplicate = report.optBoolean("duplicate", false);
@@ -2196,21 +2328,31 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             return;
         }
 
-        // Nothing came back and the round has been open for too long: tell the user instead of
-        // leaving them wondering why they were bounced into the other app.
+        // Nothing came back and the round has been silent for too long: tell the user instead of
+        // leaving them wondering why they were bounced into the other app. A live waiting
+        // heartbeat from the scoped app keeps the round open.
         long since = ProbeReceiver.pendingSince(this);
-        if (since > 0 && System.currentTimeMillis() - since > PROBE_TIMEOUT_MS) {
+        long lastSync = ProbeReceiver.lastSyncAt(this);
+        if (since > 0 && ProbeResultGate.timedOut(
+                since, lastSync, System.currentTimeMillis(), PROBE_TIMEOUT_MS)) {
+            String targetPackage = _pendingProbe != null
+                    ? _pendingProbe.packageName : _lastProbePackage;
             ProbeReceiver.clearPending(this);
             String label = _pendingProbe == null ? getString(R.string.app_name) : _pendingProbe.label(this);
             _pendingProbe = null;
+            sendRoundDone(targetPackage, since);
             _handler.removeCallbacks(_probeTimeout);
             _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
-            UiBridge.INSTANCE.setPendingProbeLabel(null);
+            clearPendingProbeUi();
             new MaterialAlertDialogBuilder(this)
                     .setTitle(R.string.report_title)
                     .setMessage(getString(R.string.report_timeout, label))
                     .setPositiveButton(R.string.report_stay, null)
                     .show();
+            return;
+        }
+        if (since > 0L) {
+            syncPendingProbeUi();
         }
     }
 
@@ -2754,6 +2896,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private void probeViaBroadcast(ExtractTarget target) {
         _pendingProbe = target;
         ProbeReceiver.markPending(this);
+        _lastProbePackage = target.packageName;
+        _lastProbeRoundId = ProbeReceiver.pendingSince(this);
 
         // The answer arrives while this activity is in the background, and Android 10+ blocks a
         // receiver from bringing us back. A notification carrying the return trip is the reliable
@@ -2769,11 +2913,14 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /** Launches the source app and starts asking it for the seed. */
     private void startProbeRound(ExtractTarget target) {
         UiBridge.INSTANCE.setPendingProbeLabel(target.label(this));
+        UiBridge.INSTANCE.setPendingProbeDetail(null);
         toast(getString(R.string.probe_go_hint, target.label(this)));
         new Thread(() -> {
             boolean restartAdvised = false;
             try {
-                ProbeRound.arm(HookStatus.SERVICE, target.packageName);
+                long since = _lastProbeRoundId != 0L
+                        ? _lastProbeRoundId : ProbeReceiver.pendingSince(this);
+                ProbeRound.arm(HookStatus.SERVICE, target.packageName, since);
                 // If the target process is already hooked with an older module generation,
                 // prefer an in-place libxposed API 102 hot reload over killing the process.
                 boolean hotReloaded = HotReloadManager.hotReloadTargetIfStale(
@@ -2813,7 +2960,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 sendProbe(target);
             }, PROBE_RETRY_TOKEN, now + delay);
         }
-        _handler.postDelayed(_probeTimeout, PROBE_TIMEOUT_MS);
+        scheduleProbeTimeout();
     }
 
     /** Without root only the user can restart the source app, so take them to where that is. */
@@ -2867,14 +3014,27 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private void sendProbe(ExtractTarget target) {
         Intent probe = new Intent(ACTION_PROBE);
         probe.setPackage(target.packageName);
+        long roundId = _lastProbeRoundId != 0L
+                ? _lastProbeRoundId : ProbeReceiver.pendingSince(this);
+        if (roundId != 0L) {
+            probe.putExtra(ProbeReceiver.EXTRA_ROUND_ID, roundId);
+        }
         sendBroadcast(probe);
     }
 
     /** Stops waiting quietly. The dialog itself is driven by the pending timestamp on resume. */
     private final Runnable _probeTimeout = () -> {
+        long since = ProbeReceiver.pendingSince(this);
+        long lastSync = ProbeReceiver.lastSyncAt(this);
+        if (since > 0L && !ProbeResultGate.timedOut(
+                since, lastSync, System.currentTimeMillis(), PROBE_TIMEOUT_MS)) {
+            scheduleProbeTimeout();
+            syncPendingProbeUi();
+            return;
+        }
         _pendingProbe = null;
         _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
-        UiBridge.INSTANCE.setPendingProbeLabel(null);
+        clearPendingProbeUi();
     };
 
     /**
