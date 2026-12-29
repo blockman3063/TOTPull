@@ -80,6 +80,7 @@ public class ProbeReceiver extends BroadcastReceiver {
             "com.twofasapp",
             "com.authy.authy",
             "org.shadowice.flocke.andotp",
+            "com.stratumauth.app",
     };
 
     @Override

@@ -113,6 +113,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private static final String TWOFAS_PACKAGE = "com.twofasapp";
     private static final String AUTHY_PACKAGE = "com.authy.authy";
     private static final String ANDOTP_PACKAGE = "org.shadowice.flocke.andotp";
+    private static final String STRATUM_PACKAGE = Capabilities.STRATUM_PACKAGE;
 
     static final ExtractTarget[] EXTRACT_TARGETS = {
             new ExtractTarget("com.riotgames.mobile.leagueconnect", "Riot Mobile"),
@@ -125,6 +126,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             new ExtractTarget(TWOFAS_PACKAGE, "2FAS"),
             new ExtractTarget(AUTHY_PACKAGE, "Authy"),
             new ExtractTarget(ANDOTP_PACKAGE, "andOTP"),
+            new ExtractTarget(STRATUM_PACKAGE, "Stratum"),
     };
 
     static final class ExtractTarget {
@@ -2241,6 +2243,21 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                         error = getString(R.string.andotp_encrypted);
                     } else {
                         entries = AndOtpStore.parse(json);
+                    }
+                } else if (STRATUM_PACKAGE.equals(target.packageName)) {
+                    File db = Capabilities.copyStratumDatabase(this);
+                    if (db == null) {
+                        error = getString(R.string.app_data_unreadable,
+                                target.label(this), Capabilities.lastDiagnostic);
+                    } else {
+                        io.blockman.totpull.format.StratumStore.ParseResult parsed =
+                                io.blockman.totpull.format.StratumStore.parse(
+                                        db, target.packageName, target.label(this));
+                        if (!parsed.warnings.isEmpty()) {
+                            error = parsed.warnings.get(0);
+                        } else {
+                            entries = parsed.entries;
+                        }
                     }
                 }
             } catch (Exception e) {

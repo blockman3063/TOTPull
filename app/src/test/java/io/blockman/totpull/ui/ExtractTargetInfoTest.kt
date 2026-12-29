@@ -24,7 +24,8 @@ class ExtractTargetInfoTest {
         Spec("FreeOTP+", true),
         Spec("2FAS", false),
         Spec("Authy", false),
-        Spec("andOTP", false)
+        Spec("andOTP", false),
+        Spec("Stratum", true)
     )
 
     private fun info(

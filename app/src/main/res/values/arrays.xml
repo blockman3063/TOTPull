@@ -17,5 +17,6 @@
         <item>com.twofasapp</item>
         <item>com.authy.authy</item>
         <item>org.shadowice.flocke.andotp</item>
+        <item>com.stratumauth.app</item>
     </string-array>
 </resources>

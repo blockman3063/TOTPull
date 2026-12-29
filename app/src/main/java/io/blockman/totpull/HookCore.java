@@ -33,6 +33,7 @@ import io.blockman.totpull.format.AuthyStore;
 import io.blockman.totpull.format.FreeOtpStore;
 import io.blockman.totpull.format.OtpAuth;
 import io.blockman.totpull.format.TwoFasSqlCipher;
+import io.blockman.totpull.format.StratumStore;
 import io.blockman.totpull.format.TwoFasStore;
 
 
@@ -68,6 +69,7 @@ public final class HookCore {
     private static final String TWOFAS = TwoFasStore.PACKAGE;
     private static final String AUTHY = AuthyStore.PACKAGE;
     private static final String ANDOTP = AndOtpStore.PACKAGE;
+    private static final String STRATUM = StratumStore.PACKAGE;
     private static final String SELF_PACKAGE = "io.blockman.totpull";
 
     /** Sent by the vault app when the user taps "import from app". */
@@ -1006,6 +1008,10 @@ public final class HookCore {
             handleAuthyProbe(context);
             return;
         }
+        if (STRATUM.equals(_package)) {
+            handleStratumProbe(context);
+            return;
+        }
         if (ANDOTP.equals(_package)) {
             handleAndOtpProbe(context);
             return;
@@ -1190,6 +1196,44 @@ public final class HookCore {
             }
         }
         replyEntries(context, uris);
+    }
+
+  /**
+     * Reads Stratum / Authenticator Pro tokens from plaintext {@code authenticator.db3}
+     * inside the host process (no root, no SQLCipher when no DB password is set).
+     */
+    private static void handleStratumProbe(Context context) {
+        org.json.JSONArray uris = new org.json.JSONArray();
+        try {
+            File db = context.getDatabasePath(StratumStore.DATABASE);
+            if (db.isFile()) {
+                try (java.io.FileInputStream in = new java.io.FileInputStream(db)) {
+                    byte[] header = new byte[16];
+                    if (in.read(header) >= 16 && !TwoFasStore.isPlainSqlite(header)) {
+                        reply(context, false, null, null, null,
+                                ModuleStrings.get(context, "hook_stratum_encrypted"));
+                        return;
+                    }
+                }
+                SQLiteDatabase database = SQLiteDatabase.openDatabase(
+                        db.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+                try {
+                    StratumStore.ParseResult parsed = StratumStore.parseOpenDatabase(
+                            database, _package, _label);
+                    for (TotpEntry entry : parsed.entries) {
+                        String uri = OtpAuth.fromEntry(entry);
+                        if (uri != null && !hasUri(uris, uri)) {
+                            uris.put(uri);
+                        }
+                    }
+                } finally {
+                    database.close();
+                }
+            }
+        } catch (Throwable t) {
+            log("stratum read failed: " + t);
+        }
+        finishBulkProbe(context, uris, "hook_stratum_no_accounts");
     }
 
     private static void handleFreeOtpProbe(Context context) {

@@ -13,6 +13,7 @@ class RootImportPolicyTest {
         assertTrue(Capabilities.supportsStandaloneRootImport("com.azure.authenticator"))
         assertTrue(Capabilities.supportsStandaloneRootImport("com.beemdevelopment.aegis"))
         assertTrue(Capabilities.supportsStandaloneRootImport("org.liberty.android.freeotpplus"))
+        assertTrue(Capabilities.supportsStandaloneRootImport("com.stratumauth.app"))
 
         assertFalse(Capabilities.supportsStandaloneRootImport("org.fedorahosted.freeotp"))
         assertFalse(Capabilities.supportsStandaloneRootImport("com.twofasapp"))

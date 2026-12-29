@@ -45,6 +45,7 @@ public class MainHook extends XposedModule {
     private static final String TWOFAS = "com.twofasapp";
     private static final String AUTHY = "com.authy.authy";
     private static final String ANDOTP = "org.shadowice.flocke.andotp";
+    private static final String STRATUM = "com.stratumauth.app";
 
     /** R8 name of Riot's androidx.security SharedPreferences wrapper. */
     private static final String RIOT_WRAPPER = "y43";
@@ -557,7 +558,8 @@ public class MainHook extends XposedModule {
         return RIOT.equals(pkg) || STEAM.equals(pkg) || GA.equals(pkg)
                 || AEGIS.equals(pkg) || AZURE.equals(pkg)
                 || FREEOTP.equals(pkg) || FREEOTP_PLUS.equals(pkg)
-                || TWOFAS.equals(pkg) || AUTHY.equals(pkg) || ANDOTP.equals(pkg);
+                || TWOFAS.equals(pkg) || AUTHY.equals(pkg) || ANDOTP.equals(pkg)
+                || STRATUM.equals(pkg);
     }
 
     private static String label(String pkg) {
@@ -571,6 +573,7 @@ public class MainHook extends XposedModule {
         if (TWOFAS.equals(pkg)) return "2FAS";
         if (AUTHY.equals(pkg)) return "Authy";
         if (ANDOTP.equals(pkg)) return "andOTP";
+        if (STRATUM.equals(pkg)) return "Stratum";
         return pkg;
     }
 
