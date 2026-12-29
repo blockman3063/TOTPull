@@ -13,12 +13,13 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 | Google Authenticator<br>`com.google.android.apps.authenticator2` | ❌ | — | ✅ | — | ✅ 二维码 | ✅ 二维码 |
 | Aegis<br>`com.beemdevelopment.aegis` | ✅ 密码 | — | ✅ 解锁 | — | ✅ JSON | ✅ JSON |
 | Microsoft Authenticator<br>`com.azure.authenticator` | ✅ | — | ✅ | — | ❌ | ❌ |
-| Bitwarden<br>`com.x8bit.bitwarden` | — | — | — | — | ✅ | ⚠️ |
-| Stratum<br>`com.stratumauth.app` | — | — | — | — | ✅ JSON | ✅ otpauth / Steam |
+| Bitwarden 验证器<br>`com.bitwarden.authenticator` | ✅ | — | ✅ | — | ✅ JSON | — |
+| Bitwarden<br>`com.x8bit.bitwarden` | ❌ | — | ✅ 解锁 | — | ✅ | ⚠️ |
+| Stratum<br>`com.stratumauth.app` | ✅ | — | ✅ | — | ✅ JSON | ✅ otpauth / Steam |
 | FreeOTP<br>`org.fedorahosted.freeotp` | ❌ | — | ⚠️ 2.x | — | ✅ JSON | — |
 | FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | — | ✅ | — | ✅ JSON | — |
 | 2FAS Auth<br>`com.twofasapp` | ❌ | — | ✅ | — | ✅ `.2fas` | — |
-| Authy<br>`com.authy.authy` | ❌ | — | ⚠️ 已解密 | — | ⚠️ 转储 | — |
+| Authy 27.7.2<br>`com.authy.authy` | ❌ | — | ✅ | — | ⚠️ 转储 | — |
 | andOTP<br>`org.shadowice.flocke.andotp` | ❌ | — | ✅ 解锁 | — | ✅ JSON | — |
 | Proton Authenticator<br>`proton.android.authenticator` | — | — | — | — | ✅ JSON | — |
 
@@ -29,7 +30,7 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 - `❌` 受目标应用自身限制：keystore 密文离开所属进程无法解密，或客户端没有导入 / 导出通道。
 - `—` 本软件尚未实现该路径（机内提取，或向该应用的专用导出）。
 
-对 Riot、Steam、Google Authenticator、FreeOTP、2FAS Auth、andOTP 和 Authy，root（在启用快速通道时）只是模块已经解密并写下 `.totp_snapshot` 之后的快速传输。单靠 root 无法解开这些绑定 keystore 或 SQLCipher 的存储。独立 root 导入（无需模块）仅提供 Microsoft Authenticator、Aegis（需保险库密码）和 FreeOTP+ 3.8（`otp-token-db`）。root 检测使用 **libsu**。按应用的 LSPosed 作用域通过 `XposedService.getScope()` 检测。
+对 Riot、Steam、Google Authenticator、FreeOTP、2FAS Auth、andOTP、Authy、Stratum 和 Bitwarden 验证器，root（在启用快速通道时）只是模块已经解密并写下 `.totp_snapshot` 之后的快速传输。单靠 root 无法解开这些绑定 keystore 或 SQLCipher 的存储。独立 root 导入（无需模块）提供 Microsoft Authenticator、Aegis（需保险库密码）、FreeOTP+ 3.8（`otp-token-db`）、Stratum（无数据库密码时的 `authenticator.db3`）以及 Bitwarden 验证器（明文 `authenticator_database`）。root 检测使用 **libsu**。按应用的 LSPosed 作用域通过 `XposedService.getScope()` 检测。
 
 ## 环境要求
 
@@ -51,10 +52,13 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 - `com.twofasapp`
 - `com.authy.authy`
 - `org.shadowice.flocke.andotp`
+- `com.stratumauth.app`
+- `com.bitwarden.authenticator`
+- `com.x8bit.bitwarden`
 
-**不要**把 `io.blockman.totpull` 自己加进作用域：LSPosed 会拒绝 `module cannot target itself`，模块是否就绪是靠一次真实应答来判断的。Bitwarden、Stratum 和 Proton Authenticator 只作为文件导入来源，不是 LSPosed 目标。
+**不要**把 `io.blockman.totpull` 自己加进作用域：LSPosed 会拒绝 `module cannot target itself`，模块是否就绪是靠一次真实应答来判断的。**Proton Authenticator** 仍仅支持从文件导入，不是 LSPosed 目标。
 
-root 检测与文件读取走 **libsu**，并启用 mount-master，这样 shell 才能看到各个应用的私有文件。按应用的 LSPosed 作用域来自 `XposedService.getScope()`。独立 root 导入仅提供 Microsoft Authenticator、FreeOTP+（`otp-token-db`）以及需密码的 Aegis 保险库；其他已勾选作用域的应用在启用快速通道时，仍可用 root 读取模块写下的 `.totp_snapshot`。
+root 检测与文件读取走 **libsu**，并启用 mount-master，这样 shell 才能看到各个应用的私有文件。按应用的 LSPosed 作用域来自 `XposedService.getScope()`。独立 root 导入提供 Microsoft Authenticator、FreeOTP+（`otp-token-db`）、Stratum 与 Bitwarden 验证器（明文数据库），以及需密码的 Aegis 保险库；其他已勾选作用域的应用在启用快速通道时，仍可用 root 读取模块写下的 `.totp_snapshot`。
 
 ## 提取原理
 
@@ -86,11 +90,17 @@ Riot、Steam 和 Google Authenticator 用 Android keystore 中绑定各自 uid �
 
 **2FAS Auth 6.1** 把机内保险库存放在 Room 数据库 `databases/database-2fas`（`local_services` 表，另有 `groups` 表）。6.1 上该文件使用 SQLCipher 加密，因此平台 SQLite 无法打开复制出来的机内数据库，也不提供独立 root 导入。模块进入作用域后，TOTPull 会 hook `GetDatabaseMasterKey.execute`、`SupportOpenHelperFactory` 以及应用自带的 SQLCipher `SQLiteDatabase`，在进程内读取实时数据库并写入 `.totp_snapshot`。明文以及带密码的 `.2fas` 备份导入均已完整验证。
 
-**Authy** 把验证器令牌放在 `shared_prefs/com.authy.storage.tokens.authenticator.xml`，键 `com.authy.storage.tokens.authenticator.key` 的值是 JSON 数组。Authy 已经解开的令牌会带有作为 Base32 种子的 `decryptedSecret`。只含 `encryptedSecret` 的令牌会被跳过；如果全部仍处于加密状态，导入会失败。
+**Authy 27.7.2** 把验证器令牌放在 `shared_prefs/com.authy.storage.tokens.authenticator.xml`，键 `com.authy.storage.tokens.authenticator.key` 的值是 JSON 数组。Authy 已经解开的令牌会带有作为 Base32 种子的 `decryptedSecret`。只含 `encryptedSecret` 的令牌会被跳过；如果全部仍处于加密状态，导入会失败。在已 root 且启用快速通道时，模块首次读取成功后也会留下 `.totp_snapshot`，便于之后用 root 拷贝而无需再次唤醒 Authy。
 
 **andOTP 0.9** 把机内保险库存为加密的 `files/secrets.dat`，Keystore 材料在 `files/otp.key`；加密存储没有独立 root 导入。andOTP 已解锁且模块在作用域内时，TOTPull 会在进程内 hook `EncryptionHelper.decrypt` 捕获解密后的保险库，并写入 `.totp_snapshot`。明文 JSON 备份导入已完整验证。
 
-**Proton Authenticator**、**Stratum** 和 **Bitwarden** 不是机内提取目标。导入它们导出的 JSON（以及 Bitwarden CSV）不需要 root，也不需要模块。
+**Stratum / Authenticator Pro** 在未设置数据库密码时，把令牌存在明文 SQLite `databases/authenticator.db3`。模块在作用域内时会在 `PROBE` 时于进程内打开该库并写入 `.totp_snapshot`。root 可直接复制同一数据库（独立导入），或在模块读取成功后走快照快速通道。
+
+**Bitwarden 验证器** 把令牌存在明文 Room SQLite `databases/authenticator_database`。模块与独立 root 导入路径与 Stratum 类似（含 TOTP、HOTP 与 Steam）。仍可从 JSON 备份导入，无需 root 或模块。
+
+**Bitwarden**（密码管理器）不会在磁盘上暴露 TOTP 种子，root 无法从机内存储导入。模块在作用域内且保险库已解锁时，TOTPull 会在每条登录项构造同步的 `com.bitwarden.vault.CipherView` 上 hook，捕获 `login.totp` 并写入 `.totp_snapshot`。仍可从导出的保险库 JSON 或 CSV 导入，无需 root 或模块。
+
+**Proton Authenticator** 仅从 JSON 文件导入，不是 LSPosed 机内提取目标。
 
 ## 导入与导出
 
