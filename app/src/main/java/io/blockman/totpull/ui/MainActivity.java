@@ -56,6 +56,8 @@ import io.blockman.totpull.HookStatus;
 import io.blockman.totpull.ProbeReceiver;
 import io.blockman.totpull.ProbeRound;
 import io.blockman.totpull.R;
+import io.blockman.totpull.ScopeActionHelper;
+import io.github.libxposed.service.XposedService;
 import io.blockman.totpull.TotpEntry;
 import io.blockman.totpull.TotpGenerator;
 import io.blockman.totpull.TotpStore;
@@ -436,6 +438,101 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     @Override
     public void onRedetectRoot() {
         checkRoot(true);
+    }
+
+    @Override
+    public void onRequestModuleScope() {
+        if (UiBridge.INSTANCE.getScopeActionBusy().getValue()) {
+            return;
+        }
+        XposedService service = HookStatus.SERVICE;
+        if (service == null) {
+            toast(getString(R.string.scope_service_unbound));
+            return;
+        }
+        Set<String> installed = installedModuleTargets();
+        Set<String> scoped = HookStatus.getScopedPackages();
+        List<String> missing = ScopeActionHelper.packagesMissingScope(installed, scoped);
+        if (missing.isEmpty()) {
+            toast(getString(R.string.scope_all_scoped));
+            return;
+        }
+        UiBridge.INSTANCE.setScopeActionBusy(true);
+        try {
+            service.requestScope(missing, new XposedService.OnScopeEventListener() {
+                @Override
+                public void onScopeRequestApproved(List<String> approved) {
+                    runOnUiThread(() -> {
+                        UiBridge.INSTANCE.setScopeActionBusy(false);
+                        refreshInfo();
+                        int count = approved != null ? approved.size() : missing.size();
+                        toast(getString(R.string.scope_request_ok, count));
+                    });
+                }
+
+                @Override
+                public void onScopeRequestFailed(String message) {
+                    runOnUiThread(() -> {
+                        UiBridge.INSTANCE.setScopeActionBusy(false);
+                        refreshInfo();
+                        String detail = message == null || message.isEmpty()
+                                ? getString(R.string.scope_request_failed_generic)
+                                : message;
+                        toast(getString(R.string.scope_request_failed, detail));
+                    });
+                }
+            });
+        } catch (Throwable t) {
+            UiBridge.INSTANCE.setScopeActionBusy(false);
+            Log.w("TOTPull", "requestScope failed", t);
+            toast(getString(R.string.scope_service_unbound));
+        }
+    }
+
+    @Override
+    public void onRestartScopedApps() {
+        if (UiBridge.INSTANCE.getScopeActionBusy().getValue()) {
+            return;
+        }
+        if (!Capabilities.hasRoot(this)) {
+            toast(getString(R.string.scope_restart_needs_root));
+            return;
+        }
+        Set<String> installed = installedModuleTargets();
+        Set<String> scoped = HookStatus.getScopedPackages();
+        List<String> targets = ScopeActionHelper.packagesToRestart(installed, scoped);
+        if (targets.isEmpty()) {
+            toast(getString(R.string.scope_restart_none));
+            return;
+        }
+        UiBridge.INSTANCE.setScopeActionBusy(true);
+        new Thread(() -> {
+            int stopped = 0;
+            try {
+                for (String pkg : targets) {
+                    if (Capabilities.forceStop(pkg)) {
+                        stopped++;
+                    }
+                }
+            } finally {
+                int finalStopped = stopped;
+                runOnUiThread(() -> {
+                    UiBridge.INSTANCE.setScopeActionBusy(false);
+                    refreshInfo();
+                    toast(getString(R.string.scope_restart_ok, finalStopped));
+                });
+            }
+        }).start();
+    }
+
+    private Set<String> installedModuleTargets() {
+        Set<String> out = new LinkedHashSet<>();
+        for (String pkg : ScopeActionHelper.MODULE_TARGET_PACKAGES) {
+            if (isInstalled(pkg)) {
+                out.add(pkg);
+            }
+        }
+        return out;
     }
 
     @Override
@@ -1935,9 +2032,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     refreshModuleStateBlocking();
                 }
                 runOnUiThread(() -> {
-                    if (granted && (userInitiated || !before)) {
-                        toast(getString(R.string.cap_root_ok));
-                    } else if (userInitiated) {
+                    if (userInitiated && !granted) {
                         toast(getString(state == Capabilities.ROOT_TIMEOUT
                                 ? R.string.root_timeout_hint : R.string.root_denied_hint));
                     }
