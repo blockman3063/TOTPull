@@ -173,6 +173,12 @@ object UiBridge {
         /** Root row tap: ask the root manager again instead of showing the cached answer. */
         fun onRedetectRoot()
 
+        /** Open LSPosed scope for every installed hook target that is not ticked yet. */
+        fun onRequestModuleScope()
+
+        /** Force-stop every installed hook target that is already in LSPosed scope (needs root). */
+        fun onRestartScopedApps()
+
         /** InfoPage "start" button: finish first-run setup and land on the codes page. */
         fun onSetupStart()
         fun onExportAll()
@@ -252,6 +258,9 @@ object UiBridge {
 
     /** True while a user-requested root check is waiting for the root manager. */
     val rootDetecting = mutableStateOf(false)
+
+    /** True while a scope request or scoped-app restart is running. */
+    val scopeActionBusy = mutableStateOf(false)
 
     /** Whether the first-run setup was finished. Read by the info page. */
     val setupDone = mutableStateOf(false)
@@ -347,6 +356,10 @@ object UiBridge {
 
     fun setRootDetecting(value: Boolean) {
         rootDetecting.value = value
+    }
+
+    fun setScopeActionBusy(value: Boolean) {
+        scopeActionBusy.value = value
     }
 
     fun setSetupDone(value: Boolean) {

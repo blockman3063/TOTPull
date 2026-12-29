@@ -255,6 +255,16 @@
     <string name="row_lsposed_on">Ready</string>
     <string name="row_lsposed_off">Not ready</string>
     <string name="row_lsposed_detail">%1$s API %2$d · scope: %3$d</string>
+    <string name="scope_request_action">Request scope for installed apps</string>
+    <string name="scope_restart_action">Restart scoped apps</string>
+    <string name="scope_service_unbound">LSPosed service not connected</string>
+    <string name="scope_all_scoped">All installed target apps are already scoped</string>
+    <string name="scope_request_ok">Requested scope for %1$d app(s)</string>
+    <string name="scope_request_failed">Scope request failed: %1$s</string>
+    <string name="scope_request_failed_generic">declined or unavailable</string>
+    <string name="scope_restart_needs_root">Root is required to restart scoped apps</string>
+    <string name="scope_restart_none">No installed apps are in scope to restart</string>
+    <string name="scope_restart_ok">Restarted %1$d scoped app(s)</string>
 
 
 

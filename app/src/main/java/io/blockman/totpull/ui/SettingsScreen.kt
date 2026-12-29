@@ -94,6 +94,7 @@ fun SettingsScreen(
     // the import sheet enables.
     val moduleOk = HookStatus.isActive()
     val scopedCount = remember(infoVersion) { HookStatus.getScopedPackages().size }
+    val scopeActionBusy = UiBridge.scopeActionBusy.value
     var fastPath by remember(infoVersion) { mutableStateOf(Capabilities.fastPathEnabled(context)) }
 
     val themeMode = UiBridge.themeMode.value
@@ -255,6 +256,20 @@ fun SettingsScreen(
                 },
                 valueColor = if (moduleOk) colors.success else colors.onSurfaceSecondary,
                 iconTint = if (moduleOk) colors.success else colors.onSurfaceTertiary.copy(alpha = 0.35f)
+            )
+            FlSectionDivider()
+            SettingsClickableRow(
+                iconRes = R.drawable.ic_lsposed,
+                title = stringResource(R.string.scope_request_action),
+                enabled = moduleOk && !scopeActionBusy,
+                onClick = { UiBridge.host?.onRequestModuleScope() }
+            )
+            FlSectionDivider()
+            SettingsClickableRow(
+                iconRes = R.drawable.ic_root_hash,
+                title = stringResource(R.string.scope_restart_action),
+                enabled = hasRoot && moduleOk && !scopeActionBusy,
+                onClick = { UiBridge.host?.onRestartScopedApps() }
             )
             FlSectionDivider()
             SettingsSwitchRow(
@@ -754,19 +769,20 @@ private fun SettingsClickableRow(
     value: String? = null,
     @DrawableRes iconRes: Int? = null,
     titleColor: Color? = null,
-    iconTint: Color? = null
+    iconTint: Color? = null,
+    enabled: Boolean = true
 ) {
     val colors = FlTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
     val rowBg by animateColorAsState(
-        targetValue = if (pressed) pressedOverlay else Color.Transparent,
+        targetValue = if (pressed && enabled) pressedOverlay else Color.Transparent,
         animationSpec = tween(durationMillis = if (pressed) 80 else 200),
         label = "settingsClickRowBg"
     )
     val rowScale by animateFloatAsState(
-        targetValue = if (pressed) 1.012f else 1f,
+        targetValue = if (pressed && enabled) 1.012f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
         label = "settingsClickRowScale"
     )
@@ -779,7 +795,9 @@ private fun SettingsClickableRow(
                 scaleY = rowScale
             }
             .background(rowBg)
+            .alpha(if (enabled) 1f else 0.52f)
             .clickable(
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
@@ -791,7 +809,9 @@ private fun SettingsClickableRow(
             Image(
                 painter = painterResource(id = iconRes),
                 contentDescription = null,
-                colorFilter = ColorFilter.tint(iconTint ?: colors.onSurfaceSecondary),
+                colorFilter = ColorFilter.tint(
+                    (iconTint ?: colors.onSurfaceSecondary).copy(alpha = if (enabled) 1f else 0.45f)
+                ),
                 modifier = Modifier.size(20.dp)
             )
             Spacer(Modifier.width(12.dp))
