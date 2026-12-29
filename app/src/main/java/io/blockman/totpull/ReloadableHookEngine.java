@@ -81,7 +81,27 @@ public final class ReloadableHookEngine {
         } else if (BITWARDEN.equals(packageName)) {
             hookBitwarden(appClassLoader);
         }
+        ensureProbeReceiver();
         return new ArrayList<>(handles);
+    }
+
+    /**
+     * {@link io.github.libxposed.api.XposedModuleInterface.PackageReadyParam} can arrive after the
+     * host {@link Application#onCreate()} has already run, so the hooked onCreate path never
+     * registers the probe receiver. Attach immediately when a live Application exists.
+     */
+    private void ensureProbeReceiver() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Method current = at.getDeclaredMethod("currentApplication");
+            current.setAccessible(true);
+            Object app = current.invoke(null);
+            if (app instanceof Application) {
+                HookCore.onApplication((Application) app, targetPackage, label(targetPackage));
+            }
+        } catch (Throwable t) {
+            moduleLog("ensureProbeReceiver failed: " + t);
+        }
     }
 
     /** Registers the probe receiver through our own business layer. */
