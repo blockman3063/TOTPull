@@ -37,6 +37,7 @@ import io.blockman.totpull.format.OtpAuth;
 import io.blockman.totpull.format.TwoFasSqlCipher;
 import io.blockman.totpull.format.StratumStore;
 import io.blockman.totpull.format.TwoFasStore;
+import io.blockman.totpull.shell.ModuleHotReloadHost;
 
 
 /**
@@ -120,6 +121,7 @@ public final class HookCore {
     private static volatile Application _application;
 
     private static boolean _receiverInstalled;
+    private static BroadcastReceiver _probeReceiver;
 
     /** The vault's open round as published through the framework; null when unsupported. */
     private static volatile SharedPreferences _roundPrefs;
@@ -789,6 +791,23 @@ public final class HookCore {
         _roundPrefs = prefs;
     }
 
+    /** Tears down the manifest receiver before the shell loads a new DEX generation. */
+    public static void teardown(Context context) {
+        if (context == null || !_receiverInstalled || _probeReceiver == null) {
+            _receiverInstalled = false;
+            _probeReceiver = null;
+            return;
+        }
+        Context app = context.getApplicationContext();
+        try {
+            app.unregisterReceiver(_probeReceiver);
+        } catch (Throwable t) {
+            log("unregisterReceiver failed: " + t);
+        }
+        _receiverInstalled = false;
+        _probeReceiver = null;
+    }
+
     /** Called once by the modern module entry after Application.onCreate(). */
     public static void onApplication(Context app, String packageName, String label) {
         if (app == null || _receiverInstalled) {
@@ -799,7 +818,7 @@ public final class HookCore {
         _label = label;
         _receiverInstalled = true;
         try {
-            BroadcastReceiver receiver = new BroadcastReceiver() {
+            _probeReceiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
                     if (intent == null) {
@@ -809,7 +828,9 @@ public final class HookCore {
                     if (ACTION_PROBE.equals(action)) {
                         handleProbe(context);
                     } else if (ACTION_HOT_RELOAD.equals(action)) {
-                        handleHotReload(context);
+                        if (!ModuleHotReloadHost.dispatchHotReload(context)) {
+                            handleHotReload(context);
+                        }
                     }
                 }
             };
@@ -817,9 +838,9 @@ public final class HookCore {
             filter.addAction(ACTION_PROBE);
             filter.addAction(ACTION_HOT_RELOAD);
             if (Build.VERSION.SDK_INT >= 33) {
-                app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+                app.registerReceiver(_probeReceiver, filter, Context.RECEIVER_EXPORTED);
             } else {
-                app.registerReceiver(receiver, filter);
+                app.registerReceiver(_probeReceiver, filter);
             }
             log("probe receiver ready");
             announceWithRetries(app);

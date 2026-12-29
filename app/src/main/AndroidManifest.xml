@@ -137,6 +137,7 @@
             <intent-filter>
                 <action android:name="io.blockman.totpull.action.RESULT" />
                 <action android:name="io.blockman.totpull.action.READY" />
+                <action android:name="io.blockman.totpull.action.HOT_RELOAD_ACK" />
             </intent-filter>
         </receiver>
 

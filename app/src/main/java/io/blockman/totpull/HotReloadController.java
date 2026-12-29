@@ -24,17 +24,19 @@ public final class HotReloadController {
         HotReloadManager.clearInAppProbeCaches(app);
         UiBridge.INSTANCE.setRootDetecting(true);
         new Thread(() -> {
+            HotReloadManager.HotReloadResult result = null;
             try {
                 Capabilities.detectRoot(app);
                 activity.refreshModuleStateForHotReload();
-                HotReloadManager.sendHotReloadBroadcasts(app);
+                result = HotReloadManager.sendAndCollectAcks(app);
             } finally {
+                HotReloadManager.HotReloadResult finalResult = result;
                 activity.runOnUiThread(() -> {
                     activity.syncModuleReadyFromHookStatusForHotReload();
                     activity.reloadVaultForHotReload();
                     UiBridge.INSTANCE.setRootDetecting(false);
                     UiBridge.INSTANCE.refreshInfo();
-                    activity.toastForHotReloadDone();
+                    activity.toastForHotReloadDone(finalResult);
                 });
             }
         }, "totpull-hot-reload").start();

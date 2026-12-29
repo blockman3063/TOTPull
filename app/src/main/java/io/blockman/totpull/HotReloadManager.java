@@ -1,8 +1,11 @@
 package io.blockman.totpull;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.util.Log;
 
 import java.util.ArrayList;
@@ -10,6 +13,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Coordinates a full hot reload: refresh local capability/vault state in TOTPull and wake every
@@ -20,6 +24,14 @@ public final class HotReloadManager {
 
     /** Package-targeted broadcast handled inside each injected source app ({@link HookCore}). */
     public static final String ACTION_HOT_RELOAD = "io.blockman.totpull.action.HOT_RELOAD";
+    /** Sent from a scoped process back to TOTPull after a successful DEX/cache reload. */
+    public static final String ACTION_HOT_RELOAD_ACK = "io.blockman.totpull.action.HOT_RELOAD_ACK";
+
+    public static final String EXTRA_SOURCE_PACKAGE = "source_package";
+    public static final String EXTRA_RELOAD_GENERATION = "reload_generation";
+    public static final String EXTRA_MODULE_LAST_UPDATE = "module_last_update";
+
+    private static final long ACK_WAIT_MS = 2_500L;
 
     private HotReloadManager() {
     }
@@ -71,6 +83,55 @@ public final class HotReloadManager {
 
     public static void sendHotReloadBroadcasts(Context context) {
         sendHotReloadBroadcasts(context, planBroadcastTargets(context));
+    }
+
+    public static final class HotReloadResult {
+        public final int targetCount;
+        public final int ackCount;
+
+        HotReloadResult(int targetCount, int ackCount) {
+            this.targetCount = targetCount;
+            this.ackCount = ackCount;
+        }
+    }
+
+    /** Sends {@link #ACTION_HOT_RELOAD} and counts distinct {@link #ACTION_HOT_RELOAD_ACK} replies. */
+    public static HotReloadResult sendAndCollectAcks(Context context) {
+        Context app = context.getApplicationContext();
+        List<String> targets = planBroadcastTargets(app);
+        Set<String> acks = ConcurrentHashMap.newKeySet();
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ctx, Intent intent) {
+                if (intent == null || !ACTION_HOT_RELOAD_ACK.equals(intent.getAction())) {
+                    return;
+                }
+                String source = intent.getStringExtra(EXTRA_SOURCE_PACKAGE);
+                if (source != null && !source.isEmpty()) {
+                    acks.add(source);
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(ACTION_HOT_RELOAD_ACK);
+        if (Build.VERSION.SDK_INT >= 33) {
+            app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            app.registerReceiver(receiver, filter);
+        }
+        try {
+            sendHotReloadBroadcasts(app, targets);
+            try {
+                Thread.sleep(ACK_WAIT_MS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        } finally {
+            try {
+                app.unregisterReceiver(receiver);
+            } catch (Throwable ignored) {
+            }
+        }
+        return new HotReloadResult(targets.size(), acks.size());
     }
 
     /** Clears in-app probe/import scratch state without touching the vault file. */

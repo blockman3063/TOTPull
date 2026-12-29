@@ -441,6 +441,7 @@
     <string name="hot_reload">Hot reload</string>
     <string name="hot_reload_hint">Re-check root, LSPosed scope, vault, and module caches without restarting.</string>
     <string name="hot_reload_done">Hot reload complete</string>
+    <string name="hot_reload_done_detail">Hot reload complete — %1$d of %2$d scoped apps reloaded without restart</string>
     <string name="dedup_none">No duplicate entries found</string>
     <string name="dedup_confirm_title">Remove duplicates</string>
     <string name="dedup_confirm_message">Found %1$d duplicate entries (same issuer, account, and secret). Remove them?</string>
