@@ -494,7 +494,10 @@ fun SettingsScreen(
                             secureScreen = secureScreen,
                             hideCodes = hideCodes,
                             nextCodePreview = nextCodePreview,
-                            hapticFeedback = hapticFeedback
+                            hapticFeedback = hapticFeedback,
+                            appLockEnabled = UiBridge.appLockEnabled.value,
+                            appLockBiometric = UiBridge.appLockBiometric.value,
+                            appLockTimeoutMs = UiBridge.appLockTimeoutMs.value
                         )
                         SettingsL2Page.XPOSED -> XposedL2(
                             moduleOk = moduleOk,
@@ -688,8 +691,14 @@ private fun PrivacyL2(
     secureScreen: Boolean,
     hideCodes: Boolean,
     nextCodePreview: Boolean,
-    hapticFeedback: Boolean
+    hapticFeedback: Boolean,
+    appLockEnabled: Boolean,
+    appLockBiometric: Boolean,
+    appLockTimeoutMs: Long
 ) {
+    val context = LocalContext.current
+    val biometricAvailable = AppLockBiometrics.isAvailable(context)
+    var timeoutSheet by remember { mutableStateOf(false) }
     FlSectionGroup {
         SettingsSwitchRow(
             title = stringResource(R.string.settings_secure_screen),
@@ -718,6 +727,111 @@ private fun PrivacyL2(
             checked = hapticFeedback,
             onCheckedChange = { UiBridge.host?.onHapticFeedbackChanged(it) }
         )
+    }
+    Spacer(Modifier.height(18.dp))
+    FlSectionGroup {
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings_app_lock),
+            subtitle = stringResource(R.string.settings_app_lock_hint),
+            checked = appLockEnabled,
+            onCheckedChange = { enabled ->
+                if (enabled) {
+                    UiBridge.requestAppLockSheet(AppLockSetupMode.ENABLE)
+                } else {
+                    UiBridge.requestAppLockSheet(AppLockSetupMode.DISABLE)
+                }
+            }
+        )
+        if (appLockEnabled) {
+            FlSectionDivider()
+            SettingsClickableRow(
+                title = stringResource(R.string.settings_app_lock_change_pin),
+                onClick = { UiBridge.requestAppLockSheet(AppLockSetupMode.CHANGE) }
+            )
+            if (biometricAvailable) {
+                FlSectionDivider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.settings_app_lock_biometric),
+                    subtitle = stringResource(R.string.settings_app_lock_biometric_hint),
+                    checked = appLockBiometric,
+                    onCheckedChange = { enabled ->
+                        AppLockManager.setBiometric(context, enabled)
+                        UiBridge.setAppLockBiometric(AppPrefs.appLockBiometric(context))
+                    }
+                )
+            }
+            FlSectionDivider()
+            SettingsClickableRow(
+                title = stringResource(R.string.settings_app_lock_timeout),
+                value = appLockTimeoutLabel(appLockTimeoutMs),
+                onClick = { timeoutSheet = true }
+            )
+        }
+    }
+    if (timeoutSheet) {
+        AppLockTimeoutSheet(
+            selectedMs = appLockTimeoutMs,
+            onSelect = { ms ->
+                AppLockManager.setTimeoutMs(context, ms)
+                timeoutSheet = false
+            },
+            onDismiss = { timeoutSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun appLockTimeoutLabel(timeoutMs: Long): String {
+    return stringResource(
+        when (timeoutMs) {
+            AppPrefs.APP_LOCK_TIMEOUT_IMMEDIATE_MS -> R.string.settings_app_lock_timeout_immediate
+            AppPrefs.APP_LOCK_TIMEOUT_30S_MS -> R.string.settings_app_lock_timeout_30s
+            AppPrefs.APP_LOCK_TIMEOUT_300S_MS -> R.string.settings_app_lock_timeout_300s
+            else -> R.string.settings_app_lock_timeout_60s
+        }
+    )
+}
+
+@Composable
+private fun AppLockTimeoutSheet(
+    selectedMs: Long,
+    onSelect: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val options = listOf(
+        AppPrefs.APP_LOCK_TIMEOUT_IMMEDIATE_MS to R.string.settings_app_lock_timeout_immediate,
+        AppPrefs.APP_LOCK_TIMEOUT_30S_MS to R.string.settings_app_lock_timeout_30s,
+        AppPrefs.APP_LOCK_TIMEOUT_60S_MS to R.string.settings_app_lock_timeout_60s,
+        AppPrefs.APP_LOCK_TIMEOUT_300S_MS to R.string.settings_app_lock_timeout_300s
+    )
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(FlCorners.Dialog))
+                .background(colors.sheet)
+                .padding(horizontal = 8.dp, vertical = 12.dp)
+        ) {
+            BasicText(
+                text = stringResource(R.string.settings_app_lock_timeout),
+                style = TextStyle(
+                    color = colors.onSurface,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.sp
+                ),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+            for ((ms, label) in options) {
+                SettingsClickableRow(
+                    title = stringResource(label),
+                    value = if (ms == selectedMs) "✓" else null,
+                    showChevron = false,
+                    onClick = { onSelect(ms) }
+                )
+            }
+        }
     }
 }
 
@@ -948,11 +1062,26 @@ private fun DataBackupL2(
     onRequestClearVault: () -> Unit
 ) {
     val colors = FlTheme.colors
+    val lastBackupAt = UiBridge.lastEncryptedBackupAt.value
+    val lastBackupLabel = if (lastBackupAt <= 0L) {
+        stringResource(R.string.backup_last_never)
+    } else {
+        android.text.format.DateFormat.getMediumDateFormat(LocalContext.current)
+            .format(java.util.Date(lastBackupAt)) + " " +
+            android.text.format.DateFormat.getTimeFormat(LocalContext.current)
+                .format(java.util.Date(lastBackupAt))
+    }
     FlSectionGroup {
         SettingsClickableRow(
             iconRes = R.drawable.ic_export,
             title = stringResource(R.string.row_export),
             onClick = { UiBridge.host?.onExportAll() }
+        )
+        FlSectionDivider()
+        SettingsValueRow(
+            title = stringResource(R.string.backup_last_label),
+            value = lastBackupLabel,
+            valueColor = colors.onSurfaceSecondary
         )
         FlSectionDivider()
         SettingsClickableRow(

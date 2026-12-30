@@ -62,7 +62,7 @@
     <string name="import_totpull_restore_layout">Restore layout and order</string>
     <string name="import_totpull_entries_only">Entries only</string>
     <string name="action_add">Add</string>
-    <string name="copied">Copied %1$s</string>
+    <string name="copied">Code copied</string>
     <string name="entry_menu_desc">Drag to reorder / share</string>
     <string name="entry_menu_share">Share</string>
     <string name="entry_menu_share_qr">Share as QR code</string>
@@ -565,4 +565,43 @@
     <string name="overlay_pill_success">Read succeeded</string>
     <string name="overlay_pill_restricted">Jump restricted</string>
     <string name="overlay_pill_error">Read failed</string>
+
+    <!-- app lock, undo, backup reminder -->
+    <string name="app_lock_title">Vault locked</string>
+    <string name="app_lock_subtitle">Enter your PIN to unlock TOTPull</string>
+    <string name="app_lock_unlock">Unlock</string>
+    <string name="app_lock_wrong_pin">Incorrect PIN</string>
+    <string name="app_lock_use_pin">Use PIN</string>
+    <string name="app_lock_biometric_title">Unlock with biometrics</string>
+    <string name="app_lock_biometric_subtitle">Confirm it is you to open the vault</string>
+    <string name="app_lock_backspace">Delete digit</string>
+    <string name="app_lock_setup_title">Set a PIN</string>
+    <string name="app_lock_confirm_title">Confirm PIN</string>
+    <string name="app_lock_enter_current">Enter current PIN</string>
+    <string name="app_lock_pin_hint">Use 4 to 8 digits</string>
+    <string name="app_lock_pin_invalid">PIN must be 4 to 8 digits</string>
+    <string name="app_lock_pin_mismatch">PINs do not match</string>
+    <string name="app_lock_continue">Continue</string>
+    <string name="settings_app_lock">App lock</string>
+    <string name="settings_app_lock_hint">Require a PIN before showing vault codes.</string>
+    <string name="settings_app_lock_change_pin">Change PIN</string>
+    <string name="settings_app_lock_biometric">Biometric unlock</string>
+    <string name="settings_app_lock_biometric_hint">Use fingerprint or face unlock when the device supports it.</string>
+    <string name="settings_app_lock_timeout">Auto-lock</string>
+    <string name="settings_app_lock_timeout_immediate">Immediately</string>
+    <string name="settings_app_lock_timeout_30s">After 30 seconds</string>
+    <string name="settings_app_lock_timeout_60s">After 1 minute</string>
+    <string name="settings_app_lock_timeout_300s">After 5 minutes</string>
+    <string name="undo_action">Undo</string>
+    <string name="undo_deleted_one">Entry deleted</string>
+    <string name="undo_deleted_many">%1$d entries deleted</string>
+    <string name="undo_hotp">HOTP counter advanced</string>
+    <string name="backup_last_label">Last encrypted backup</string>
+    <string name="backup_last_never">Never</string>
+    <string name="backup_reminder_title">Back up this vault</string>
+    <string name="backup_reminder_never">No encrypted backup has been saved yet.</string>
+    <string name="backup_reminder_stale">The last encrypted backup is more than 30 days old.</string>
+    <string name="backup_reminder_action">Back up now</string>
+    <string name="backup_reminder_dismiss">Dismiss for 7 days</string>
+    <string name="import_skipped_unsupported">Skipped %1$d unsupported Yandex / mOTP entries</string>
 </resources>

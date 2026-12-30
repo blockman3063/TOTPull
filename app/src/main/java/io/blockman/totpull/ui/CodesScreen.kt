@@ -205,6 +205,7 @@ private sealed class CodesSheet {
     data class ENTRY_ACTION(val entry: TotpEntry) : CodesSheet()
     data object LANGUAGE : CodesSheet()
     data class TRANSFER(val request: TransferSheetRequest) : CodesSheet()
+    data class APP_LOCK_SETUP(val mode: AppLockSetupMode) : CodesSheet()
 }
 
 private sealed class CodesConfirmDialog {
@@ -338,7 +339,8 @@ fun MainScreen() {
             val keepSheet = activeSheet == CodesSheet.FOLDERS ||
                 activeSheet is CodesSheet.EXPORT ||
                 activeSheet == CodesSheet.LANGUAGE ||
-                activeSheet is CodesSheet.TRANSFER
+                activeSheet is CodesSheet.TRANSFER ||
+                activeSheet is CodesSheet.APP_LOCK_SETUP
             if (!keepSheet) {
                 activeSheet = null
             }
@@ -384,6 +386,12 @@ fun MainScreen() {
             return@LaunchedEffect
         }
         activeSheet = CodesSheet.EXPORT(request.candidates)
+    }
+    val appLockSheetRequest = UiBridge.appLockSheetRequest.value
+    LaunchedEffect(appLockSheetRequest) {
+        val mode = appLockSheetRequest ?: return@LaunchedEffect
+        UiBridge.appLockSheetRequest.value = null
+        activeSheet = CodesSheet.APP_LOCK_SETUP(mode)
     }
     val languageSheetRequest = UiBridge.languageSheetRequest.value
     LaunchedEffect(languageSheetRequest) {
@@ -854,6 +862,11 @@ fun MainScreen() {
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
 
+            UndoBannerOverlay(
+                visible = tab == 0 && selectedIds.isEmpty() && !UiBridge.drag.fabGone,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+
             // Floating drag-reorder overlay above the dock
             DragOverlay()
 
@@ -991,6 +1004,10 @@ fun MainScreen() {
                     .fillMaxSize()
                     .graphicsLayer { alpha = crossfadeAlpha.value }
             )
+        }
+
+        if (UiBridge.vaultLocked.value) {
+            AppLockScreen(onUnlocked = { UiBridge.setVaultLocked(false) })
         }
     }
 }
@@ -1497,6 +1514,14 @@ private fun CodesPage(
             )
         }
 
+        if (UiBridge.backupReminderVisible.value) {
+            BackupReminderCard(
+                lastBackupAt = UiBridge.lastEncryptedBackupAt.value,
+                onBackupNow = { UiBridge.host?.onBackupNow() },
+                onDismiss = { UiBridge.host?.onSnoozeBackupReminder() }
+            )
+        }
+
         if (UiBridge.vaultReadFailed.value) {
             VaultUnreadableView(onClear = onRequestClearVault)
         } else if (computed.isEmpty()) {
@@ -1837,6 +1862,145 @@ private fun MultiSelectHeaderBar(
                 modifier = Modifier.size(18.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun BackupReminderCard(
+    lastBackupAt: Long,
+    onBackupNow: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = FlTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.warningContainer)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        BasicText(
+            text = stringResource(R.string.backup_reminder_title),
+            style = TextStyle(
+                color = colors.warning,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            text = stringResource(
+                if (lastBackupAt <= 0L) {
+                    R.string.backup_reminder_never
+                } else {
+                    R.string.backup_reminder_stale
+                }
+            ),
+            style = TextStyle(
+                color = colors.onSurfaceSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(FlCorners.Pill))
+                    .background(colors.primary)
+                    .clickable(onClick = onBackupNow)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                BasicText(
+                    text = stringResource(R.string.backup_reminder_action),
+                    style = TextStyle(
+                        color = colors.onPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    )
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(FlCorners.Pill))
+                    .background(colors.card)
+                    .clickable(onClick = onDismiss)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                BasicText(
+                    text = stringResource(R.string.backup_reminder_dismiss),
+                    style = TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UndoBannerOverlay(
+    visible: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val banner = UiBridge.undoBanner.value
+    val colors = FlTheme.colors
+    LaunchedEffect(banner?.token) {
+        val token = banner?.token ?: return@LaunchedEffect
+        delay(UndoActions.AUTO_DISMISS_MS)
+        if (UiBridge.undoBanner.value?.token == token) {
+            UiBridge.host?.onDismissUndoBanner()
+        }
+    }
+    if (!visible || banner == null) {
+        return
+    }
+    val message = when (banner.kind) {
+        UndoKind.HOTP -> stringResource(R.string.undo_hotp)
+        UndoKind.DELETE -> if (banner.count <= 1) {
+            stringResource(R.string.undo_deleted_one)
+        } else {
+            stringResource(R.string.undo_deleted_many, banner.count)
+        }
+    }
+    Row(
+        modifier = modifier
+            .padding(bottom = 92.dp)
+            .clip(RoundedCornerShape(FlCorners.Pill))
+            .background(colors.onSurface)
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicText(
+            text = message,
+            style = TextStyle(
+                color = colors.page,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.width(10.dp))
+        BasicText(
+            text = stringResource(R.string.undo_action),
+            style = TextStyle(
+                color = colors.primary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.sp
+            ),
+            modifier = Modifier
+                .clip(RoundedCornerShape(FlCorners.Pill))
+                .clickable { UiBridge.host?.onUndoBanner() }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        )
     }
 }
 
@@ -2510,6 +2674,11 @@ private fun CodesSheetOverlay(
                     request = s.request,
                     onDismiss = onDismiss
                 )
+                is CodesSheet.APP_LOCK_SETUP -> AppLockSetupSheet(
+                    mode = s.mode,
+                    onDismiss = onDismiss,
+                    onFinished = onDismiss
+                )
                 null -> Unit
             }
         }
@@ -3125,6 +3294,33 @@ private fun TransferSheetContent(
                     .background(colors.warningContainer)
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             )
+            val unsupportedSkip = stringResource(R.string.warn_skip_unsupported_type)
+            val skippedUnsupported = warnings.count { it == unsupportedSkip }
+            if (skippedUnsupported > 0) {
+                Spacer(Modifier.height(6.dp))
+                BasicText(
+                    text = stringResource(R.string.import_skipped_unsupported, skippedUnsupported),
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.warning,
+                        letterSpacing = 0.sp
+                    )
+                )
+            } else {
+                Spacer(Modifier.height(6.dp))
+                BasicText(
+                    text = warnings.first(),
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurfaceSecondary,
+                        letterSpacing = 0.sp
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Spacer(Modifier.height(8.dp))
         Column(

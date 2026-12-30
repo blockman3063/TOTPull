@@ -238,4 +238,19 @@ class ImportEngineAppsTest {
             secret
         )
     }
+
+    @Test
+    fun yandexAndMotpUrisAreSkippedWithUnsupportedWarning() {
+        val text = """
+            otpauth://totp/Keep:me?secret=JBSWY3DPEHPK3PXP
+            otpauth://motp/Skip:motp?secret=JBSWY3DPEHPK3PXP
+            otpauth://yandex/Skip:ya?secret=JBSWY3DPEHPK3PXP
+        """.trimIndent()
+        val result = ImportEngine.importText(text)
+        assertEquals(1, result.entries.size)
+        assertEquals("Keep", result.entries[0].issuer)
+        assertEquals(2, result.warnings.size)
+        assertTrue(ImportEngine.isUnsupportedOtpauth("otpauth://motp/x?secret=JBSWY3DPEHPK3PXP"))
+        assertTrue(ImportEngine.isUnsupportedOtpauth("otpauth://yandex/x?secret=JBSWY3DPEHPK3PXP"))
+    }
 }
