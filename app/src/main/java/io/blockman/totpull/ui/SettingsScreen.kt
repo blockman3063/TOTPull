@@ -7,6 +7,8 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -81,7 +83,9 @@ import io.blockman.totpull.LocaleHelper
 import io.blockman.totpull.R
 import io.blockman.totpull.backup.AutoBackupPolicy
 import io.blockman.totpull.backup.AutoBackupPrefs
+import io.blockman.totpull.icons.IconPackManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -702,6 +706,216 @@ private fun AppearanceL2(
             value = langLabel,
             showChevron = false,
             onClick = { UiBridge.requestLanguageSheet() }
+        )
+        FlSectionDivider()
+        val packVersion = UiBridge.iconPackVersion.intValue
+        val packContext = LocalContext.current
+        val packMeta = remember(packVersion) { IconPackManager.meta(packContext) }
+        val packValue = if (packMeta == null) {
+            stringResource(R.string.icon_pack_none)
+        } else {
+            stringResource(R.string.icon_pack_summary, packMeta.name, packMeta.iconCount)
+        }
+        SettingsClickableRow(
+            title = stringResource(R.string.icon_pack_title),
+            value = packValue,
+            showChevron = true,
+            onClick = { UiBridge.requestIconPackSheet() }
+        )
+    }
+}
+
+@Composable
+internal fun IconPackSheetContent(onDismiss: () -> Unit) {
+    val colors = FlTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val packVersion = UiBridge.iconPackVersion.intValue
+    val meta = remember(packVersion) { IconPackManager.meta(context) }
+    var busy by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val importFailed = stringResource(R.string.icon_pack_import_failed)
+    val downloadFailed = stringResource(R.string.icon_pack_download_failed)
+    val installedToast = stringResource(R.string.icon_pack_installed)
+    val removedToast = stringResource(R.string.icon_pack_removed)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        errorMessage = null
+        statusMessage = context.getString(R.string.icon_pack_importing)
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                IconPackManager.importFromUri(context, uri)
+            }
+            busy = false
+            statusMessage = null
+            if (result.ok) {
+                errorMessage = null
+                Toast.makeText(context, installedToast, Toast.LENGTH_SHORT).show()
+            } else {
+                errorMessage = importFailed
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 16.dp)
+    ) {
+        BasicText(
+            text = stringResource(R.string.icon_pack_title),
+            style = TextStyle(
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.block)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            BasicText(
+                text = if (meta == null) {
+                    stringResource(R.string.icon_pack_status_none)
+                } else {
+                    stringResource(
+                        R.string.icon_pack_status_installed,
+                        meta.name,
+                        meta.version,
+                        meta.iconCount
+                    )
+                },
+                style = TextStyle(
+                    color = colors.onSurface,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    letterSpacing = 0.sp
+                )
+            )
+            Spacer(Modifier.height(6.dp))
+            BasicText(
+                text = stringResource(R.string.icon_pack_hint),
+                style = TextStyle(
+                    color = colors.onSurfaceSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    letterSpacing = 0.sp
+                )
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        if (statusMessage != null) {
+            BasicText(
+                text = statusMessage ?: "",
+                style = TextStyle(
+                    color = colors.onSurfaceSecondary,
+                    fontSize = 13.sp,
+                    letterSpacing = 0.sp
+                )
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        if (errorMessage != null) {
+            BasicText(
+                text = errorMessage ?: "",
+                style = TextStyle(
+                    color = colors.danger,
+                    fontSize = 13.sp,
+                    letterSpacing = 0.sp
+                )
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        IconPackActionRow(
+            iconRes = R.drawable.ic_download,
+            label = stringResource(R.string.icon_pack_download),
+            enabled = !busy,
+            onClick = {
+                busy = true
+                errorMessage = null
+                statusMessage = context.getString(R.string.icon_pack_downloading)
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        IconPackManager.downloadOfficialPack(context)
+                    }
+                    busy = false
+                    statusMessage = null
+                    if (result.ok) {
+                        Toast.makeText(context, installedToast, Toast.LENGTH_SHORT).show()
+                    } else {
+                        errorMessage = downloadFailed
+                    }
+                }
+            }
+        )
+        IconPackActionRow(
+            iconRes = R.drawable.ic_folder,
+            label = stringResource(R.string.icon_pack_import),
+            enabled = !busy,
+            onClick = { picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) }
+        )
+        if (meta != null) {
+            IconPackActionRow(
+                iconRes = R.drawable.ic_delete,
+                label = stringResource(R.string.icon_pack_remove),
+                enabled = !busy,
+                danger = true,
+                onClick = {
+                    IconPackManager.clearPack(context)
+                    errorMessage = null
+                    Toast.makeText(context, removedToast, Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun IconPackActionRow(
+    @DrawableRes iconRes: Int,
+    label: String,
+    enabled: Boolean,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val tint = if (danger) colors.danger else colors.onSurface
+    val iconTint = if (danger) colors.danger else colors.onSurfaceSecondary
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .alpha(if (enabled) 1f else 0.52f)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(iconTint),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(14.dp))
+        BasicText(
+            text = label,
+            style = TextStyle(
+                color = tint,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            ),
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

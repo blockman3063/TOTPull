@@ -262,6 +262,18 @@ object UiBridge {
         languageSheetRequest.value = true
     }
 
+    val iconPackSheetRequest = mutableStateOf(false)
+
+    fun requestIconPackSheet() {
+        iconPackSheetRequest.value = true
+    }
+
+    /** Bumped after an icon pack is installed or removed so codes and settings recompose. */
+    val iconPackVersion = mutableIntStateOf(0)
+
+    /** Installed pack summary (`name · count`), or empty when none is installed. */
+    val iconPackSummary = mutableStateOf("")
+
     /**
      * Pending prism_ui transfer-manager sheet. Java callers keep using
      * [TransferManagerDialog.show], which posts this request.

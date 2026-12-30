@@ -654,4 +654,21 @@
     <string name="auto_backup_skipped">Auto-backup is not due yet</string>
     <string name="auto_backup_failed">Auto-backup failed</string>
     <string name="auto_backup_need_setup">Choose a schedule, folder, and passphrase first</string>
+
+    <!-- optional Aegis icon pack -->
+    <string name="icon_pack_title">Icon pack</string>
+    <string name="icon_pack_none">None</string>
+    <string name="icon_pack_summary">%1$s · %2$d icons</string>
+    <string name="icon_pack_status_none">No icon pack installed — using letter badges</string>
+    <string name="icon_pack_status_installed">%1$s · version %2$s · %3$d icons</string>
+    <string name="icon_pack_download">Download Aegis icon pack</string>
+    <string name="icon_pack_import">Import local ZIP</string>
+    <string name="icon_pack_remove">Remove icon pack</string>
+    <string name="icon_pack_downloading">Downloading Aegis icon pack…</string>
+    <string name="icon_pack_importing">Importing icon pack…</string>
+    <string name="icon_pack_download_failed">Could not download the Aegis icon pack. Check the network and try again.</string>
+    <string name="icon_pack_import_failed">Could not import that ZIP as an Aegis icon pack.</string>
+    <string name="icon_pack_installed">Icon pack installed</string>
+    <string name="icon_pack_removed">Icon pack removed</string>
+    <string name="icon_pack_hint">Optional. Download or import an Aegis icon pack ZIP. Nothing is fetched unless you tap Download.</string>
 </resources>

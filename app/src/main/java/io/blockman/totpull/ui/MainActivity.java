@@ -271,6 +271,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         UiBridge.INSTANCE.setAppLockBiometric(AppPrefs.appLockBiometric(this));
         UiBridge.INSTANCE.setLastEncryptedBackupAt(AppPrefs.lastEncryptedBackupAt(this));
         UiBridge.INSTANCE.notifyAutoBackupChanged();
+        io.blockman.totpull.icons.IconPackManager.INSTANCE.publish(this);
         AutoBackupManager.INSTANCE.reschedule(this);
         UiBridge.INSTANCE.getOnboardingDismissed().setValue(AppPrefs.onboardingDismissed(this));
         cleanupShareQrCache();

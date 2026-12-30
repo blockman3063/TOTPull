@@ -151,7 +151,9 @@ import io.blockman.totpull.LocaleHelper
 import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.TotpGenerator
+import io.blockman.totpull.icons.IconPackManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -204,6 +206,7 @@ private sealed class CodesSheet {
     data class MOVE_FOLDER(val targets: List<TotpEntry>) : CodesSheet()
     data class ENTRY_ACTION(val entry: TotpEntry) : CodesSheet()
     data object LANGUAGE : CodesSheet()
+    data object ICON_PACK : CodesSheet()
     data class TRANSFER(val request: TransferSheetRequest) : CodesSheet()
     data class APP_LOCK_SETUP(val mode: AppLockSetupMode) : CodesSheet()
 }
@@ -343,6 +346,7 @@ fun MainScreen() {
             val keepSheet = activeSheet == CodesSheet.FOLDERS ||
                 activeSheet is CodesSheet.EXPORT ||
                 activeSheet == CodesSheet.LANGUAGE ||
+                activeSheet == CodesSheet.ICON_PACK ||
                 activeSheet is CodesSheet.TRANSFER ||
                 activeSheet is CodesSheet.APP_LOCK_SETUP
             if (!keepSheet) {
@@ -404,6 +408,14 @@ fun MainScreen() {
         }
         UiBridge.languageSheetRequest.value = false
         activeSheet = CodesSheet.LANGUAGE
+    }
+    val iconPackSheetRequest = UiBridge.iconPackSheetRequest.value
+    LaunchedEffect(iconPackSheetRequest) {
+        if (!iconPackSheetRequest) {
+            return@LaunchedEffect
+        }
+        UiBridge.iconPackSheetRequest.value = false
+        activeSheet = CodesSheet.ICON_PACK
     }
     val transferSheetRequest = UiBridge.transferSheetRequest.value
     LaunchedEffect(transferSheetRequest, activeSheet) {
@@ -2795,6 +2807,7 @@ private fun CodesSheetOverlay(
                     onDismiss = onDismiss
                 )
                 CodesSheet.LANGUAGE -> LanguageSheetContent(onDismiss)
+                CodesSheet.ICON_PACK -> IconPackSheetContent(onDismiss)
                 is CodesSheet.TRANSFER -> TransferSheetContent(
                     request = s.request,
                     onDismiss = onDismiss
@@ -4050,6 +4063,70 @@ private data class CodeTransitionState(
     val display: String,
     val hidden: Boolean
 )
+
+@Composable
+private fun IssuerBadge(entry: TotpEntry, dark: Boolean, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val packVersion = UiBridge.iconPackVersion.intValue
+    val issuerKey = entry.issuer?.ifEmpty { null } ?: entry.name ?: entry.displayName()
+    val fallbackKey = entry.displayName()
+    val sizePx = with(LocalDensity.current) { 38.dp.roundToPx() }
+    var packIcon by remember(issuerKey, fallbackKey, packVersion, sizePx) {
+        mutableStateOf<android.graphics.Bitmap?>(null)
+    }
+    LaunchedEffect(issuerKey, fallbackKey, packVersion, sizePx) {
+        packIcon = withContext(Dispatchers.IO) {
+            IconPackManager.loadIconBitmap(context, issuerKey, sizePx)
+                ?: IconPackManager.loadIconBitmap(context, fallbackKey, sizePx)
+        }
+    }
+    val loaded = packIcon
+    if (loaded != null && !loaded.isRecycled) {
+        Image(
+            bitmap = loaded.asImageBitmap(),
+            contentDescription = null,
+            modifier = modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(11.dp))
+        )
+        return
+    }
+    val label = entry.displayName()
+    val seed = entry.issuer?.ifEmpty { entry.name } ?: label
+    val hue = badgeHue(seed)
+    val bgColor = if (dark) Color.hsl(hue, 0.40f, 0.24f) else Color.hsl(hue, 0.62f, 0.91f)
+    val fgColor = if (dark) Color.hsl(hue, 0.78f, 0.76f) else Color.hsl(hue, 0.62f, 0.34f)
+    Box(
+        modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(bgColor),
+        contentAlignment = Alignment.Center
+    ) {
+        BasicText(
+            text = badgeLetter(label),
+            style = TextStyle(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = fgColor,
+                letterSpacing = 0.sp
+            ),
+            maxLines = 1
+        )
+    }
+}
+
+private fun badgeLetter(label: String): String {
+    val trimmed = label.trim()
+    if (trimmed.isEmpty()) return "?"
+    val count = Character.charCount(trimmed.codePointAt(0))
+    return trimmed.substring(0, count).uppercase(Locale.ROOT)
+}
+
+private fun badgeHue(seed: String?): Float {
+    val key = seed?.lowercase(Locale.ROOT).orEmpty().ifEmpty { "?" }
+    return ((key.hashCode().toLong() and 0x7fffffffL) % 360L).toFloat()
+}
 
 @Composable
 private fun EntryCard(

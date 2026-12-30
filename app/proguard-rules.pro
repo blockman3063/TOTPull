@@ -8,3 +8,6 @@
 -keep class io.blockman.totpull.extract.** { *; }
 # JobScheduler binds this service by the manifest class name after R8.
 -keep class io.blockman.totpull.backup.AutoBackupJobService { *; }
+# AndroidSVG is used only for optional Aegis icon-pack rendering.
+-keep class com.caverock.androidsvg.** { *; }
+-dontwarn com.caverock.androidsvg.**

@@ -83,6 +83,8 @@ dependencies {
     implementation 'com.google.zxing:core:3.5.3'
     // Camera QR scanner for import; reuses the same zxing core for decoding.
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    // Standard Android SVG renderer for optional Aegis icon-pack ZIP files.
+    implementation 'com.caverock:androidsvg-aar:1.4'
 
     // Compose / miuix UI stack. The BOM pins every androidx.compose artifact.
     implementation platform('androidx.compose:compose-bom:2026.09.00')
