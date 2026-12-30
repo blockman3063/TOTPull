@@ -221,6 +221,11 @@ object UiBridge {
 
         /** Settings hot reload: refresh capabilities, vault, and scoped module processes. */
         fun onHotReload()
+
+        fun onUndoBanner()
+        fun onDismissUndoBanner()
+        fun onSnoozeBackupReminder()
+        fun onBackupNow()
     }
 
     @Volatile
@@ -379,6 +384,14 @@ object UiBridge {
     val nextCodePreview = mutableStateOf(true)
     val secureScreen = mutableStateOf(false)
     val hapticFeedback = mutableStateOf(true)
+    val vaultLocked = mutableStateOf(false)
+    val appLockEnabled = mutableStateOf(false)
+    val appLockBiometric = mutableStateOf(false)
+    val appLockTimeoutMs = mutableStateOf(AppPrefs.APP_LOCK_TIMEOUT_DEFAULT_MS)
+    val undoBanner = mutableStateOf<UndoBannerState?>(null)
+    val backupReminderVisible = mutableStateOf(false)
+    val lastEncryptedBackupAt = mutableStateOf(0L)
+    val appLockSheetRequest = mutableStateOf<AppLockSetupMode?>(null)
 
     /** Non-null while waiting for an external app broadcast probe to answer. */
     val pendingProbeLabel = mutableStateOf<String?>(null)
@@ -509,6 +522,42 @@ object UiBridge {
 
     fun setHapticFeedback(value: Boolean) {
         hapticFeedback.value = value
+    }
+
+    fun setVaultLocked(value: Boolean) {
+        vaultLocked.value = value
+    }
+
+    fun setAppLockEnabled(value: Boolean) {
+        appLockEnabled.value = value
+    }
+
+    fun setAppLockBiometric(value: Boolean) {
+        appLockBiometric.value = value
+    }
+
+    fun setAppLockTimeoutMs(value: Long) {
+        appLockTimeoutMs.value = value
+    }
+
+    fun showUndoBanner(state: UndoBannerState) {
+        undoBanner.value = state
+    }
+
+    fun clearUndoBanner() {
+        undoBanner.value = null
+    }
+
+    fun setBackupReminderVisible(value: Boolean) {
+        backupReminderVisible.value = value
+    }
+
+    fun setLastEncryptedBackupAt(value: Long) {
+        lastEncryptedBackupAt.value = value
+    }
+
+    fun requestAppLockSheet(mode: AppLockSetupMode) {
+        appLockSheetRequest.value = mode
     }
 
     fun readPendingProbeLabel(): String? = pendingProbeLabel.value

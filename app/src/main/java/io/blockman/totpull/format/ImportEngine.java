@@ -199,6 +199,10 @@ public final class ImportEngine {
                 continue;
             }
             found = true;
+            if (isUnsupportedOtpauth(candidate)) {
+                result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
+                continue;
+            }
             TotpEntry entry = TotpEntry.fromOtpauth(candidate);
             if (entry == null) {
                 result.warnings.add(AppStrings.get(R.string.warn_skip_unparsed_uri));
@@ -507,6 +511,10 @@ public final class ImportEngine {
 
             TotpEntry entry;
             if (totp.toLowerCase(Locale.ROOT).startsWith("otpauth://")) {
+                if (isUnsupportedOtpauth(totp)) {
+                    result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
+                    continue;
+                }
                 entry = TotpEntry.fromOtpauth(totp);
             } else {
                 String secret = TotpGenerator.normalizeAnySecret(totp);
@@ -554,8 +562,13 @@ public final class ImportEngine {
             entry.counter = o.optLong("counter", 0);
 
             String type = o.optString("type", "TOTP").toUpperCase(Locale.ROOT);
+            if (type.contains("MOTP") || type.contains("YANDEX")) {
+                result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
+                continue;
+            }
             entry.type = type.contains("HOTP") ? TotpEntry.TYPE_HOTP : TotpEntry.TYPE_TOTP;
             if (!entry.isSupported()) {
+                result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
                 continue;
             }
 
@@ -719,7 +732,12 @@ public final class ImportEngine {
                 result.warnings.add(AppStrings.get(R.string.warn_skip_unparsed_uri));
                 continue;
             }
-            TotpEntry entry = TotpEntry.fromOtpauth(content.optString("uri", ""));
+            String uri = content.optString("uri", "");
+            if (isUnsupportedOtpauth(uri)) {
+                result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
+                continue;
+            }
+            TotpEntry entry = TotpEntry.fromOtpauth(uri);
             if (entry == null) {
                 result.warnings.add(AppStrings.get(R.string.warn_skip_unparsed_uri));
                 continue;
@@ -970,6 +988,10 @@ public final class ImportEngine {
 
             TotpEntry entry;
             if (totp.toLowerCase(Locale.ROOT).startsWith("otpauth://")) {
+                if (isUnsupportedOtpauth(totp)) {
+                    result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
+                    continue;
+                }
                 entry = TotpEntry.fromOtpauth(totp);
             } else {
                 String secret = TotpGenerator.normalizeAnySecret(totp);
@@ -1059,5 +1081,21 @@ public final class ImportEngine {
         }
         out.add(sb.toString());
         return out;
+    }
+
+    /** True for otpauth hosts TOTPull refuses to import (Yandex / mOTP). */
+    public static boolean isUnsupportedOtpauth(String uri) {
+        if (uri == null) {
+            return false;
+        }
+        String trimmed = uri.trim();
+        if (!trimmed.regionMatches(true, 0, "otpauth://", 0, "otpauth://".length())) {
+            return false;
+        }
+        String rest = trimmed.substring("otpauth://".length());
+        int slash = rest.indexOf('/');
+        String host = slash < 0 ? rest : rest.substring(0, slash);
+        String hostLower = host.toLowerCase(Locale.ROOT);
+        return hostLower.contains("motp") || hostLower.contains("yandex");
     }
 }

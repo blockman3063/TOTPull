@@ -1,0 +1,250 @@
+package io.blockman.totpull.ui
+
+import android.content.Context
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+
+/**
+ * Salted PBKDF2-HMAC-SHA256 PIN hashing. Plaintext PINs are never persisted.
+ */
+object AppLockCrypto {
+    const val MIN_PIN_LENGTH = 4
+    const val MAX_PIN_LENGTH = 8
+    const val ITERATIONS = 120_000
+    const val KEY_LENGTH_BITS = 256
+    const val SALT_BYTES = 16
+
+    fun isValidPin(pin: String?): Boolean {
+        if (pin == null) {
+            return false
+        }
+        if (pin.length < MIN_PIN_LENGTH || pin.length > MAX_PIN_LENGTH) {
+            return false
+        }
+        for (ch in pin) {
+            if (ch < '0' || ch > '9') {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun generateSalt(random: SecureRandom = SecureRandom()): ByteArray {
+        val salt = ByteArray(SALT_BYTES)
+        random.nextBytes(salt)
+        return salt
+    }
+
+    fun hashPin(pin: String, salt: ByteArray, iterations: Int = ITERATIONS): ByteArray {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, iterations, KEY_LENGTH_BITS)
+        try {
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            return factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    fun hashesEqual(left: ByteArray, right: ByteArray): Boolean {
+        if (left.size != right.size) {
+            return false
+        }
+        var diff = 0
+        for (i in left.indices) {
+            diff = diff or (left[i].toInt() xor right[i].toInt())
+        }
+        return diff == 0
+    }
+
+    fun encode(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    fun decode(value: String?): ByteArray {
+        if (value.isNullOrEmpty()) {
+            return ByteArray(0)
+        }
+        return try {
+            Base64.getDecoder().decode(value)
+        } catch (_: IllegalArgumentException) {
+            ByteArray(0)
+        }
+    }
+
+    fun verifyPin(pin: String, saltB64: String?, hashB64: String?): Boolean {
+        if (!isValidPin(pin) || saltB64.isNullOrEmpty() || hashB64.isNullOrEmpty()) {
+            return false
+        }
+        val salt = decode(saltB64)
+        val expected = decode(hashB64)
+        if (salt.isEmpty() || expected.isEmpty()) {
+            return false
+        }
+        return hashesEqual(hashPin(pin, salt), expected)
+    }
+}
+
+/**
+ * In-memory lock session. Timeout math uses elapsedRealtime so wall-clock changes
+ * cannot skip or stretch the auto-lock window.
+ */
+class AppLockSession {
+    var enabled: Boolean = false
+    var hasPin: Boolean = false
+    var timeoutMs: Long = AppPrefs.APP_LOCK_TIMEOUT_DEFAULT_MS
+    var locked: Boolean = false
+    var lastBackgroundAt: Long = 0L
+
+    fun lockIfEnabled() {
+        if (enabled && hasPin) {
+            locked = true
+        }
+    }
+
+    fun unlock() {
+        locked = false
+        lastBackgroundAt = 0L
+    }
+
+    fun recordBackground(nowElapsedMs: Long) {
+        lastBackgroundAt = nowElapsedMs
+    }
+
+    /**
+     * Immediate timeout is 0 ms, so any recorded background trip locks on resume.
+     * A cold start that never recorded a background stays unlocked unless [locked]
+     * was already set.
+     */
+    fun shouldLockOnResume(nowElapsedMs: Long): Boolean {
+        if (!enabled || !hasPin) {
+            return false
+        }
+        if (locked) {
+            return true
+        }
+        if (lastBackgroundAt <= 0L) {
+            return false
+        }
+        val elapsed = nowElapsedMs - lastBackgroundAt
+        return elapsed >= timeoutMs
+    }
+}
+
+/**
+ * Process-wide app lock: crypto, persisted settings, and resume/background policy.
+ */
+object AppLockManager {
+    val session = AppLockSession()
+
+    @Volatile
+    private var loaded = false
+
+    fun load(context: Context) {
+        session.enabled = AppPrefs.appLockEnabled(context)
+        session.hasPin = AppPrefs.appLockPinHash(context).isNotEmpty()
+                && AppPrefs.appLockPinSalt(context).isNotEmpty()
+        session.timeoutMs = AppPrefs.appLockTimeoutMs(context)
+        loaded = true
+        publish()
+        UiBridge.setAppLockBiometric(AppPrefs.appLockBiometric(context) && session.enabled && session.hasPin)
+    }
+
+    fun ensureLoaded(context: Context) {
+        if (!loaded) {
+            load(context)
+        }
+    }
+
+    fun isEnabled(context: Context): Boolean {
+        ensureLoaded(context)
+        return session.enabled && session.hasPin
+    }
+
+    fun isLocked(): Boolean = session.locked
+
+    fun lock() {
+        session.lockIfEnabled()
+        publish()
+    }
+
+    fun unlock() {
+        session.unlock()
+        publish()
+    }
+
+    fun recordBackground(nowElapsedMs: Long) {
+        session.recordBackground(nowElapsedMs)
+    }
+
+    fun shouldLockOnResume(nowElapsedMs: Long): Boolean {
+        return session.shouldLockOnResume(nowElapsedMs)
+    }
+
+    fun setPin(context: Context, pin: String): Boolean {
+        if (!AppLockCrypto.isValidPin(pin)) {
+            return false
+        }
+        val salt = AppLockCrypto.generateSalt()
+        val hash = AppLockCrypto.hashPin(pin, salt)
+        AppPrefs.setAppLockPinSalt(context, AppLockCrypto.encode(salt))
+        AppPrefs.setAppLockPinHash(context, AppLockCrypto.encode(hash))
+        session.hasPin = true
+        return true
+    }
+
+    fun verifyPin(context: Context, pin: String): Boolean {
+        ensureLoaded(context)
+        return AppLockCrypto.verifyPin(
+            pin,
+            AppPrefs.appLockPinSalt(context),
+            AppPrefs.appLockPinHash(context)
+        )
+    }
+
+    fun enableWithPin(context: Context, pin: String): Boolean {
+        if (!setPin(context, pin)) {
+            return false
+        }
+        AppPrefs.setAppLockEnabled(context, true)
+        session.enabled = true
+        session.hasPin = true
+        unlock()
+        return true
+    }
+
+    fun disable(context: Context) {
+        AppPrefs.setAppLockEnabled(context, false)
+        AppPrefs.setAppLockPinHash(context, "")
+        AppPrefs.setAppLockPinSalt(context, "")
+        AppPrefs.setAppLockBiometric(context, false)
+        session.enabled = false
+        session.hasPin = false
+        unlock()
+    }
+
+    fun setBiometric(context: Context, enabled: Boolean) {
+        AppPrefs.setAppLockBiometric(context, enabled && isEnabled(context))
+        publish()
+    }
+
+    fun biometricEnabled(context: Context): Boolean {
+        return isEnabled(context) && AppPrefs.appLockBiometric(context)
+    }
+
+    fun setTimeoutMs(context: Context, timeoutMs: Long) {
+        AppPrefs.setAppLockTimeoutMs(context, timeoutMs)
+        session.timeoutMs = AppPrefs.appLockTimeoutMs(context)
+        publish()
+    }
+
+    fun timeoutMs(context: Context): Long {
+        ensureLoaded(context)
+        return session.timeoutMs
+    }
+
+    private fun publish() {
+        UiBridge.setVaultLocked(session.locked)
+        UiBridge.setAppLockEnabled(session.enabled && session.hasPin)
+        UiBridge.setAppLockTimeoutMs(session.timeoutMs)
+    }
+}

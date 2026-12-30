@@ -62,7 +62,7 @@
     <string name="import_totpull_restore_layout">恢复布局和顺序</string>
     <string name="import_totpull_entries_only">仅导入条目</string>
     <string name="action_add">添加</string>
-    <string name="copied">已复制 %1$s</string>
+    <string name="copied">已复制验证码</string>
     <string name="entry_menu_desc">拖动排序 / 分享</string>
     <string name="entry_menu_share">分享</string>
     <string name="entry_menu_share_qr">二维码分享</string>
@@ -564,4 +564,43 @@
     <string name="overlay_pill_success">读取成功</string>
     <string name="overlay_pill_restricted">跳转受限</string>
     <string name="overlay_pill_error">读取失败</string>
+
+    <!-- 应用锁、撤销与备份提醒 -->
+    <string name="app_lock_title">保险库已锁定</string>
+    <string name="app_lock_subtitle">输入 PIN 以解锁 TOTPull</string>
+    <string name="app_lock_unlock">解锁</string>
+    <string name="app_lock_wrong_pin">PIN 不正确</string>
+    <string name="app_lock_use_pin">使用 PIN</string>
+    <string name="app_lock_biometric_title">使用生物识别解锁</string>
+    <string name="app_lock_biometric_subtitle">验证身份后打开保险库</string>
+    <string name="app_lock_backspace">删除一位</string>
+    <string name="app_lock_setup_title">设置 PIN</string>
+    <string name="app_lock_confirm_title">确认 PIN</string>
+    <string name="app_lock_enter_current">输入当前 PIN</string>
+    <string name="app_lock_pin_hint">请使用 4 到 8 位数字</string>
+    <string name="app_lock_pin_invalid">PIN 必须为 4 到 8 位数字</string>
+    <string name="app_lock_pin_mismatch">两次输入的 PIN 不一致</string>
+    <string name="app_lock_continue">继续</string>
+    <string name="settings_app_lock">应用锁</string>
+    <string name="settings_app_lock_hint">显示保险库验证码前需要输入 PIN。</string>
+    <string name="settings_app_lock_change_pin">更改 PIN</string>
+    <string name="settings_app_lock_biometric">生物识别解锁</string>
+    <string name="settings_app_lock_biometric_hint">设备支持时可用指纹或面容解锁。</string>
+    <string name="settings_app_lock_timeout">自动锁定</string>
+    <string name="settings_app_lock_timeout_immediate">立即</string>
+    <string name="settings_app_lock_timeout_30s">30 秒后</string>
+    <string name="settings_app_lock_timeout_60s">1 分钟后</string>
+    <string name="settings_app_lock_timeout_300s">5 分钟后</string>
+    <string name="undo_action">撤销</string>
+    <string name="undo_deleted_one">已删除条目</string>
+    <string name="undo_deleted_many">已删除 %1$d 条</string>
+    <string name="undo_hotp">HOTP 计数已增加</string>
+    <string name="backup_last_label">上次加密备份</string>
+    <string name="backup_last_never">从未备份</string>
+    <string name="backup_reminder_title">请备份此保险库</string>
+    <string name="backup_reminder_never">尚未保存过加密备份。</string>
+    <string name="backup_reminder_stale">上次加密备份已超过 30 天。</string>
+    <string name="backup_reminder_action">立即备份</string>
+    <string name="backup_reminder_dismiss">7 天内不再提醒</string>
+    <string name="import_skipped_unsupported">已跳过 %1$d 条不支持的 Yandex / mOTP 条目</string>
 </resources>

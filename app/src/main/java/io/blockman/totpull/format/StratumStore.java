@@ -87,6 +87,12 @@ public final class StratumStore {
         try {
             rows = sql.rawQuery("SELECT * FROM " + TABLE_AUTHENTICATOR, null);
             while (rows.moveToNext()) {
+                int typeIdx = rows.getColumnIndex("type");
+                int type = typeIdx >= 0 && !rows.isNull(typeIdx) ? rows.getInt(typeIdx) : TYPE_TOTP;
+                if (type == TYPE_MOBILE_OTP || type == TYPE_YANDEX) {
+                    result.warnings.add(AppStrings.get(R.string.warn_skip_unsupported_type));
+                    continue;
+                }
                 TotpEntry entry = fromAuthenticatorRow(rows, secretToGroup,
                         sourcePackage, sourceLabel);
                 if (entry != null) {
