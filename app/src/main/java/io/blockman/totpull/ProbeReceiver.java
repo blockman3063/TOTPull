@@ -11,12 +11,15 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.util.Base64;
 import android.util.Log;
 
 import androidx.core.content.ContextCompat;
 
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -37,6 +40,8 @@ public class ProbeReceiver extends BroadcastReceiver {
     private static final String TAG = "ProbeReceiver";
 
     public static final String ACTION_RESULT = "io.blockman.totpull.action.RESULT";
+    /** Waiting/reading heartbeat from the scoped app; same token rules as {@link #ACTION_RESULT}. */
+    public static final String ACTION_SYNC = "io.blockman.totpull.action.SYNC";
     /** Sent by the module the moment it can answer, because we cannot reliably ask it ourselves. */
     public static final String ACTION_READY = "io.blockman.totpull.action.READY";
     /** Sent to the module to ask for the seed. */
@@ -48,6 +53,7 @@ public class ProbeReceiver extends BroadcastReceiver {
      */
     public static final String ACTION_ROUND_DONE = "io.blockman.totpull.action.ROUND_DONE";
     public static final String EXTRA_ROUND_ID = "round_id";
+    public static final String EXTRA_ROUND_TOKEN = "round_token";
     public static final String EXTRA_LOCALE = "app_locale";
 
     /** Binder-safe UTF-8 cap for attaching a success payload to the return Intent. */
@@ -64,9 +70,13 @@ public class ProbeReceiver extends BroadcastReceiver {
      * the import manager. Nothing touches the vault until the user ticks entries and confirms.
      */
     static final String KEY_INCOMING = "incoming_entries";
+    static final String KEY_INCOMING_AT = "incoming_at";
+    static final String KEY_INCOMING_KEY = "incoming_fallback_key";
     /** Wall-clock millis when the user started a round, 0 when idle. */
     static final String KEY_PENDING_SINCE = "pending_since";
     static final String KEY_ACTIVE_ROUND_ID = "active_round_id";
+    static final String KEY_PENDING_PACKAGE = "pending_package";
+    static final String KEY_ROUND_TOKEN = "round_token";
     static final String KEY_CONSUMED_ROUND_ID = "consumed_round_id";
     static final String KEY_SYNC_PHASE = "sync_phase";
     static final String KEY_SYNC_DETAIL = "sync_detail";
@@ -133,14 +143,23 @@ public class ProbeReceiver extends BroadcastReceiver {
             onModuleReady(context, intent);
             return;
         }
+        if (HotReloadManager.ACTION_HOT_RELOAD_ACK.equals(intent.getAction())) {
+            onHotReloadAck(context, intent);
+            return;
+        }
+        if (ACTION_SYNC.equals(intent.getAction())) {
+            if (!acceptArmedAnswer(context, intent)) {
+                return;
+            }
+            handleFailure(context, asWaitingSync(intent));
+            return;
+        }
         if (!ACTION_RESULT.equals(intent.getAction())) {
             return;
         }
         Log.i(TAG, "answer received, ok=" + intent.getBooleanExtra("ok", false)
                 + " from=" + intent.getStringExtra("source_package"));
-        String claimed = intent.getStringExtra("source_package");
-        if (!isSupported(claimed)) {
-            Log.w(TAG, "ignored answer claiming source " + claimed);
+        if (!acceptArmedAnswer(context, intent)) {
             return;
         }
 
@@ -159,8 +178,7 @@ public class ProbeReceiver extends BroadcastReceiver {
         if (context == null || intent == null || !intent.getBooleanExtra("ok", false)) {
             return false;
         }
-        String claimed = intent.getStringExtra("source_package");
-        if (!isSupported(claimed)) {
+        if (!acceptArmedAnswer(context, intent)) {
             return false;
         }
         if (intent.getStringExtra("entries") == null && intent.getStringExtra("otpauth") == null) {
@@ -315,21 +333,18 @@ public class ProbeReceiver extends BroadcastReceiver {
      */
     private void onModuleReady(Context context, Intent intent) {
         String claimed = intent.getStringExtra("source_package");
-        if (!isSupported(claimed)) {
+        if (!acceptReadyOrAck(context, claimed)) {
             return;
         }
         long since = pendingSince(context);
-        if (since <= 0 || System.currentTimeMillis() - since > ROUND_TTL_MS) {
-            long lastSync = lastSyncAt(context);
-            if (since <= 0 || System.currentTimeMillis()
-                    - ProbeResultGate.lastActivity(since, lastSync) > ROUND_TTL_MS) {
-                return;
-            }
-        }
         try {
             Intent probe = new Intent(ACTION_PROBE);
             probe.setPackage(claimed);
             probe.putExtra(EXTRA_ROUND_ID, since);
+            String token = pendingRoundToken(context);
+            if (token != null && !token.isEmpty()) {
+                probe.putExtra(EXTRA_ROUND_TOKEN, token);
+            }
             probe.putExtra(EXTRA_LOCALE, LocaleHelper.current(context));
             context.sendBroadcast(probe);
             Log.i(TAG, "module is up in " + claimed + ", asked for the seed");
@@ -338,13 +353,130 @@ public class ProbeReceiver extends BroadcastReceiver {
         }
     }
 
-    private static boolean isSupported(String claimed) {
+    private void onHotReloadAck(Context context, Intent intent) {
+        String claimed = intent.getStringExtra("source_package");
+        if (!isSupported(claimed)) {
+            return;
+        }
+        String pendingPackage = pendingPackage(context);
+        if (pendingPackage != null && !pendingPackage.isEmpty()
+                && !pendingPackage.equals(claimed)
+                && (pendingSince(context) > 0L || activeRoundId(context) > 0L)) {
+            return;
+        }
+    }
+
+    /**
+     * {@code ACTION_RESULT} / {@code ACTION_SYNC} / direct bring-back: source must be a known
+     * scoped package, a round must be armed, and {@code round_token} must match.
+     */
+    static boolean acceptArmedAnswer(Context context, Intent intent) {
+        if (context == null || intent == null) {
+            return false;
+        }
+        String claimed = intent.getStringExtra("source_package");
+        if (!isSupported(claimed)) {
+            Log.w(TAG, "ignored answer claiming source " + claimed);
+            return false;
+        }
+        String pendingPackage = pendingPackage(context);
+        if (pendingPackage != null && !pendingPackage.isEmpty()
+                && !pendingPackage.equals(claimed)) {
+            Log.w(TAG, "ignored answer from unexpected package " + claimed);
+            return false;
+        }
+        long pending = pendingSince(context);
+        long active = activeRoundId(context);
+        long consumed = consumedRoundId(context);
+        boolean armed = pending > 0L || active > 0L;
+        // Duplicate success can arrive after finishAcceptedRound cleared pending; keep the
+        // token until the next markPending so the deferred broadcast still authenticates.
+        boolean duplicateWindow = !armed && consumed > 0L;
+        if (!armed && !duplicateWindow) {
+            Log.i(TAG, "ignored answer, no armed round");
+            return false;
+        }
+        String expected = pendingRoundToken(context);
+        String offered = intent.getStringExtra(EXTRA_ROUND_TOKEN);
+        if (!roundTokenAccepted(true, expected, offered)) {
+            Log.w(TAG, "ignored answer with missing or wrong round token");
+            return false;
+        }
+        if (duplicateWindow) {
+            long roundId = intent.getLongExtra(EXTRA_ROUND_ID, 0L);
+            if (roundId != 0L && roundId != consumed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Unit-testable token gate. {@code armed} is false when no round is pending/active.
+     */
+    static boolean roundTokenAccepted(boolean armed, String expected, String offered) {
+        if (!armed) {
+            return false;
+        }
+        if (expected == null || expected.isEmpty() || offered == null || offered.isEmpty()) {
+            return false;
+        }
+        return constantTimeEquals(expected, offered);
+    }
+
+    static boolean constantTimeEquals(String left, String right) {
+        if (left == null || right == null) {
+            return false;
+        }
+        byte[] a = left.getBytes(StandardCharsets.UTF_8);
+        byte[] b = right.getBytes(StandardCharsets.UTF_8);
+        return MessageDigest.isEqual(a, b);
+    }
+
+    /** {@code ACTION_READY} / hot-reload ACK: known scoped package plus pending/active round. */
+    static boolean acceptReadyOrAck(Context context, String claimed) {
+        if (!isSupported(claimed)) {
+            return false;
+        }
+        long since = pendingSince(context);
+        long active = activeRoundId(context);
+        if (since <= 0L && active <= 0L) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if (since > 0L && now - since > ROUND_TTL_MS) {
+            long lastSync = lastSyncAt(context);
+            if (now - ProbeResultGate.lastActivity(since, lastSync) > ROUND_TTL_MS) {
+                return false;
+            }
+        }
+        String pendingPackage = pendingPackage(context);
+        return pendingPackage == null || pendingPackage.isEmpty()
+                || pendingPackage.equals(claimed);
+    }
+
+    private static Intent asWaitingSync(Intent intent) {
+        Intent copy = new Intent(intent);
+        copy.putExtra("ok", false);
+        copy.putExtra("waiting", true);
+        if (copy.getStringExtra("phase") == null) {
+            copy.putExtra("phase", "waiting");
+        }
+        return copy;
+    }
+
+    static boolean isSupported(String claimed) {
         for (String source : SOURCES) {
             if (source.equals(claimed)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Package-visible copy of {@link #SOURCES} for the target-list parity test. */
+    public static String[] sources() {
+        return SOURCES.clone();
     }
 
     // ------------------------------------------------------------------ state
@@ -354,22 +486,39 @@ public class ProbeReceiver extends BroadcastReceiver {
     }
 
     public static void markPending(Context context) {
-        // commit() rather than apply(): the caller is about to send us into the background, and
-        // ColorOS freezes the process within a second or so. An apply() queued on the background
-        // writer thread dies with the freeze and the round would look like it never started.
+        markPending(context, null);
+    }
+
+    /**
+     * Arms a round and returns the {@code round_token} that {@link ProbeRound#arm} must publish.
+     *
+     * <p>commit() rather than apply(): the caller is about to send us into the background, and
+     * ColorOS freezes the process within a second or so. An apply() queued on the background
+     * writer thread dies with the freeze and the round would look like it never started.
+     */
+    public static String markPending(Context context, String packageName) {
         long now = System.currentTimeMillis();
-        prefs(context).edit()
+        String token = ProbeRound.newRoundToken();
+        SharedPreferences.Editor editor = prefs(context).edit()
                 .putLong(KEY_PENDING_SINCE, now)
                 .putLong(KEY_ACTIVE_ROUND_ID, now)
+                .putString(KEY_ROUND_TOKEN, token)
                 .remove(KEY_CONSUMED_ROUND_ID)
                 .remove(KEY_REPORT)
                 .remove(KEY_INCOMING)
+                .remove(KEY_INCOMING_AT)
                 .remove(KEY_SYNC_PHASE)
                 .remove(KEY_SYNC_DETAIL)
                 .remove(KEY_SYNC_AT)
                 .remove(KEY_SYNC_PACKAGE)
-                .remove(KEY_SYNC_LABEL)
-                .commit();
+                .remove(KEY_SYNC_LABEL);
+        if (packageName != null && !packageName.isEmpty()) {
+            editor.putString(KEY_PENDING_PACKAGE, packageName);
+        } else {
+            editor.remove(KEY_PENDING_PACKAGE);
+        }
+        editor.commit();
+        return token;
     }
 
     public static void clearPending(Context context) {
@@ -387,6 +536,15 @@ public class ProbeReceiver extends BroadcastReceiver {
 
     public static long pendingSince(Context context) {
         return prefs(context).getLong(KEY_PENDING_SINCE, 0L);
+    }
+
+    public static String pendingRoundToken(Context context) {
+        String token = prefs(context).getString(KEY_ROUND_TOKEN, "");
+        return token == null ? "" : token;
+    }
+
+    static String pendingPackage(Context context) {
+        return prefs(context).getString(KEY_PENDING_PACKAGE, "");
     }
 
     public static long activeRoundId(Context context) {
@@ -441,7 +599,7 @@ public class ProbeReceiver extends BroadcastReceiver {
     // ------------------------------------------------------------------ incoming buffer
 
     private static boolean hasIncoming(Context context) {
-        return prefs(context).getString(KEY_INCOMING, null) != null;
+        return readIncomingRaw(context) != null;
     }
 
     /** Stashes the entries of a finished round until the user confirms them in the manager. */
@@ -458,8 +616,12 @@ public class ProbeReceiver extends BroadcastReceiver {
                         ? "" : entry.sourceLabel);
                 array.put(item);
             }
+            long now = System.currentTimeMillis();
+            String sealed = IncomingBuffer.seal(array.toString(), incomingKey(context), now);
             boolean written = prefs(context).edit()
-                    .putString(KEY_INCOMING, array.toString()).commit();
+                    .putString(KEY_INCOMING, sealed)
+                    .putLong(KEY_INCOMING_AT, now)
+                    .commit();
             Log.i(TAG, "incoming buffered=" + written + " count=" + entries.size());
         } catch (Throwable t) {
             Log.w(TAG, "buffer write failed", t);
@@ -469,14 +631,14 @@ public class ProbeReceiver extends BroadcastReceiver {
     /**
      * Returns the buffered entries of the last round and consumes them. Null when nothing is
      * waiting; an empty list means the buffer existed but nothing in it survived parsing.
+     * The prefs keys are wiped before parsing so plaintext URIs never linger after the read.
      */
     public static List<TotpEntry> takeIncoming(Context context) {
-        SharedPreferences p = prefs(context);
-        String raw = p.getString(KEY_INCOMING, null);
+        String raw = readIncomingRaw(context);
+        wipeIncoming(context);
         if (raw == null) {
             return null;
         }
-        p.edit().remove(KEY_INCOMING).commit();
         List<TotpEntry> out = new ArrayList<>();
         try {
             org.json.JSONArray array = new org.json.JSONArray(raw);
@@ -498,6 +660,55 @@ public class ProbeReceiver extends BroadcastReceiver {
             Log.w(TAG, "buffer read failed", t);
         }
         return out;
+    }
+
+    private static String readIncomingRaw(Context context) {
+        SharedPreferences p = prefs(context);
+        String stored = p.getString(KEY_INCOMING, null);
+        if (stored == null) {
+            return null;
+        }
+        long storedAt = p.getLong(KEY_INCOMING_AT, 0L);
+        long now = System.currentTimeMillis();
+        if (IncomingBuffer.expired(storedAt, now)) {
+            wipeIncoming(context);
+            return null;
+        }
+        String opened = IncomingBuffer.open(stored, incomingKey(context), now);
+        if (opened == null) {
+            wipeIncoming(context);
+            return null;
+        }
+        return opened;
+    }
+
+    private static void wipeIncoming(Context context) {
+        prefs(context).edit()
+                .remove(KEY_INCOMING)
+                .remove(KEY_INCOMING_AT)
+                .commit();
+    }
+
+    /**
+     * AES key for the incoming buffer. AndroidKeyStore keys are not extractable, so a random
+     * key in private prefs is the unit-testable fallback that still AES-GCM seals the blob.
+     */
+    static byte[] incomingKey(Context context) {
+        SharedPreferences p = prefs(context);
+        String stored = p.getString(KEY_INCOMING_KEY, null);
+        if (stored != null && !stored.isEmpty()) {
+            try {
+                byte[] decoded = Base64.decode(stored, Base64.DEFAULT);
+                if (IncomingBuffer.usableKey(decoded)) {
+                    return decoded;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        byte[] fresh = new byte[16];
+        new java.security.SecureRandom().nextBytes(fresh);
+        p.edit().putString(KEY_INCOMING_KEY, Base64.encodeToString(fresh, Base64.NO_WRAP)).commit();
+        return fresh;
     }
 
     private static void writeSyncStatus(Context context, Intent intent, String phase) {

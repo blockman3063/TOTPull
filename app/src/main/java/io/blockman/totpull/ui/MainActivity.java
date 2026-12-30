@@ -148,6 +148,15 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             new ExtractTarget(STRATUM_PACKAGE, "Stratum", ExtractTargetCategory.EXPORTABLE),
     };
 
+    /** Package names of {@link #EXTRACT_TARGETS}, for the target-list parity unit test. */
+    public static String[] extractTargetPackages() {
+        String[] out = new String[EXTRACT_TARGETS.length];
+        for (int i = 0; i < EXTRACT_TARGETS.length; i++) {
+            out[i] = EXTRACT_TARGETS[i].packageName;
+        }
+        return out;
+    }
+
     static final class ExtractTarget {
         final String packageName;
         final String label;
@@ -2204,10 +2213,13 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 runOnUiThread(() -> {
                     if (body != null && applySnapshot(target, body)) {
                         setModuleReady(Boolean.TRUE);
+                        if (Capabilities.hasRoot(this)) {
+                            new Thread(() -> Capabilities.deleteSnapshot(target.packageName)).start();
+                        }
                         refreshInfo();
                         return;
                     }
-                    setModuleReady(Boolean.FALSE);
+                    // Missing or unreadable snapshot only means fall back to broadcast this round.
                     refreshInfo();
                     probeViaBroadcast(target);
                 });
@@ -2537,6 +2549,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             }
             List<TotpEntry> entries = null;
             String error = null;
+            File copiedDb = null;
             try {
                 if (FreeOtpStore.isFreeOtpPackage(target.packageName)) {
                     String xml = Capabilities.readFreeOtpTokens(target.packageName);
@@ -2546,8 +2559,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     }
                     if ((entries == null || entries.isEmpty())
                             && FREEOTP_PLUS_PACKAGE.equals(target.packageName)) {
-                        File db = Capabilities.copyFreeOtpPlusDatabase(this);
-                        entries = db == null ? null : readFreeOtpPlusAccounts(db,
+                        copiedDb = Capabilities.copyFreeOtpPlusDatabase(this);
+                        entries = copiedDb == null ? null : readFreeOtpPlusAccounts(copiedDb,
                                 target.packageName, target.label(this));
                     }
                     if (entries == null) {
@@ -2555,8 +2568,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                                 target.label(this), Capabilities.lastDiagnostic);
                     }
                 } else if (TWOFAS_PACKAGE.equals(target.packageName)) {
-                    File db = Capabilities.copyTwoFasDatabase(this);
-                    entries = db == null ? null : readTwoFasAccounts(db);
+                    copiedDb = Capabilities.copyTwoFasDatabase(this);
+                    entries = copiedDb == null ? null : readTwoFasAccounts(copiedDb);
                     if (entries == null) {
                         error = getString(R.string.app_data_unreadable,
                                 target.label(this), Capabilities.lastDiagnostic);
@@ -2581,14 +2594,14 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                         entries = AndOtpStore.parse(json);
                     }
                 } else if (STRATUM_PACKAGE.equals(target.packageName)) {
-                    File db = Capabilities.copyStratumDatabase(this);
-                    if (db == null) {
+                    copiedDb = Capabilities.copyStratumDatabase(this);
+                    if (copiedDb == null) {
                         error = getString(R.string.app_data_unreadable,
                                 target.label(this), Capabilities.lastDiagnostic);
                     } else {
                         io.blockman.totpull.format.StratumStore.ParseResult parsed =
                                 io.blockman.totpull.format.StratumStore.parse(
-                                        db, target.packageName, target.label(this));
+                                        copiedDb, target.packageName, target.label(this));
                         if (!parsed.warnings.isEmpty()) {
                             error = parsed.warnings.get(0);
                         } else {
@@ -2596,14 +2609,14 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                         }
                     }
                 } else if (BITWARDEN_AUTH_PACKAGE.equals(target.packageName)) {
-                    File db = Capabilities.copyBitwardenAuthenticatorDatabase(this);
-                    if (db == null) {
+                    copiedDb = Capabilities.copyBitwardenAuthenticatorDatabase(this);
+                    if (copiedDb == null) {
                         error = getString(R.string.app_data_unreadable,
                                 target.label(this), Capabilities.lastDiagnostic);
                     } else {
                         io.blockman.totpull.format.BitwardenAuthStore.ParseResult parsed =
                                 io.blockman.totpull.format.BitwardenAuthStore.parse(
-                                        db, target.packageName, target.label(this));
+                                        copiedDb, target.packageName, target.label(this));
                         if (!parsed.warnings.isEmpty()) {
                             error = parsed.warnings.get(0);
                         } else {
@@ -2614,6 +2627,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             } catch (Exception e) {
                 error = getString(R.string.app_data_unreadable,
                         target.label(this), String.valueOf(e.getMessage()));
+            } finally {
+                Capabilities.deleteCopiedDatabase(copiedDb);
             }
             final List<TotpEntry> parsed = entries;
             final String failure = error;
@@ -2786,13 +2801,20 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                         : getString(R.string.root_needed_azure)));
                 return;
             }
-            File db = Capabilities.copyAzureDatabase(this);
-            org.json.JSONArray uris = db == null ? null : readAzureAccounts(db);
+            File db = null;
+            org.json.JSONArray uris = null;
+            try {
+                db = Capabilities.copyAzureDatabase(this);
+                uris = db == null ? null : readAzureAccounts(db);
+            } finally {
+                Capabilities.deleteCopiedDatabase(db);
+            }
+            final org.json.JSONArray parsed = uris;
             runOnUiThread(() -> {
-                if (uris == null || uris.length() == 0) {
+                if (parsed == null || parsed.length() == 0) {
                     toast(getString(R.string.azure_db_unreadable, Capabilities.lastDiagnostic));
                 } else {
-                    applySnapshotBatch(target, uris);
+                    applySnapshotBatch(target, parsed);
                 }
             });
         }).start();
@@ -2953,7 +2975,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
      */
     private void probeViaBroadcast(ExtractTarget target) {
         _pendingProbe = target;
-        ProbeReceiver.markPending(this);
+        ProbeReceiver.markPending(this, target.packageName);
         _lastProbePackage = target.packageName;
         _lastProbeRoundId = ProbeReceiver.pendingSince(this);
 
@@ -2979,7 +3001,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 long since = _lastProbeRoundId != 0L
                         ? _lastProbeRoundId : ProbeReceiver.pendingSince(this);
                 ProbeRound.arm(HookStatus.SERVICE, target.packageName, since,
-                        io.blockman.totpull.LocaleHelper.current(this));
+                        io.blockman.totpull.LocaleHelper.current(this),
+                        ProbeReceiver.pendingRoundToken(this));
                 // If the target process is already hooked with an older module generation,
                 // prefer an in-place libxposed API 102 hot reload over killing the process.
                 boolean hotReloaded = HotReloadManager.hotReloadTargetIfStale(
@@ -3077,6 +3100,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 ? _lastProbeRoundId : ProbeReceiver.pendingSince(this);
         if (roundId != 0L) {
             probe.putExtra(ProbeReceiver.EXTRA_ROUND_ID, roundId);
+        }
+        String roundToken = ProbeReceiver.pendingRoundToken(this);
+        if (roundToken != null && !roundToken.isEmpty()) {
+            probe.putExtra(ProbeReceiver.EXTRA_ROUND_TOKEN, roundToken);
         }
         probe.putExtra(ProbeReceiver.EXTRA_LOCALE, io.blockman.totpull.LocaleHelper.current(this));
         sendBroadcast(probe);

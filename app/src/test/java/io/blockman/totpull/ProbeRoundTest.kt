@@ -78,6 +78,18 @@ class ProbeRoundTest {
         assertEquals("", ProbeRound.localeTag(mapPrefs(mapOf(ProbeRound.KEY_LOCALE to ""))))
     }
 
+    @Test
+    fun `round token is 128-bit hex and readable from remote prefs`() {
+        val token = ProbeRound.newRoundToken()
+        assertEquals(32, token.length)
+        assertTrue(token.matches(Regex("[0-9a-f]{32}")))
+        assertEquals("", ProbeRound.roundToken(null))
+        assertEquals(
+            token,
+            ProbeRound.roundToken(mapPrefs(mapOf(ProbeRound.KEY_ROUND_TOKEN to token)))
+        )
+    }
+
     private fun mapPrefs(values: Map<String, Any?>): SharedPreferences = object : SharedPreferences {
         override fun getAll(): MutableMap<String, *> = values.toMutableMap()
         override fun getString(key: String?, defValue: String?): String? =

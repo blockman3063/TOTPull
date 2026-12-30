@@ -88,6 +88,7 @@ public final class HookCore {
     /** Sent by TOTPull once it is back in the foreground and has consumed or cancelled the round. */
     private static final String ACTION_ROUND_DONE = "io.blockman.totpull.action.ROUND_DONE";
     static final String EXTRA_ROUND_ID = "round_id";
+    static final String EXTRA_ROUND_TOKEN = "round_token";
     static final String EXTRA_LOCALE = "app_locale";
     private static final String ACTION_HOT_RELOAD = HotReloadManager.ACTION_HOT_RELOAD;
 
@@ -130,6 +131,8 @@ public final class HookCore {
     private static BroadcastReceiver _probeReceiver;
     private static Application.ActivityLifecycleCallbacks _activityCallbacks;
     private static volatile long _lastProbeReceivedAt;
+    /** Token from remote prefs or the latest {@code ACTION_PROBE} extra. */
+    private static volatile String _roundToken = "";
     private static volatile long _broughtBackRound;
     private static final long _processStartedAt = System.currentTimeMillis();
     private static volatile boolean _twoFasDbEncrypted;
@@ -948,6 +951,7 @@ public final class HookCore {
                             _lastProbeReceivedAt = roundId;
                         }
                         refreshLocale(intent);
+                        rememberRoundToken(intent);
                         TargetStatusOverlay.showReading(context, _label, roundId);
                         handleProbe(context);
                     } else if (ACTION_ROUND_DONE.equals(action)) {
@@ -1174,6 +1178,7 @@ public final class HookCore {
             ready.setPackage(SELF_PACKAGE);
             ready.putExtra("source_package", _package);
             ready.putExtra("source_label", _label);
+            attachRoundAuth(ready, activeRoundId());
             context.sendBroadcast(ready);
             log("announced readiness");
         } catch (Throwable t) {
@@ -2231,9 +2236,7 @@ public final class HookCore {
             out.putExtra("source_package", _package);
             out.putExtra("source_label", _label);
             long roundId = activeRoundId();
-            if (roundId != 0L) {
-                out.putExtra(EXTRA_ROUND_ID, roundId);
-            }
+            attachRoundAuth(out, roundId);
             rememberSuccessPayload(roundId, uris.toString(), null, null, null);
             context.sendBroadcast(out);
             log("sent " + uris.length() + " accounts");
@@ -2414,9 +2417,7 @@ public final class HookCore {
             Intent out = new Intent(ACTION_RESULT);
             out.setPackage(SELF_PACKAGE);
             out.putExtra("ok", ok);
-            if (roundId != 0L) {
-                out.putExtra(EXTRA_ROUND_ID, roundId);
-            }
+            attachRoundAuth(out, roundId);
             if (otpauth != null) {
                 out.putExtra("otpauth", otpauth);
             }
@@ -2472,9 +2473,7 @@ public final class HookCore {
         out.putExtra("ok", false);
         out.putExtra("waiting", true);
         out.putExtra("phase", phase == null ? "waiting" : phase);
-        if (roundId != 0L) {
-            out.putExtra(EXTRA_ROUND_ID, roundId);
-        }
+        attachRoundAuth(out, roundId);
         if (error != null) {
             out.putExtra("error", error);
         }
@@ -2564,9 +2563,7 @@ public final class HookCore {
             back.putExtra("source_package", _package);
             back.putExtra("source_label", _label);
             long id = roundId != 0L ? roundId : _lastSuccessRoundId;
-            if (id != 0L) {
-                back.putExtra(EXTRA_ROUND_ID, id);
-            }
+            attachRoundAuth(back, id);
             if (entries != null && !entries.isEmpty()) {
                 back.putExtra("entries", entries);
             }
@@ -2595,6 +2592,39 @@ public final class HookCore {
             return received;
         }
         return 0L;
+    }
+
+    private static void rememberRoundToken(Intent intent) {
+        String extra = intent == null ? null : intent.getStringExtra(EXTRA_ROUND_TOKEN);
+        if (extra != null && !extra.isEmpty()) {
+            _roundToken = extra;
+            return;
+        }
+        String remote = ProbeRound.roundToken(_roundPrefs);
+        if (remote != null && !remote.isEmpty()) {
+            _roundToken = remote;
+        }
+    }
+
+    private static String currentRoundToken() {
+        String remote = ProbeRound.roundToken(_roundPrefs);
+        if (remote != null && !remote.isEmpty()) {
+            return remote;
+        }
+        return _roundToken == null ? "" : _roundToken;
+    }
+
+    private static void attachRoundAuth(Intent intent, long roundId) {
+        if (intent == null) {
+            return;
+        }
+        if (roundId != 0L) {
+            intent.putExtra(EXTRA_ROUND_ID, roundId);
+        }
+        String token = currentRoundToken();
+        if (token != null && !token.isEmpty()) {
+            intent.putExtra(EXTRA_ROUND_TOKEN, token);
+        }
     }
 
     /**
@@ -2629,6 +2659,7 @@ public final class HookCore {
             return;
         }
         refreshLocaleFromPrefs();
+        rememberRoundToken(null);
         _answeredRound = 0L;
         _lastFinishedRound = 0L;
         _lastDoneRound = 0L;

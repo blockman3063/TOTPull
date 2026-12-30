@@ -4,6 +4,7 @@ import android.content.SharedPreferences;
 import android.os.Process;
 import android.util.Log;
 
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,7 +28,11 @@ public final class ProbeRound {
     private static final String KEY_PACKAGE = "package";
     private static final String KEY_SINCE = "since";
     private static final String KEY_HEARTBEAT = "heartbeat";
+    /** 128-bit hex token published with the armed round; hooked apps echo it on answers. */
+    static final String KEY_ROUND_TOKEN = "round_token";
     static final String KEY_LOCALE = "locale";
+    /** 16 bytes = 128-bit token, hex-encoded to 32 characters. */
+    static final int ROUND_TOKEN_BYTES = 16;
 
     /** How long an opened round may still be answered. Heartbeats extend this window. */
     public static final long TTL_MS = 180_000L;
@@ -101,15 +106,28 @@ public final class ProbeRound {
      */
     public static void arm(
             XposedService service, String packageName, long since, String localeTag) {
+        arm(service, packageName, since, localeTag, null);
+    }
+
+    /**
+     * Publishes the round, locale, and {@code round_token}. When {@code roundToken} is empty a
+     * fresh 128-bit token is generated so the module can echo it even if the vault omitted one.
+     */
+    public static void arm(
+            XposedService service, String packageName, long since, String localeTag,
+            String roundToken) {
         if (service == null) {
             return;
         }
         long stamp = since > 0L ? since : System.currentTimeMillis();
+        String token = (roundToken == null || roundToken.isEmpty())
+                ? newRoundToken() : roundToken;
         try {
             SharedPreferences.Editor editor = service.getRemotePreferences(GROUP).edit()
                     .putString(KEY_PACKAGE, packageName)
                     .putLong(KEY_SINCE, stamp)
-                    .putLong(KEY_HEARTBEAT, stamp);
+                    .putLong(KEY_HEARTBEAT, stamp)
+                    .putString(KEY_ROUND_TOKEN, token);
             if (localeTag != null) {
                 editor.putString(KEY_LOCALE, normalizeLocaleTag(localeTag));
             }
@@ -118,6 +136,17 @@ public final class ProbeRound {
         } catch (Throwable t) {
             Log.w(TAG, "arm failed", t);
         }
+    }
+
+    /** Cryptographically random 128-bit hex token for one import round. */
+    public static String newRoundToken() {
+        byte[] raw = new byte[ROUND_TOKEN_BYTES];
+        new SecureRandom().nextBytes(raw);
+        StringBuilder hex = new StringBuilder(raw.length * 2);
+        for (byte b : raw) {
+            hex.append(String.format("%02x", b & 0xff));
+        }
+        return hex.toString();
     }
 
     /** Publishes TOTPull's per-app language override so scoped-app overlays match immediately. */
@@ -146,7 +175,8 @@ public final class ProbeRound {
         }
         try {
             service.getRemotePreferences(GROUP).edit()
-                    .remove(KEY_PACKAGE).remove(KEY_SINCE).remove(KEY_HEARTBEAT).commit();
+                    .remove(KEY_PACKAGE).remove(KEY_SINCE).remove(KEY_HEARTBEAT)
+                    .remove(KEY_ROUND_TOKEN).commit();
         } catch (Throwable t) {
             Log.w(TAG, "disarm failed", t);
         }
@@ -228,6 +258,19 @@ public final class ProbeRound {
                     System.currentTimeMillis()) ? since : 0L;
         } catch (Throwable t) {
             return 0L;
+        }
+    }
+
+    /** Round token published with the open round, or empty when none is armed. */
+    static String roundToken(SharedPreferences remote) {
+        if (remote == null) {
+            return "";
+        }
+        try {
+            String token = remote.getString(KEY_ROUND_TOKEN, "");
+            return token == null ? "" : token;
+        } catch (Throwable t) {
+            return "";
         }
     }
 

@@ -2,6 +2,7 @@ package io.blockman.totpull;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -54,6 +55,9 @@ public final class Capabilities {
 
     /** Snapshot the module leaves behind inside the source app's private directory. */
     public static final String SNAPSHOT_NAME = ".totp_snapshot";
+    /** Plaintext snapshots older than this are rejected by the root fast path. */
+    public static final long SNAPSHOT_TTL_MS = 10 * 60 * 1000L;
+    private static final int PER_USER_RANGE = 100_000;
 
     public static final int ROOT_UNKNOWN = -1;
     public static final int ROOT_DENIED = 0;
@@ -228,15 +232,78 @@ public final class Capabilities {
     }
 
     /**
-     * Prefixes under which the snapshot may be reachable.
+     * Prefixes under which the snapshot may be reachable for {@code uid}.
      *
      * <p>{@code /data/data} is a symlink to {@code /data/user/0}. A root shell handed out to an
      * app can land in a mount namespace where that symlink is not present, which shows up as a
      * confusing "No such file or directory" even though the file is right there from adb.
+     * Secondary users and work profiles live under {@code /data/user/<userId>/}.
      */
-    private static final String[] DATA_PREFIXES = {
-            "/data/user/0/", "/data/data/",
-    };
+    static String[] dataPrefixesForUid(int uid) {
+        int userId = uid / PER_USER_RANGE;
+        if (userId < 0) {
+            userId = 0;
+        }
+        if (userId == 0) {
+            return new String[] {"/data/user/0/", "/data/data/"};
+        }
+        return new String[] {"/data/user/" + userId + "/"};
+    }
+
+    static String[] dataPrefixes() {
+        int uid;
+        try {
+            uid = Process.myUid();
+        } catch (Throwable t) {
+            uid = 0;
+        }
+        return dataPrefixesForUid(uid);
+    }
+
+    /**
+     * Root copy into TOTPull's private directory: {@code chown} to our uid, directory
+     * {@code 700}, files {@code 600}. Never {@code chmod 666}.
+     */
+    static String privateCopyCommand(String srcGlob, String dstDir, int uid) {
+        return "cp -f " + srcGlob + " " + dstDir + "/ 2>/dev/null; "
+                + "chown -R " + uid + ":" + uid + " " + dstDir + " 2>/dev/null; "
+                + "chmod 700 " + dstDir + " 2>/dev/null; "
+                + "chmod 600 " + dstDir + "/* 2>/dev/null";
+    }
+
+    static int currentUid() {
+        try {
+            return Process.myUid();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /**
+     * True when {@code body} is a snapshot created within {@link #SNAPSHOT_TTL_MS}.
+     * Prefers JSON {@code ts}; falls back to {@code fileMtimeMs} when the body has no timestamp.
+     */
+    static boolean snapshotFresh(String body, long fileMtimeMs, long now) {
+        long created = snapshotCreatedAt(body, fileMtimeMs);
+        if (created <= 0L || now < created) {
+            return false;
+        }
+        return now - created <= SNAPSHOT_TTL_MS;
+    }
+
+    static long snapshotCreatedAt(String body, long fileMtimeMs) {
+        if (body != null) {
+            try {
+                org.json.JSONObject json = new org.json.JSONObject(body);
+                long ts = json.optLong("ts", 0L);
+                if (ts > 0L) {
+                    return ts;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return fileMtimeMs;
+    }
 
     /**
      * Reads the module's snapshot straight out of the source app's private storage. Returns null
@@ -244,7 +311,7 @@ public final class Capabilities {
      */
     public static String readSnapshot(Context context, String packageName) {
         StringBuilder attempts = new StringBuilder();
-        for (String prefix : DATA_PREFIXES) {
+        for (String prefix : dataPrefixes()) {
             String path = prefix + packageName + "/files/" + SNAPSHOT_NAME;
             ShellResult result = su("cat " + path, 8000);
             if (result == null) {
@@ -255,6 +322,12 @@ public final class Capabilities {
             if (result.exitCode == 0) {
                 String trimmed = result.output.trim();
                 if (!trimmed.isEmpty()) {
+                    long mtimeMs = snapshotMtimeMs(path);
+                    if (!snapshotFresh(trimmed, mtimeMs, System.currentTimeMillis())) {
+                        attempts.append(path).append(": stale snapshot\n");
+                        deleteSnapshot(packageName);
+                        continue;
+                    }
                     lastDiagnostic = "";
                     return trimmed;
                 }
@@ -266,7 +339,7 @@ public final class Capabilities {
 
     public static String readAegisVault() {
         StringBuilder attempts = new StringBuilder();
-        for (String prefix : DATA_PREFIXES) {
+        for (String prefix : dataPrefixes()) {
             String path = prefix + "com.beemdevelopment.aegis/files/aegis.json";
             ShellResult result = su("cat " + path, 8000);
             if (result == null) {
@@ -301,13 +374,12 @@ public final class Capabilities {
             return null;
         }
         StringBuilder attempts = new StringBuilder();
-        for (String prefix : DATA_PREFIXES) {
+        for (String prefix : dataPrefixes()) {
             String src = prefix + AZURE_PACKAGE + "/databases/PhoneFactor";
             String dstDir = dir.getAbsolutePath();
             // cp with a trailing * grabs PhoneFactor, -wal and -shm in one shot. Redirect stderr
             // so an absent WAL/SHM on a quiescent app does not count as a failure.
-            String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
-                    + "chmod 666 " + dstDir + "/PhoneFactor* 2>/dev/null";
+            String cmd = privateCopyCommand(src + "*", dstDir, currentUid());
             ShellResult result = su(cmd, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
@@ -341,13 +413,11 @@ public final class Capabilities {
             return null;
         }
         StringBuilder attempts = new StringBuilder();
-        for (String prefix : DATA_PREFIXES) {
+        for (String prefix : dataPrefixes()) {
             String src = prefix + FREEOTP_PLUS_PACKAGE + "/databases/"
                     + io.blockman.totpull.format.FreeOtpStore.PLUS_DATABASE;
             String dstDir = dir.getAbsolutePath();
-            String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
-                    + "chmod 666 " + dstDir + "/"
-                    + io.blockman.totpull.format.FreeOtpStore.PLUS_DATABASE + "* 2>/dev/null";
+            String cmd = privateCopyCommand(src + "*", dstDir, currentUid());
             ShellResult result = su(cmd, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
@@ -395,11 +465,10 @@ public final class Capabilities {
             return null;
         }
         StringBuilder attempts = new StringBuilder();
-        for (String prefix : DATA_PREFIXES) {
+        for (String prefix : dataPrefixes()) {
             String src = prefix + TWOFAS_PACKAGE + "/databases/database-2fas";
             String dstDir = dir.getAbsolutePath();
-            String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
-                    + "chmod 666 " + dstDir + "/database-2fas* 2>/dev/null";
+            String cmd = privateCopyCommand(src + "*", dstDir, currentUid());
             ShellResult result = su(cmd, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
@@ -429,11 +498,10 @@ public final class Capabilities {
         }
         StringBuilder attempts = new StringBuilder();
         String dbName = io.blockman.totpull.format.StratumStore.DATABASE;
-        for (String prefix : DATA_PREFIXES) {
+        for (String prefix : dataPrefixes()) {
             String src = prefix + STRATUM_PACKAGE + "/databases/" + dbName;
             String dstDir = dir.getAbsolutePath();
-            String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
-                    + "chmod 666 " + dstDir + "/" + dbName + "* 2>/dev/null";
+            String cmd = privateCopyCommand(src + "*", dstDir, currentUid());
             ShellResult result = su(cmd, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
@@ -463,11 +531,10 @@ public final class Capabilities {
         }
         StringBuilder attempts = new StringBuilder();
         String dbName = io.blockman.totpull.format.BitwardenAuthStore.DATABASE;
-        for (String prefix : DATA_PREFIXES) {
+        for (String prefix : dataPrefixes()) {
             String src = prefix + BITWARDEN_AUTH_PACKAGE + "/databases/" + dbName;
             String dstDir = dir.getAbsolutePath();
-            String cmd = "cp -f " + src + "* " + dstDir + "/ 2>/dev/null; "
-                    + "chmod 666 " + dstDir + "/" + dbName + "* 2>/dev/null";
+            String cmd = privateCopyCommand(src + "*", dstDir, currentUid());
             ShellResult result = su(cmd, 8000);
             if (result == null) {
                 lastDiagnostic = AppStrings.get(R.string.diag_su_timeout);
@@ -487,7 +554,7 @@ public final class Capabilities {
 
     private static String readPrivateFile(String packageName, String relativePath) {
         StringBuilder attempts = new StringBuilder();
-        for (String prefix : DATA_PREFIXES) {
+        for (String prefix : dataPrefixes()) {
             String path = prefix + packageName + "/" + relativePath;
             ShellResult result = su("cat " + path, 8000);
             if (result == null) {
@@ -509,6 +576,49 @@ public final class Capabilities {
 
     public static boolean snapshotExists(Context context) {
         return readSnapshot(context, RIOT_PACKAGE) != null;
+    }
+
+    /** Best-effort root delete of {@code .totp_snapshot} after a successful import. */
+    public static void deleteSnapshot(String packageName) {
+        if (packageName == null || !packageName.matches("[A-Za-z0-9_.]+")) {
+            return;
+        }
+        for (String prefix : dataPrefixes()) {
+            String path = prefix + packageName + "/files/" + SNAPSHOT_NAME;
+            su("rm -f " + path + " " + path + ".tmp", 4000);
+        }
+    }
+
+    static long snapshotMtimeMs(String path) {
+        ShellResult result = su("stat -c %Y " + path, 4000);
+        if (result == null || result.exitCode != 0) {
+            return 0L;
+        }
+        try {
+            String first = result.output.trim().split("\\s+")[0];
+            return Long.parseLong(first) * 1000L;
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    /** Deletes a root-copied temp database and its sibling WAL/SHM files. */
+    public static void deleteCopiedDatabase(File db) {
+        if (db == null) {
+            return;
+        }
+        File dir = db.getParentFile();
+        if (dir == null || !dir.isDirectory()) {
+            db.delete();
+            return;
+        }
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                child.delete();
+            }
+        }
+        dir.delete();
     }
 
     // ------------------------------------------------------------------ root shell
