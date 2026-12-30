@@ -604,4 +604,27 @@
     <string name="backup_reminder_action">Back up now</string>
     <string name="backup_reminder_dismiss">Dismiss for 7 days</string>
     <string name="import_skipped_unsupported">Skipped %1$d unsupported Yandex / mOTP entries</string>
+    <string name="settings_clipboard_clear">Clear copied codes</string>
+    <string name="settings_clipboard_clear_hint">Remove a copied OTP or secret from the clipboard after a timeout, unless you copied something else.</string>
+    <string name="settings_clipboard_clear_off">Off</string>
+    <string name="settings_clipboard_clear_30s">After 30 seconds</string>
+    <string name="settings_clipboard_clear_60s">After 60 seconds</string>
+    <string name="action_pin_selected">Pin or unpin selected</string>
+    <string name="dedup_confirm_message_keepers">Found %1$d duplicate entries. Keeping %2$d: %3$s. Remove the extras?</string>
+    <string name="code_hidden">Code hidden</string>
+    <string name="group_resync">Re-sync</string>
+    <string name="onboarding_title">Finish securing this vault</string>
+    <string name="onboarding_setup_body">Import your codes, save an encrypted backup, and optionally turn on App Lock.</string>
+    <string name="onboarding_security_body">This vault has entries but no App Lock and no encrypted backup yet.</string>
+    <string name="onboarding_import">Import</string>
+    <string name="onboarding_backup">Back up</string>
+    <string name="onboarding_app_lock">App Lock</string>
+    <string name="onboarding_dismiss">Dismiss</string>
+    <string name="widget_description">Shows top TOTPull codes, or a locked placeholder when App Lock or Hide Codes is on.</string>
+    <string name="widget_locked_title">Locked</string>
+    <string name="widget_locked_body">Open TOTPull to unlock and view codes.</string>
+    <string name="widget_hidden_title">Hidden</string>
+    <string name="widget_hidden_body">Codes are hidden. Open TOTPull to view them.</string>
+    <string name="widget_empty_body">No codes yet. Tap to open TOTPull.</string>
+    <string name="tile_totpull">TOTPull</string>
 </resources>

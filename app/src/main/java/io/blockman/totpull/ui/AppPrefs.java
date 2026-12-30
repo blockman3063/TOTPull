@@ -22,6 +22,11 @@ public final class AppPrefs {
     public static final long APP_LOCK_TIMEOUT_300S_MS = 300_000L;
     public static final long APP_LOCK_TIMEOUT_DEFAULT_MS = APP_LOCK_TIMEOUT_60S_MS;
 
+    public static final long CLIPBOARD_CLEAR_OFF_MS = 0L;
+    public static final long CLIPBOARD_CLEAR_30S_MS = 30_000L;
+    public static final long CLIPBOARD_CLEAR_60S_MS = 60_000L;
+    public static final long CLIPBOARD_CLEAR_DEFAULT_MS = CLIPBOARD_CLEAR_30S_MS;
+
     private static final String KEY_THEME_MODE = "theme_mode";
     private static final String KEY_DYNAMIC_COLOR = "dynamic_color";
     private static final String KEY_AMOLED_DARK = "amoled_dark";
@@ -36,6 +41,8 @@ public final class AppPrefs {
     private static final String KEY_APP_LOCK_TIMEOUT_MS = "app_lock_timeout_ms";
     private static final String KEY_LAST_ENCRYPTED_BACKUP_AT = "last_encrypted_backup_at";
     private static final String KEY_BACKUP_REMINDER_SNOOZED_UNTIL = "backup_reminder_snoozed_until";
+    private static final String KEY_CLIPBOARD_CLEAR_TIMEOUT_MS = "clipboard_clear_timeout_ms";
+    private static final String KEY_ONBOARDING_DISMISSED = "onboarding_dismissed";
 
     private AppPrefs() {
     }
@@ -169,6 +176,33 @@ public final class AppPrefs {
 
     public static void setBackupReminderSnoozedUntil(Context context, long untilMs) {
         prefs(context).edit().putLong(KEY_BACKUP_REMINDER_SNOOZED_UNTIL, Math.max(0L, untilMs)).apply();
+    }
+
+    public static long clipboardClearTimeoutMs(Context context) {
+        return sanitizeClipboardClearTimeout(prefs(context).getLong(
+                KEY_CLIPBOARD_CLEAR_TIMEOUT_MS, CLIPBOARD_CLEAR_DEFAULT_MS));
+    }
+
+    public static void setClipboardClearTimeoutMs(Context context, long timeoutMs) {
+        prefs(context).edit().putLong(
+                KEY_CLIPBOARD_CLEAR_TIMEOUT_MS, sanitizeClipboardClearTimeout(timeoutMs)).apply();
+    }
+
+    public static boolean onboardingDismissed(Context context) {
+        return prefs(context).getBoolean(KEY_ONBOARDING_DISMISSED, false);
+    }
+
+    public static void setOnboardingDismissed(Context context, boolean dismissed) {
+        prefs(context).edit().putBoolean(KEY_ONBOARDING_DISMISSED, dismissed).apply();
+    }
+
+    public static long sanitizeClipboardClearTimeout(long timeoutMs) {
+        if (timeoutMs == CLIPBOARD_CLEAR_OFF_MS
+                || timeoutMs == CLIPBOARD_CLEAR_30S_MS
+                || timeoutMs == CLIPBOARD_CLEAR_60S_MS) {
+            return timeoutMs;
+        }
+        return CLIPBOARD_CLEAR_DEFAULT_MS;
     }
 
     public static long sanitizeAppLockTimeout(long timeoutMs) {

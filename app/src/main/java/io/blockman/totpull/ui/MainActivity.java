@@ -266,6 +266,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         AppLockManager.INSTANCE.load(this);
         UiBridge.INSTANCE.setAppLockBiometric(AppPrefs.appLockBiometric(this));
         UiBridge.INSTANCE.setLastEncryptedBackupAt(AppPrefs.lastEncryptedBackupAt(this));
+        UiBridge.INSTANCE.getOnboardingDismissed().setValue(AppPrefs.onboardingDismissed(this));
+        cleanupShareQrCache();
         AppLockManager.INSTANCE.handleUiColdStart(this);
         if (AppLockManager.INSTANCE.isLocked()) {
             UiBridge.INSTANCE.setVaultLocked(true);
@@ -325,7 +327,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     @Override
     public void onAdd() {
-        showAddMenu();
+        // The Compose dock opens the Import sheet directly.
     }
 
     @Override
@@ -423,30 +425,12 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (count == 0) {
             return;
         }
-        EditText input = new EditText(this);
-        input.setSingleLine(true);
-        input.setText(current);
-        input.setSelection(input.getText().length());
-        input.setHint(R.string.field_group);
-        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
-        FrameLayout wrap = new FrameLayout(this);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = pad;
-        lp.rightMargin = pad;
-        lp.topMargin = pad / 2;
-        wrap.addView(input, lp);
-
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(current.isEmpty()
-                        ? R.string.folder_rename_ungrouped_title : R.string.folder_rename_title)
-                .setView(wrap)
-                .setPositiveButton(R.string.save, (d, w) -> {
-                    CharSequence raw = input.getText();
-                    renameFolder(current, raw == null ? "" : raw.toString().trim());
-                })
-                .setNegativeButton(R.string.cancel, null)
-                .show();
+        UiBridge.INSTANCE.requestFolderRename(new FolderRenameRequest(
+                current,
+                current.isEmpty(),
+                to -> renameFolder(current, to == null ? "" : to.trim()),
+                () -> { /* cancelled */ }
+        ));
     }
 
     /** Moves every entry in {@code from} into {@code to}. An existing {@code to} absorbs them. */
@@ -689,6 +673,32 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 e.pinned = entry.pinned;
                 break;
             }
+        }
+        saveEntriesAsync(previous);
+        UiBridge.INSTANCE.notifyDataChanged();
+    }
+
+    @Override
+    public void onBatchSetPinned(List<? extends TotpEntry> entries, boolean pinned) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        List<TotpEntry> previous = copyVault(_entries);
+        Set<String> ids = new HashSet<>();
+        for (TotpEntry entry : entries) {
+            if (entry != null && entry.id != null) {
+                ids.add(entry.id);
+            }
+        }
+        boolean changed = false;
+        for (TotpEntry entry : _entries) {
+            if (ids.contains(entry.id) && entry.pinned != pinned) {
+                entry.pinned = pinned;
+                changed = true;
+            }
+        }
+        if (!changed) {
+            return;
         }
         saveEntriesAsync(previous);
         UiBridge.INSTANCE.notifyDataChanged();
@@ -1400,6 +1410,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         }
         UiBridge.INSTANCE.notifyDataChanged();
         refreshBackupReminder();
+        io.blockman.totpull.widget.TotpWidgetProvider.refreshAll(this);
     }
 
     private void handleIntent(Intent intent) {
@@ -1597,6 +1608,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 toast(getString(R.string.export_failed));
                 return;
             }
+            cleanupShareQrCache();
             java.io.File dir = new java.io.File(getCacheDir(), "captured");
             if (!dir.exists()) {
                 dir.mkdirs();
@@ -1611,13 +1623,27 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     android.content.Intent.ACTION_SEND);
             share.setType("image/png");
             share.putExtra(android.content.Intent.EXTRA_STREAM, uri);
-            share.putExtra(android.content.Intent.EXTRA_TEXT, entry.toOtpauthUri());
             share.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(android.content.Intent.createChooser(
                     share, entry.displayName()));
         } catch (Exception e) {
             android.util.Log.e("TOTPull", "qr share failed", e);
             toast(getString(R.string.export_failed_detail, String.valueOf(e.getMessage())));
+        }
+    }
+
+    private void cleanupShareQrCache() {
+        java.io.File dir = new java.io.File(getCacheDir(), "captured");
+        java.io.File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (java.io.File file : files) {
+            String name = file.getName();
+            if (name.startsWith("share_") && name.endsWith(".png")) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
         }
     }
 
@@ -1637,6 +1663,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 clip.getDescription().setExtras(extras);
             }
             cm.setPrimaryClip(clip);
+            ClipboardAutoClear.INSTANCE.schedule(this, text);
         }
     }
 
@@ -1765,31 +1792,13 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private void promptEncryptedTotpullExport(List<TotpEntry> selected, String subject) {
-        View view = getLayoutInflater().inflate(R.layout.dialog_aegis_password, null);
-        EditText input = view.findViewById(R.id.aegis_password);
-        input.setHint(R.string.export_password_hint);
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.export_password_title)
-                .setView(view)
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    String typed = input.getText() == null ? "" : input.getText().toString();
-                    if (typed.isEmpty()) {
-                        toast(getString(R.string.export_password_empty));
-                        return;
-                    }
-                    char[] password = typed.toCharArray();
-                    encryptAndExportTotpull(selected, password, subject);
-                })
-                .show();
+        promptPassword(R.string.export_password_title, R.string.export_password_hint, true, typed -> {
+            encryptAndExportTotpull(selected, typed.toCharArray(), subject);
+        });
     }
 
     private void encryptAndExportTotpull(List<TotpEntry> selected, char[] password, String subject) {
-        View progressView = getLayoutInflater().inflate(R.layout.dialog_aegis_working, null);
-        final androidx.appcompat.app.AlertDialog progress = new MaterialAlertDialogBuilder(this)
-                .setView(progressView)
-                .setCancelable(false)
-                .show();
+        showWorking(R.string.import_aegis_working);
 
         final TotpullBackup.LayoutState layout = currentLayoutState();
         final TotpullBackup.PrefsState prefs = currentPrefsState();
@@ -1808,9 +1817,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             final String body = encrypted;
             final Exception failure = error;
             runOnUiThread(() -> {
-                if (progress.isShowing()) {
-                    progress.dismiss();
-                }
+                hideWorking();
                 if (body != null) {
                     offerSaveOrShare("application/octet-stream", "totpull-backup.totpull",
                             subject, body);
@@ -1825,31 +1832,13 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private void promptEncryptedAegisExport(List<TotpEntry> selected, String subject) {
-        View view = getLayoutInflater().inflate(R.layout.dialog_aegis_password, null);
-        EditText input = view.findViewById(R.id.aegis_password);
-        input.setHint(R.string.export_password_hint);
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.export_password_title)
-                .setView(view)
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    String typed = input.getText() == null ? "" : input.getText().toString();
-                    if (typed.isEmpty()) {
-                        toast(getString(R.string.export_password_empty));
-                        return;
-                    }
-                    char[] password = typed.toCharArray();
-                    encryptAndExportAegis(selected, password, subject);
-                })
-                .show();
+        promptPassword(R.string.export_password_title, R.string.export_password_hint, true, typed -> {
+            encryptAndExportAegis(selected, typed.toCharArray(), subject);
+        });
     }
 
     private void encryptAndExportAegis(List<TotpEntry> selected, char[] password, String subject) {
-        View progressView = getLayoutInflater().inflate(R.layout.dialog_aegis_working, null);
-        final androidx.appcompat.app.AlertDialog progress = new MaterialAlertDialogBuilder(this)
-                .setView(progressView)
-                .setCancelable(false)
-                .show();
+        showWorking(R.string.import_aegis_working);
 
         _importIo.execute(() -> {
             String encrypted = null;
@@ -1865,9 +1854,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             final String body = encrypted;
             final Exception failure = error;
             runOnUiThread(() -> {
-                if (progress.isShowing()) {
-                    progress.dismiss();
-                }
+                hideWorking();
                 if (body != null) {
                     offerSaveOrShare("application/json", "totpull-aegis-encrypted.json",
                             subject, body);
@@ -1941,7 +1928,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private boolean[] _deeplinkSent;
     private int _deeplinkPending = -1;
     private int _deeplinkTotalEntries;
-    private androidx.appcompat.app.AlertDialog _deeplinkDialog;
 
     /**
      * Sends the whole vault as otpauth-migration deeplink INTENTS. Unlike sharing the link as
@@ -1973,49 +1959,36 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
      */
     private void showDeeplinkBatchMenu() {
         final List<String> batches = _deeplinkBatches;
+        if (batches == null) {
+            return;
+        }
         int total = batches.size();
-        String[] items = new String[total];
+        java.util.ArrayList<DeeplinkBatchItem> items = new java.util.ArrayList<>();
         for (int i = 0; i < total; i++) {
             int from = i * 10 + 1;
             int to = Math.min((i + 1) * 10, _deeplinkTotalEntries);
-            items[i] = getString(R.string.deeplink_batch_item, i + 1, total, from, to);
+            boolean sent = _deeplinkSent != null && i < _deeplinkSent.length && _deeplinkSent[i];
+            items.add(new DeeplinkBatchItem(
+                    getString(R.string.deeplink_batch_item, i + 1, total, from, to),
+                    sent));
         }
-        android.widget.ArrayAdapter<String> adapter =
-                new android.widget.ArrayAdapter<String>(this,
-                        android.R.layout.simple_list_item_1, items) {
-                    @Override
-                    public View getView(int position, View convertView,
-                            android.view.ViewGroup parent) {
-                        View row = super.getView(position, convertView, parent);
-                        TextView text = row.findViewById(android.R.id.text1);
-                        if (_deeplinkSent != null && _deeplinkSent[position]) {
-                            text.setTextColor(0xFF1E8E3E);
-                            text.append(getString(R.string.deeplink_batch_sent_mark));
-                        }
-                        return row;
-                    }
-                };
-        _deeplinkDialog = new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.deeplink_batch_title)
-                .setAdapter(adapter, (d, which) -> {
+        UiBridge.INSTANCE.requestDeeplinkBatch(new DeeplinkBatchRequest(
+                items,
+                which -> {
                     _deeplinkPending = which;
-                    if (_deeplinkDialog != null) {
-                        _deeplinkDialog.dismiss();
+                    if (which >= 0 && which < batches.size()) {
+                        sendDeeplink(batches.get(which));
                     }
-                    sendDeeplink(batches.get(which));
-                })
-                .setNegativeButton(R.string.cancel, (d, w) -> clearDeeplinkState())
-                .show();
+                },
+                () -> clearDeeplinkState()
+        ));
     }
 
     private void clearDeeplinkState() {
         _deeplinkBatches = null;
         _deeplinkSent = null;
         _deeplinkPending = -1;
-        if (_deeplinkDialog != null && _deeplinkDialog.isShowing()) {
-            _deeplinkDialog.dismiss();
-        }
-        _deeplinkDialog = null;
+        UiBridge.INSTANCE.requestDeeplinkBatch(null);
     }
 
     private void sendDeeplink(String uri) {
@@ -2155,82 +2128,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             }
         }
         return null;
-    }
-
-    private void showAddMenu() {
-        // "Import from an app" is always offered. Only a probe can tell whether the module is
-        // there, and it degrades to a broadcast when the snapshot itself is unreadable, so hiding
-        // the entry based on the snapshot check would remove a path that still works.
-        List<String> labels = new ArrayList<>();
-        List<Integer> actions = new ArrayList<>();
-        labels.add(getString(R.string.action_from_app));
-        actions.add(0);
-        labels.add(getString(R.string.action_scan));
-        actions.add(4);
-        labels.add(getString(R.string.action_paste));
-        actions.add(1);
-        labels.add(getString(R.string.action_file));
-        actions.add(2);
-        labels.add(getString(R.string.edit_title_new));
-        actions.add(3);
-
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.action_import)
-                .setItems(labels.toArray(new String[0]), (d, which) -> {
-                    switch (actions.get(which)) {
-                        case 0:
-                            showExtractTargets();
-                            break;
-                        case 4:
-                            scanQr();
-                            break;
-                        case 1:
-                            importFromClipboard();
-                            break;
-                        case 2:
-                            openFilePicker();
-                            break;
-                        default:
-                            openEditor(null);
-                            break;
-                    }
-                })
-                .show();
-    }
-
-    private void showExtractTargets() {
-        String[] labels = new String[EXTRACT_TARGETS.length];
-        String[] statuses = new String[EXTRACT_TARGETS.length];
-        boolean[] lsposed = new boolean[EXTRACT_TARGETS.length];
-        boolean[] root = new boolean[EXTRACT_TARGETS.length];
-        boolean[] enabled = new boolean[EXTRACT_TARGETS.length];
-        boolean[] xposedAvailable = new boolean[EXTRACT_TARGETS.length];
-        boolean[] rootAvailable = new boolean[EXTRACT_TARGETS.length];
-        List<ExtractTargetInfo> targets = extractTargets();
-        for (int i = 0; i < EXTRACT_TARGETS.length; i++) {
-            ExtractTargetInfo info = targets.get(i);
-            labels[i] = info.getLabel();
-            // Every target answers the module broadcast; several apps also expose an
-            // independent root route.
-            lsposed[i] = true;
-            root[i] = info.getSupportsRoot();
-            xposedAvailable[i] = info.getXposedAvailable();
-            rootAvailable[i] = info.getRootAvailable();
-            enabled[i] = info.getCanExtract();
-            ExtractBlock block = info.getBlock();
-            statuses[i] = block == null ? null : getString(block.getHintRes());
-        }
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.probe_title)
-                .setAdapter(iconRowAdapter(labels, statuses, lsposed, root, enabled,
-                                xposedAvailable, rootAvailable),
-                        (d, which) -> {
-                            if (which >= 0 && which < EXTRACT_TARGETS.length
-                                    && enabled[which]) {
-                                startProbe(EXTRACT_TARGETS[which]);
-                            }
-                        })
-                .show();
     }
 
     /** Dialog rows showing a label plus the LSPosed and root capability icons. */
@@ -3530,14 +3427,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (selected.isEmpty()) {
             return;
         }
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.import_totpull_restore_title)
-                .setMessage(R.string.import_totpull_restore_message)
-                .setPositiveButton(R.string.import_totpull_restore_layout, (d, w) ->
-                        saveImportedTotpull(selected, format, afterHint, layout, prefs, true))
-                .setNegativeButton(R.string.import_totpull_entries_only, (d, w) ->
-                        saveImportedTotpull(selected, format, afterHint, layout, prefs, false))
-                .show();
+        UiBridge.INSTANCE.requestTotpullRestore(new TotpullRestoreRequest(
+                () -> { saveImportedTotpull(selected, format, afterHint, layout, prefs, true); },
+                () -> { saveImportedTotpull(selected, format, afterHint, layout, prefs, false); }
+        ));
     }
 
     private void saveImportedTotpull(List<TotpEntry> selected, String format, String afterHint,
@@ -3626,26 +3519,13 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private void askTotpullPassword(String text) {
-        View view = getLayoutInflater().inflate(R.layout.dialog_aegis_password, null);
-        EditText input = view.findViewById(R.id.aegis_password);
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.import_totpull_title)
-                .setView(view)
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    String typed = input.getText() == null ? "" : input.getText().toString();
-                    char[] password = typed.toCharArray();
-                    decryptTotpull(text, password);
-                })
-                .show();
+        promptPassword(R.string.import_totpull_title, R.string.export_password_hint, false, typed -> {
+            decryptTotpull(text, typed.toCharArray());
+        });
     }
 
     private void decryptTotpull(String text, char[] password) {
-        View progressView = getLayoutInflater().inflate(R.layout.dialog_aegis_working, null);
-        final androidx.appcompat.app.AlertDialog progress = new MaterialAlertDialogBuilder(this)
-                .setView(progressView)
-                .setCancelable(false)
-                .show();
+        showWorking(R.string.import_aegis_working);
 
         _importIo.execute(() -> {
             String result = null;
@@ -3664,13 +3544,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             final String decrypted = result;
             final TotpullBackup.Reason error = failure;
             runOnUiThread(() -> {
-                if (progress.isShowing()) {
-                    progress.dismiss();
-                }
+                hideWorking();
                 if (decrypted != null) {
                     applyImport(decrypted);
                 } else {
-                    toast(totpullErrorMessage(error));
+                    showHostAlert(getString(R.string.import_totpull_title), totpullErrorMessage(error));
                 }
             });
         });
@@ -3687,26 +3565,13 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private void askAegisPassword(String text) {
-        View view = getLayoutInflater().inflate(R.layout.dialog_aegis_password, null);
-        EditText input = view.findViewById(R.id.aegis_password);
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.import_aegis_title)
-                .setView(view)
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    String typed = input.getText().toString();
-                    char[] password = typed.toCharArray();
-                    decryptAegis(text, password);
-                })
-                .show();
+        promptPassword(R.string.import_aegis_title, R.string.export_password_hint, false, typed -> {
+            decryptAegis(text, typed.toCharArray());
+        });
     }
 
     private void decryptAegis(String text, char[] password) {
-        View progressView = getLayoutInflater().inflate(R.layout.dialog_aegis_working, null);
-        final androidx.appcompat.app.AlertDialog progress = new MaterialAlertDialogBuilder(this)
-                .setView(progressView)
-                .setCancelable(false)
-                .show();
+        showWorking(R.string.import_aegis_working);
 
         _importIo.execute(() -> {
             String result = null;
@@ -3725,13 +3590,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             final String decrypted = result;
             final AegisVault.Reason error = failure;
             runOnUiThread(() -> {
-                if (progress.isShowing()) {
-                    progress.dismiss();
-                }
+                hideWorking();
                 if (decrypted != null) {
                     applyImport(decrypted);
                 } else {
-                    toast(aegisErrorMessage(error));
+                    showHostAlert(getString(R.string.import_aegis_title), aegisErrorMessage(error));
                 }
             });
         });
@@ -3751,26 +3614,13 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private void askTwoFasPassword(String text) {
-        View view = getLayoutInflater().inflate(R.layout.dialog_aegis_password, null);
-        EditText input = view.findViewById(R.id.aegis_password);
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.import_twofas_title)
-                .setView(view)
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    String typed = input.getText().toString();
-                    char[] password = typed.toCharArray();
-                    decryptTwoFas(text, password);
-                })
-                .show();
+        promptPassword(R.string.import_twofas_title, R.string.export_password_hint, false, typed -> {
+            decryptTwoFas(text, typed.toCharArray());
+        });
     }
 
     private void decryptTwoFas(String text, char[] password) {
-        View progressView = getLayoutInflater().inflate(R.layout.dialog_aegis_working, null);
-        final androidx.appcompat.app.AlertDialog progress = new MaterialAlertDialogBuilder(this)
-                .setView(progressView)
-                .setCancelable(false)
-                .show();
+        showWorking(R.string.import_aegis_working);
 
         _importIo.execute(() -> {
             String result = null;
@@ -3787,15 +3637,15 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             final String decrypted = result;
             final TwoFasVault.Reason error = failure;
             runOnUiThread(() -> {
-                if (progress.isShowing()) {
-                    progress.dismiss();
-                }
+                hideWorking();
                 if (decrypted != null) {
                     applyImport(decrypted);
                 } else {
-                    toast(error == TwoFasVault.Reason.WRONG_PASSWORD
-                            ? getString(R.string.import_twofas_wrong_password)
-                            : getString(R.string.import_twofas_bad_format));
+                    showHostAlert(
+                            getString(R.string.import_twofas_title),
+                            error == TwoFasVault.Reason.WRONG_PASSWORD
+                                    ? getString(R.string.import_twofas_wrong_password)
+                                    : getString(R.string.import_twofas_bad_format));
                 }
             });
         });
@@ -3837,6 +3687,44 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     private void toast(String msg) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+
+    private interface PasswordConsumer {
+        void accept(String typed);
+    }
+
+    private void promptPassword(int titleRes, int hintRes, boolean requireNonEmpty,
+            PasswordConsumer consumer) {
+        UiBridge.INSTANCE.requestPasswordPrompt(new PasswordPromptRequest(
+                getString(titleRes),
+                getString(hintRes),
+                requireNonEmpty,
+                typed -> {
+                    String value = typed == null ? "" : typed;
+                    if (requireNonEmpty && value.isEmpty()) {
+                        toast(getString(R.string.export_password_empty));
+                        return;
+                    }
+                    consumer.accept(value);
+                },
+                () -> { /* cancelled */ }
+        ));
+    }
+
+    private void showWorking(int messageRes) {
+        UiBridge.INSTANCE.setWorking(true, getString(messageRes));
+    }
+
+    private void hideWorking() {
+        UiBridge.INSTANCE.setWorking(false, null);
+    }
+
+    private void showHostAlert(String title, String message) {
+        UiBridge.INSTANCE.requestHostAlert(new HostAlertRequest(
+                title,
+                message,
+                getString(R.string.report_stay)
+        ));
     }
 
     private void showDeleteUndo(List<DeletedSlot> deleted) {

@@ -331,7 +331,8 @@ fun EditEntryScreen(
             FlSectionGroup(title = stringResource(R.string.field_name)) {
                 EditTextFieldRow(
                     value = form.name,
-                    onValueChange = { form = form.copy(name = it); fieldErrors = fieldErrors - EditEntryField.SECRET }
+                    onValueChange = { form = form.copy(name = it); fieldErrors = fieldErrors - EditEntryField.SECRET },
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp)
                 )
                 FlSectionDivider()
                 EditLabeledField(stringResource(R.string.field_issuer)) {

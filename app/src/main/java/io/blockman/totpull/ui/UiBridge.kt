@@ -154,6 +154,7 @@ object UiBridge {
         fun onBatchMoveToFolder(entries: List<TotpEntry>, folder: String)
         fun onBatchExport(entries: List<TotpEntry>)
         fun onBatchDelete(entries: List<TotpEntry>)
+        fun onBatchSetPinned(entries: List<TotpEntry>, pinned: Boolean)
 
         // ---- Vault maintenance & import hubs ----
 
@@ -392,6 +393,14 @@ object UiBridge {
     val backupReminderVisible = mutableStateOf(false)
     val lastEncryptedBackupAt = mutableStateOf(0L)
     val appLockSheetRequest = mutableStateOf<AppLockSetupMode?>(null)
+    val passwordPromptRequest = mutableStateOf<PasswordPromptRequest?>(null)
+    val workingVisible = mutableStateOf(false)
+    val workingMessage = mutableStateOf("")
+    val folderRenameRequest = mutableStateOf<FolderRenameRequest?>(null)
+    val totpullRestoreRequest = mutableStateOf<TotpullRestoreRequest?>(null)
+    val deeplinkBatchRequest = mutableStateOf<DeeplinkBatchRequest?>(null)
+    val hostAlertRequest = mutableStateOf<HostAlertRequest?>(null)
+    val onboardingDismissed = mutableStateOf(false)
 
     /** Non-null while waiting for an external app broadcast probe to answer. */
     val pendingProbeLabel = mutableStateOf<String?>(null)
@@ -558,6 +567,31 @@ object UiBridge {
 
     fun requestAppLockSheet(mode: AppLockSetupMode) {
         appLockSheetRequest.value = mode
+    }
+
+    fun requestPasswordPrompt(request: PasswordPromptRequest) {
+        passwordPromptRequest.value = request
+    }
+
+    fun setWorking(visible: Boolean, message: String?) {
+        workingVisible.value = visible
+        workingMessage.value = message ?: ""
+    }
+
+    fun requestFolderRename(request: FolderRenameRequest) {
+        folderRenameRequest.value = request
+    }
+
+    fun requestTotpullRestore(request: TotpullRestoreRequest) {
+        totpullRestoreRequest.value = request
+    }
+
+    fun requestDeeplinkBatch(request: DeeplinkBatchRequest?) {
+        deeplinkBatchRequest.value = request
+    }
+
+    fun requestHostAlert(request: HostAlertRequest?) {
+        hostAlertRequest.value = request
     }
 
     fun readPendingProbeLabel(): String? = pendingProbeLabel.value

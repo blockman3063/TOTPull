@@ -212,7 +212,11 @@ private sealed class CodesConfirmDialog {
     data class BatchDelete(val targets: List<TotpEntry>) : CodesConfirmDialog()
     data class SingleDelete(val entry: TotpEntry) : CodesConfirmDialog()
     data class DissolveFolder(val folderName: String, val count: Int) : CodesConfirmDialog()
-    data class Deduplicate(val duplicateCount: Int) : CodesConfirmDialog()
+    data class Deduplicate(
+        val duplicateCount: Int,
+        val keeperCount: Int,
+        val keeperPreview: String
+    ) : CodesConfirmDialog()
     data object ClearVault : CodesConfirmDialog()
 }
 
@@ -508,7 +512,11 @@ fun MainScreen() {
         if (dups.isEmpty()) {
             UiBridge.host?.onDeduplicateVault()
         } else {
-            activeConfirm = CodesConfirmDialog.Deduplicate(dups.size)
+            val entries = UiBridge.host?.entries() ?: emptyList()
+            val keepers = CodesOrder.duplicateKeepers(entries)
+            val preview = keepers.take(3).joinToString(", ") { it.displayName() }
+                .ifBlank { "—" }
+            activeConfirm = CodesConfirmDialog.Deduplicate(dups.size, keepers.size, preview)
         }
     }
 
@@ -931,7 +939,12 @@ fun MainScreen() {
             }
             is CodesConfirmDialog.Deduplicate -> {
                 confirmTitle = stringResource(R.string.dedup_confirm_title)
-                confirmMessage = stringResource(R.string.dedup_confirm_message, d.duplicateCount)
+                confirmMessage = stringResource(
+                    R.string.dedup_confirm_message_keepers,
+                    d.duplicateCount,
+                    d.keeperCount,
+                    d.keeperPreview
+                )
                 confirmButtonText = stringResource(R.string.delete)
                 confirmDestructive = true
             }
@@ -1005,6 +1018,8 @@ fun MainScreen() {
                     .graphicsLayer { alpha = crossfadeAlpha.value }
             )
         }
+
+        HostDialogOverlay()
 
         if (UiBridge.vaultLocked.value) {
             AppLockScreen(onUnlocked = { UiBridge.setVaultLocked(false) })
@@ -1393,6 +1408,13 @@ private fun CodesPage(
                             onClearSelection()
                         }
                     },
+                    onPin = {
+                        if (selectedEntries.isNotEmpty()) {
+                            val pinAll = selectedEntries.any { !it.pinned }
+                            UiBridge.host?.onBatchSetPinned(selectedEntries, pinAll)
+                            onClearSelection()
+                        }
+                    },
                     onDelete = {
                         if (selectedEntries.isNotEmpty()) {
                             onRequestBatchDelete(selectedEntries)
@@ -1511,6 +1533,27 @@ private fun CodesPage(
                 detail = pendingProbeDetail,
                 onResume = { UiBridge.host?.onResumePendingProbe() },
                 onCancel = { UiBridge.host?.onCancelPendingProbe() }
+            )
+        }
+
+        val contextForOnboarding = LocalContext.current
+        val showOnboarding = OnboardingPolicy.shouldShow(
+            setupDone = UiBridge.setupDone.value,
+            vaultHasEntries = entries.isNotEmpty(),
+            appLockEnabled = UiBridge.appLockEnabled.value,
+            lastEncryptedBackupAt = UiBridge.lastEncryptedBackupAt.value,
+            dismissed = UiBridge.onboardingDismissed.value
+        )
+        if (showOnboarding) {
+            OnboardingCard(
+                setupDone = UiBridge.setupDone.value,
+                onImport = { onOpenSheet(CodesSheet.IMPORT()) },
+                onBackup = { UiBridge.host?.onBackupNow() },
+                onAppLock = { UiBridge.requestAppLockSheet(AppLockSetupMode.ENABLE) },
+                onDismiss = {
+                    AppPrefs.setOnboardingDismissed(contextForOnboarding, true)
+                    UiBridge.onboardingDismissed.value = true
+                }
             )
         }
 
@@ -1781,6 +1824,7 @@ private fun MultiSelectHeaderBar(
     onSelectAll: () -> Unit,
     onMoveFolder: () -> Unit,
     onExport: () -> Unit,
+    onPin: () -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = FlTheme.colors
@@ -1839,6 +1883,13 @@ private fun MultiSelectHeaderBar(
             size = 38.dp
         )
         Spacer(Modifier.width(4.dp))
+        FlTonalIconButton(
+            iconRes = R.drawable.ic_pin,
+            contentDescription = stringResource(R.string.action_pin_selected),
+            onClick = onPin,
+            size = 38.dp
+        )
+        Spacer(Modifier.width(4.dp))
         val deleteInteraction = remember { MutableInteractionSource() }
         val deleteDesc = stringResource(R.string.action_delete_selected)
         Box(
@@ -1862,6 +1913,78 @@ private fun MultiSelectHeaderBar(
                 modifier = Modifier.size(18.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun OnboardingCard(
+    setupDone: Boolean,
+    onImport: () -> Unit,
+    onBackup: () -> Unit,
+    onAppLock: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = FlTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.card)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        BasicText(
+            text = stringResource(R.string.onboarding_title),
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            text = stringResource(
+                if (setupDone) R.string.onboarding_security_body else R.string.onboarding_setup_body
+            ),
+            style = TextStyle(
+                color = colors.onSurfaceSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp
+            )
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OnboardingChip(stringResource(R.string.onboarding_import), onImport)
+            OnboardingChip(stringResource(R.string.onboarding_backup), onBackup)
+            OnboardingChip(stringResource(R.string.onboarding_app_lock), onAppLock)
+        }
+        Spacer(Modifier.height(8.dp))
+        BasicText(
+            text = stringResource(R.string.onboarding_dismiss),
+            style = TextStyle(color = colors.onSurfaceSecondary, fontSize = 13.sp),
+            modifier = Modifier.clickable(onClick = onDismiss)
+        )
+    }
+}
+
+@Composable
+private fun OnboardingChip(label: String, onClick: () -> Unit) {
+    val colors = FlTheme.colors
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(FlCorners.Pill))
+            .background(colors.primaryContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        BasicText(
+            text = label,
+            style = TextStyle(
+                color = colors.primary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        )
     }
 }
 
@@ -2276,6 +2399,7 @@ private fun SearchCapsule() {
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            val searchDesc = stringResource(R.string.search_hint)
             BasicTextField(
                 value = query,
                 onValueChange = { UiBridge.query.value = it },
@@ -2291,6 +2415,7 @@ private fun SearchCapsule() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .onFocusChanged { focused = it.isFocused }
+                    .semantics { contentDescription = searchDesc }
             )
         }
         if (query.isNotEmpty()) {
@@ -2685,363 +2810,8 @@ private fun CodesSheetOverlay(
     }
 }
 
-private enum class ExportSubPage { FORMATS, TRANSFER }
 
-private val TRANSFER_SHEET_MAX_HEIGHT = 640.dp
 
-@Composable
-private fun ExportSheetContent(
-    candidates: List<TotpEntry>?,
-    onDismiss: () -> Unit,
-    onNestedBackChanged: (Boolean) -> Unit,
-    isSheetOpen: Boolean
-) {
-    val context = LocalContext.current
-    val resolved = candidates ?: (UiBridge.host?.entries() ?: emptyList())
-    var topPage by remember { mutableStateOf(ExportSubPage.FORMATS) }
-    var underPage by remember { mutableStateOf<ExportSubPage?>(null) }
-    var selectedMode by remember { mutableIntStateOf(ExportFormats.TOTPULL_ENCRYPTED) }
-    var transferRequest by remember { mutableStateOf<TransferSheetRequest?>(null) }
-    var formatsHeightPx by remember { mutableFloatStateOf(0f) }
-    var transferHeightPx by remember { mutableFloatStateOf(0f) }
-    var progress by remember { mutableFloatStateOf(1f) }
-    var navJob by remember { mutableStateOf<Job?>(null) }
-    val scope = rememberCoroutineScope()
-    val focusManager = LocalFocusManager.current
-    val density = LocalDensity.current
-    val nestedBack = isSheetOpen && (topPage != ExportSubPage.FORMATS || underPage != null)
-    val nestedBackState = rememberUpdatedState(onNestedBackChanged)
-    SideEffect {
-        nestedBackState.value(nestedBack)
-    }
-    DisposableEffect(Unit) {
-        onDispose { nestedBackState.value(false) }
-    }
-    var backCommitInFlight by remember { mutableStateOf(false) }
-
-    suspend fun animateProgress(to: Float, initialVelocity: Float) {
-        val from = progress
-        if (abs(from - to) < 0.0005f) {
-            progress = to
-            return
-        }
-        val motion = AnalyticalSpring(
-            stiffness = IMPORT_PUSH_STIFFNESS,
-            dampingRatio = 1f,
-            from = from,
-            to = to,
-            initialVelocity = initialVelocity
-        )
-        var lastNanos = 0L
-        var elapsed = 0f
-        while (!motion.isDone(elapsed) && elapsed < 1.2f) {
-            withFrameNanos { now ->
-                if (lastNanos != 0L) {
-                    elapsed += (now - lastNanos) / 1_000_000_000f
-                }
-                lastNanos = now
-                progress = motion.x(elapsed)
-            }
-        }
-        progress = to
-    }
-
-    fun settleAfterPop() {
-        Snapshot.withMutableSnapshot {
-            topPage = ExportSubPage.FORMATS
-            underPage = null
-            progress = 1f
-            transferRequest = null
-        }
-    }
-
-    fun pushTransfer(mode: Int) {
-        val supported = ExportFormats.supportedCount(resolved, mode)
-        if (supported == 0) {
-            Toast.makeText(context, context.getString(R.string.export_empty), Toast.LENGTH_SHORT).show()
-            return
-        }
-        val unsupported = resolved.filter { !ExportFormats.isExportable(it, mode) }.toSet()
-        val request = TransferSheetRequest(
-            title = context.getString(R.string.transfer_export_title),
-            summary = context.getString(
-                R.string.transfer_summary_export_full,
-                resolved.size,
-                supported
-            ),
-            entries = resolved,
-            isExport = true,
-            unsupported = unsupported,
-            existingKeys = null,
-            warnings = null,
-            callback = { selected ->
-                UiBridge.host?.onDispatchExport(mode, selected)
-            }
-        )
-        focusManager.clearFocus()
-        navJob?.cancel()
-        Snapshot.withMutableSnapshot {
-            selectedMode = mode
-            transferRequest = request
-            underPage = topPage
-            topPage = ExportSubPage.TRANSFER
-            progress = 0f
-        }
-        navJob = scope.launch {
-            animateProgress(1f, IMPORT_PUSH_SPEED)
-            underPage = null
-        }
-    }
-
-    fun popPage() {
-        if (topPage == ExportSubPage.FORMATS) return
-        focusManager.clearFocus()
-        navJob?.cancel()
-        underPage = ExportSubPage.FORMATS
-        navJob = scope.launch {
-            val from = progress
-            animateProgress(0f, -IMPORT_PUSH_SPEED * from)
-            settleAfterPop()
-        }
-    }
-
-    PredictiveBackHandler(
-        enabled = isSheetOpen && topPage != ExportSubPage.FORMATS && !backCommitInFlight
-    ) { progressFlow ->
-        navJob?.cancel()
-        var committed = false
-        try {
-            underPage = ExportSubPage.FORMATS
-            progressFlow.collect { event ->
-                progress = (1f - event.progress).coerceIn(0f, 1f)
-            }
-            committed = true
-            backCommitInFlight = true
-            val from = progress
-            navJob = scope.launch {
-                try {
-                    animateProgress(0f, -IMPORT_PUSH_SPEED * from)
-                    settleAfterPop()
-                } finally {
-                    backCommitInFlight = false
-                }
-            }
-        } catch (_: CancellationException) {
-            if (!committed) {
-                withContext(NonCancellable) {
-                    animateProgress(1f, 0f)
-                    underPage = null
-                }
-            }
-        }
-    }
-
-    fun heightOf(page: ExportSubPage): Float = when (page) {
-        ExportSubPage.FORMATS -> formatsHeightPx
-        ExportSubPage.TRANSFER -> transferHeightPx
-    }
-    val rawTopHeight = heightOf(topPage)
-    val rawUnderHeight = underPage?.let { heightOf(it) } ?: rawTopHeight
-    val topHeight = if (rawTopHeight > 1f) rawTopHeight else rawUnderHeight
-    val underHeight = if (rawUnderHeight > 1f) rawUnderHeight else topHeight
-    val displayHeightPx = if (underPage != null && topHeight > 1f && underHeight > 1f) {
-        flLerp(underHeight, topHeight, progress)
-    } else {
-        topHeight
-    }
-
-    val showing = buildList {
-        underPage?.let { add(it) }
-        add(topPage)
-    }.distinct()
-
-    val measuringTransfer = (topPage == ExportSubPage.TRANSFER || underPage == ExportSubPage.TRANSFER) &&
-        transferHeightPx <= 1f
-    val wrapTransfer = topPage == ExportSubPage.TRANSFER && underPage == null
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                when {
-                    measuringTransfer || wrapTransfer ->
-                        Modifier.heightIn(max = TRANSFER_SHEET_MAX_HEIGHT).wrapContentHeight()
-                    displayHeightPx > 1f -> Modifier.height(with(density) { displayHeightPx.toDp() })
-                    else -> Modifier.heightIn(max = TRANSFER_SHEET_MAX_HEIGHT)
-                }
-            )
-            .clipToBounds()
-    ) {
-        for (page in showing) {
-            val isTop = page == topPage
-            val isUnder = page == underPage
-            key(page) {
-                ImportCardLayer(
-                    isTop = isTop,
-                    isUnder = isUnder,
-                    progress = progress,
-                    fillHeight = false,
-                    onMeasuredHeight = { measured ->
-                        if (measured > 1f) {
-                            when (page) {
-                                ExportSubPage.FORMATS -> formatsHeightPx = measured
-                                ExportSubPage.TRANSFER -> transferHeightPx = measured
-                            }
-                        }
-                    }
-                ) {
-                    when (page) {
-                        ExportSubPage.FORMATS -> ExportFormatsPage(
-                            resolved = resolved,
-                            onPick = { mode -> pushTransfer(mode) }
-                        )
-                        ExportSubPage.TRANSFER -> {
-                            val request = transferRequest
-                            if (request != null) {
-                                TransferSheetContent(
-                                    request = request,
-                                    onDismiss = onDismiss,
-                                    nested = true,
-                                    onBack = { popPage() },
-                                    padded = false,
-                                    onConfirm = { selected ->
-                                        onDismiss()
-                                        UiBridge.host?.onDispatchExport(selectedMode, selected)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExportFormatsPage(
-    resolved: List<TotpEntry>,
-    onPick: (Int) -> Unit
-) {
-    val colors = FlTheme.colors
-    val count = resolved.size
-    val countLabel = if (count == 1) {
-        stringResource(R.string.export_count_one)
-    } else {
-        stringResource(R.string.export_count, count)
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 560.dp)
-    ) {
-        BasicText(
-            text = stringResource(R.string.export_title),
-            style = TextStyle(
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.onSurface,
-                letterSpacing = 0.sp
-            )
-        )
-        Spacer(Modifier.height(4.dp))
-        BasicText(
-            text = countLabel,
-            style = TextStyle(
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = colors.onSurfaceSecondary,
-                letterSpacing = 0.sp
-            )
-        )
-        Spacer(Modifier.height(14.dp))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-        ) {
-            ExportFeaturedCard(onClick = { onPick(ExportFormats.TOTPULL_ENCRYPTED) })
-            Spacer(Modifier.height(16.dp))
-            BasicText(
-                text = stringResource(R.string.export_group_backup),
-                style = TextStyle(
-                    color = colors.onSurfaceSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.sp
-                ),
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(colors.block)
-            ) {
-                ExportFormatRow(
-                    title = stringResource(R.string.export_plain_title),
-                    badge = stringResource(R.string.export_plain_badge),
-                    description = stringResource(R.string.export_plain_desc),
-                    onClick = { onPick(ExportFormats.TOTPULL_PLAIN) }
-                )
-                FlSectionDivider()
-                ExportFormatRow(
-                    title = stringResource(R.string.export_aegis_encrypted_title),
-                    badge = stringResource(R.string.export_aegis_badge),
-                    description = stringResource(R.string.export_aegis_encrypted_desc),
-                    onClick = { onPick(ExportFormats.AEGIS_ENCRYPTED) }
-                )
-                FlSectionDivider()
-                ExportFormatRow(
-                    title = stringResource(R.string.export_aegis_plain_title),
-                    badge = stringResource(R.string.export_aegis_badge),
-                    description = stringResource(R.string.export_aegis_plain_desc),
-                    onClick = { onPick(ExportFormats.AEGIS_PLAIN) }
-                )
-                FlSectionDivider()
-                ExportFormatRow(
-                    title = stringResource(R.string.export_otpauth_title),
-                    badge = stringResource(R.string.export_otpauth_badge),
-                    description = stringResource(R.string.export_otpauth_desc),
-                    onClick = { onPick(ExportFormats.OTPAUTH) }
-                )
-            }
-            Spacer(Modifier.height(16.dp))
-            BasicText(
-                text = stringResource(R.string.export_group_migration),
-                style = TextStyle(
-                    color = colors.onSurfaceSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.sp
-                ),
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(colors.block)
-            ) {
-                ExportFormatRow(
-                    title = stringResource(R.string.export_migration_link_title),
-                    badge = stringResource(R.string.export_migration_link_badge),
-                    description = stringResource(R.string.export_migration_link_desc),
-                    onClick = { onPick(ExportFormats.MIGRATION_LINK) }
-                )
-                FlSectionDivider()
-                ExportFormatRow(
-                    title = stringResource(R.string.export_migration_qr_title),
-                    badge = stringResource(R.string.export_migration_qr_badge),
-                    description = stringResource(R.string.export_migration_qr_desc),
-                    onClick = { onPick(ExportFormats.MIGRATION_QR) }
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-    }
-}
 
 @Composable
 private fun LanguageSheetContent(onDismiss: () -> Unit) {
@@ -3182,559 +2952,7 @@ private fun LanguageOptionRow(
     }
 }
 
-@Composable
-private fun TransferSheetContent(
-    request: TransferSheetRequest,
-    onDismiss: () -> Unit,
-    nested: Boolean = false,
-    onBack: (() -> Unit)? = null,
-    padded: Boolean = true,
-    onConfirm: ((List<TotpEntry>) -> Unit)? = null
-) {
-    val colors = FlTheme.colors
-    val density = LocalDensity.current
-    val state = remember(request) {
-        TransferSheetState(
-            entries = request.entries,
-            unsupported = request.unsupported,
-            existingKeys = request.existingKeys,
-            isExport = request.isExport
-        )
-    }
-    var query by remember { mutableStateOf("") }
-    var revision by remember { mutableIntStateOf(0) }
-    var unfilteredHeightPx by remember { mutableFloatStateOf(0f) }
-    val visible = remember(query, revision) { state.visible(query) }
-    val selectedCount = remember(revision) { state.selectedCount() }
-    val allSelected = remember(revision) { state.allSelectableSelected() }
-    val warnings = request.warnings.orEmpty()
-    val imeLift = rememberImportSearchImeLift()
-    val lockSearchHeight = query.isNotEmpty() && unfilteredHeightPx > 1f
-    val fillSheet = lockSearchHeight || state.shown.size >= 8
 
-    fun bump() {
-        revision++
-    }
-
-    val confirmEnabled = selectedCount > 0
-    val confirmLabel = stringResource(
-        if (request.isExport) {
-            R.string.transfer_export_confirm
-        } else {
-            R.string.transfer_import_confirm
-        },
-        selectedCount
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = TRANSFER_SHEET_MAX_HEIGHT)
-            .then(
-                when {
-                    lockSearchHeight ->
-                        Modifier.height(with(density) { unfilteredHeightPx.toDp() })
-                    fillSheet -> Modifier.height(TRANSFER_SHEET_MAX_HEIGHT)
-                    else -> Modifier
-                }
-            )
-            .onSizeChanged { size ->
-                if (query.isEmpty() && size.height > 0) {
-                    unfilteredHeightPx = size.height.toFloat()
-                }
-            }
-            .then(if (padded) Modifier.padding(horizontal = 20.dp) else Modifier)
-    ) {
-        if (nested && onBack != null) {
-            ImportSubPageHeader(
-                title = request.title.ifBlank {
-                    stringResource(
-                        if (request.isExport) {
-                            R.string.transfer_export_title
-                        } else {
-                            R.string.transfer_import_title
-                        }
-                    )
-                },
-                onBack = onBack
-            )
-        } else {
-            BasicText(
-                text = request.title,
-                style = TextStyle(
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onSurface,
-                    letterSpacing = 0.sp
-                )
-            )
-            Spacer(Modifier.height(4.dp))
-        }
-        BasicText(
-            text = request.summary,
-            style = TextStyle(
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = colors.onSurfaceSecondary,
-                letterSpacing = 0.sp
-            )
-        )
-        if (warnings.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            BasicText(
-                text = stringResource(R.string.transfer_warnings, warnings.size),
-                style = TextStyle(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.warning,
-                    letterSpacing = 0.sp
-                ),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(FlCorners.Pill))
-                    .background(colors.warningContainer)
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            )
-            val unsupportedSkip = stringResource(R.string.warn_skip_unsupported_type)
-            val skippedUnsupported = warnings.count { it == unsupportedSkip }
-            if (skippedUnsupported > 0) {
-                Spacer(Modifier.height(6.dp))
-                BasicText(
-                    text = stringResource(R.string.import_skipped_unsupported, skippedUnsupported),
-                    style = TextStyle(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.warning,
-                        letterSpacing = 0.sp
-                    )
-                )
-            } else {
-                Spacer(Modifier.height(6.dp))
-                BasicText(
-                    text = warnings.first(),
-                    style = TextStyle(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.onSurfaceSecondary,
-                        letterSpacing = 0.sp
-                    ),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Column(
-            modifier = Modifier
-                .then(if (fillSheet) Modifier.weight(1f) else Modifier)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.Bottom
-        ) {
-            if (visible.isEmpty()) {
-                ImportEmptySearchState(stringResource(R.string.transfer_no_match))
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(colors.block)
-                ) {
-                    visible.forEachIndexed { index, entry ->
-                        TransferEntryRow(
-                            entry = entry,
-                            checked = state.isChecked(entry),
-                            blocked = state.isBlocked(entry),
-                            alreadyInVault = state.alreadyInVault(entry),
-                            onToggle = {
-                                state.toggle(entry)
-                                bump()
-                            }
-                        )
-                        if (index != visible.lastIndex) {
-                            FlSectionDivider()
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FlPillChip(
-                text = stringResource(R.string.transfer_select_all),
-                active = allSelected,
-                onClick = {
-                    state.selectAll(!allSelected)
-                    bump()
-                }
-            )
-            FlPillChip(
-                text = stringResource(R.string.transfer_invert),
-                onClick = {
-                    state.invert()
-                    bump()
-                }
-            )
-            if (state.hasExisting) {
-                FlPillChip(
-                    text = stringResource(R.string.transfer_new_only),
-                    onClick = {
-                        state.newOnly()
-                        bump()
-                    }
-                )
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .flElasticPress()
-                    .clip(CircleShape)
-                    .background(colors.block)
-                    .flPressSurface(shape = CircleShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                BasicText(
-                    text = stringResource(R.string.cancel),
-                    style = TextStyle(
-                        color = colors.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.sp
-                    )
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .alpha(if (confirmEnabled) 1f else 0.45f)
-                    .flElasticPress(enabled = confirmEnabled)
-                    .clip(CircleShape)
-                    .background(colors.primary)
-                    .flPressSurface(enabled = confirmEnabled, shape = CircleShape)
-                    .clickable(
-                        enabled = confirmEnabled,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        val selected = state.confirmed()
-                        UiBridge.transferSheetRequest.value = null
-                        if (onConfirm != null) {
-                            onConfirm(selected)
-                        } else {
-                            val callback = request.callback
-                            onDismiss()
-                            callback.onConfirmed(selected)
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                BasicText(
-                    text = confirmLabel,
-                    style = TextStyle(
-                        color = colors.onPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.sp
-                    )
-                )
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        ImportSearchBar(
-            query = query,
-            onQueryChange = { query = it },
-            hint = stringResource(R.string.search_hint)
-        )
-        Spacer(Modifier.height(imeLift))
-    }
-}
-
-@Composable
-private fun TransferEntryRow(
-    entry: TotpEntry,
-    checked: Boolean,
-    blocked: Boolean,
-    alreadyInVault: Boolean,
-    onToggle: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val typeLabel = when {
-        entry.isSteam() -> stringResource(R.string.transfer_type_steam)
-        entry.isHotp() -> stringResource(R.string.transfer_type_hotp)
-        else -> stringResource(R.string.transfer_type_totp)
-    }
-    val source = entry.displaySource()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .alpha(if (blocked) 0.45f else 1f)
-            .then(if (blocked) Modifier else Modifier.flPressSurface())
-            .clickable(
-                enabled = !blocked,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onToggle
-            )
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(if (checked) colors.primary else colors.inset),
-            contentAlignment = Alignment.Center
-        ) {
-            if (checked) {
-                Image(
-                    painter = painterResource(R.drawable.ic_check),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(colors.onPrimary),
-                    modifier = Modifier.size(12.dp)
-                )
-            }
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BasicText(
-                    text = entry.displayName(),
-                    style = TextStyle(
-                        color = colors.onSurface,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Spacer(Modifier.width(6.dp))
-                TransferStatusPill(typeLabel, compact = true)
-                if (alreadyInVault) {
-                    Spacer(Modifier.width(6.dp))
-                    TransferStatusPill(
-                        stringResource(R.string.transfer_already_in_vault),
-                        compact = true
-                    )
-                }
-                if (blocked) {
-                    Spacer(Modifier.width(6.dp))
-                    TransferStatusPill(
-                        stringResource(R.string.transfer_mode_unsupported).trim().trimStart('·').trim(),
-                        compact = true
-                    )
-                }
-            }
-            val account = entry.displayAccount()
-            val metadata = listOf(account, source)
-                .filter { it.isNotEmpty() && it != entry.displayName() }
-                .distinct()
-                .joinToString(" · ")
-            if (metadata.isNotEmpty()) {
-                BasicText(
-                    text = metadata,
-                    style = TextStyle(
-                        color = colors.onSurfaceSecondary,
-                        fontSize = 12.sp,
-                        letterSpacing = 0.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TransferStatusPill(text: String, compact: Boolean = false) {
-    val colors = FlTheme.colors
-    BasicText(
-        text = text,
-        style = TextStyle(
-            color = colors.onSurfaceSecondary,
-            fontSize = if (compact) 10.5.sp else 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.sp
-        ),
-        modifier = Modifier
-            .clip(RoundedCornerShape(FlCorners.Pill))
-            .background(colors.inset)
-            .padding(
-                horizontal = if (compact) 6.dp else 8.dp,
-                vertical = if (compact) 1.5.dp else 3.dp
-            ),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis
-    )
-}
-
-@Composable
-private fun ExportFeaturedCard(onClick: () -> Unit) {
-    val colors = FlTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val cardBg by animateColorAsState(
-        targetValue = if (pressed) colors.inset else colors.block,
-        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
-        label = "exportFeaturedBg"
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .flElasticPress(maxGrowth = 0.03f)
-            .clip(RoundedCornerShape(FlCorners.Card))
-            .background(cardBg)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 14.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Image(
-            painter = painterResource(R.drawable.ic_export),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(colors.primary),
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BasicText(
-                    text = stringResource(R.string.export_featured_title),
-                    style = TextStyle(
-                        color = colors.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Spacer(Modifier.width(8.dp))
-                BasicText(
-                    text = stringResource(R.string.export_featured_badge),
-                    style = TextStyle(
-                        color = colors.primary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.sp
-                    ),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(FlCorners.Pill))
-                        .background(colors.primaryContainer)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    maxLines = 1
-                )
-            }
-            Spacer(Modifier.height(3.dp))
-            BasicText(
-                text = stringResource(R.string.export_featured_desc),
-                style = TextStyle(
-                    color = colors.onSurfaceSecondary,
-                    fontSize = 12.sp,
-                    letterSpacing = 0.sp
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun ExportFormatRow(
-    title: String,
-    badge: String,
-    description: String,
-    onClick: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
-    val rowBg by animateColorAsState(
-        targetValue = if (pressed) pressedOverlay else Color.Transparent,
-        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
-        label = "exportFormatRowBg"
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(rowBg)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BasicText(
-                    text = title,
-                    style = TextStyle(
-                        color = colors.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Spacer(Modifier.width(8.dp))
-                BasicText(
-                    text = badge,
-                    style = TextStyle(
-                        color = colors.primary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.sp
-                    ),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(FlCorners.Pill))
-                        .background(colors.primaryContainer)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    maxLines = 1
-                )
-            }
-            Spacer(Modifier.height(2.dp))
-            BasicText(
-                text = description,
-                style = TextStyle(
-                    color = colors.onSurfaceTertiary,
-                    fontSize = 12.sp,
-                    letterSpacing = 0.sp
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
 
 @Composable
 private fun SortSheetContent(onDismiss: () -> Unit) {
@@ -4122,1393 +3340,6 @@ private fun FilterSheetContent(onDismiss: () -> Unit) {
     }
 }
 
-/** `prism_ui/lib/page_transition.dart` `_pushSpring`: 300ms critically damped. */
-private const val IMPORT_PUSH_STIFFNESS = 438.65f
-private const val IMPORT_PUSH_SPEED = 9f
-private const val IMPORT_COVERED_SLIDE = 0.3f
-private val IMPORT_COVERED_DIM = Color(0x1A000000)
-private val IMPORT_LEVEL2_HEIGHT = 560.dp
-private const val IMPORT_PKG_AEGIS = "com.beemdevelopment.aegis"
-private const val IMPORT_PKG_AZURE = "com.azure.authenticator"
-
-private data class ImportFileFormat(
-    val titleRes: Int,
-    val descRes: Int,
-    val extensions: String,
-    val keywords: String
-)
-
-private val IMPORT_FILE_FORMATS = listOf(
-    ImportFileFormat(
-        R.string.import_format_totpull_enc,
-        R.string.import_format_totpull_enc_desc,
-        ".totpull",
-        "totpull encrypted backup vault groups sort layout preferences"
-    ),
-    ImportFileFormat(
-        R.string.import_format_totpull_plain,
-        R.string.import_format_totpull_plain_desc,
-        ".totpull.json",
-        "totpull plaintext backup json vault layout preferences"
-    ),
-    ImportFileFormat(
-        R.string.import_format_aegis,
-        R.string.import_format_aegis_desc,
-        ".json",
-        "aegis authenticator password encrypted plaintext vault"
-    ),
-    ImportFileFormat(
-        R.string.import_format_twofas,
-        R.string.import_format_twofas_desc,
-        ".2fas",
-        "2fas auth password encrypted plaintext backup groups"
-    ),
-    ImportFileFormat(
-        R.string.import_format_stratum,
-        R.string.import_format_stratum_desc,
-        ".json",
-        "stratum authenticator pro totp hotp steam categories"
-    ),
-    ImportFileFormat(
-        R.string.import_format_freeotp,
-        R.string.import_format_freeotp_desc,
-        ".json",
-        "freeotp freeotp+ token backup signed-byte secrets"
-    ),
-    ImportFileFormat(
-        R.string.import_format_proton,
-        R.string.import_format_proton_desc,
-        ".json",
-        "proton authenticator json export"
-    ),
-    ImportFileFormat(
-        R.string.import_format_bitwarden,
-        R.string.import_format_bitwarden_desc,
-        ".json / .csv",
-        "bitwarden vault json csv export"
-    ),
-    ImportFileFormat(
-        R.string.import_format_andotp,
-        R.string.import_format_andotp_desc,
-        ".json",
-        "andotp plaintext json backup tags"
-    ),
-    ImportFileFormat(
-        R.string.import_format_steam,
-        R.string.import_format_steam_desc,
-        ".maFile",
-        "steam desktop authenticator guard shared secret mafile"
-    ),
-    ImportFileFormat(
-        R.string.import_format_google,
-        R.string.import_format_google_desc,
-        ".txt",
-        "google authenticator otpauth migration uri txt"
-    ),
-    ImportFileFormat(
-        R.string.import_format_csv,
-        R.string.import_format_csv_desc,
-        ".csv / .tsv",
-        "generic csv tsv keepassxc 1password spreadsheet"
-    )
-)
-
-@Composable
-private fun ImportSheetContent(
-    onDismiss: () -> Unit,
-    onNestedBackChanged: (Boolean) -> Unit,
-    isSheetOpen: Boolean,
-    initialTransfer: TransferSheetRequest? = null,
-    initialParent: ImportSubPage = ImportSubPage.ROOT,
-    initialRouteTarget: ExtractTargetInfo? = null
-) {
-    val targets = remember(UiBridge.moduleReady.value, UiBridge.infoVersion.intValue) {
-        ExtractTargetInfo.sortForPicker(UiBridge.host?.extractTargets() ?: emptyList())
-    }
-    val resolvedInitialRoute = remember(targets, initialRouteTarget?.packageName) {
-        val packageName = initialRouteTarget?.packageName
-        if (packageName.isNullOrEmpty()) {
-            initialRouteTarget
-        } else {
-            targets.firstOrNull { it.packageName == packageName } ?: initialRouteTarget
-        }
-    }
-    var topPage by remember {
-        mutableStateOf(
-            if (initialTransfer != null) ImportSubPage.TRANSFER else ImportSubPage.ROOT
-        )
-    }
-    var underPage by remember { mutableStateOf<ImportSubPage?>(null) }
-    var routeTarget by remember { mutableStateOf(resolvedInitialRoute) }
-    var transferParentPage by remember {
-        mutableStateOf(if (initialTransfer != null) initialParent else ImportSubPage.ROOT)
-    }
-    var transferRequest by remember { mutableStateOf(initialTransfer) }
-    var fileQuery by remember { mutableStateOf("") }
-    var appQuery by remember { mutableStateOf("") }
-    var rootHeightPx by remember { mutableFloatStateOf(0f) }
-    var routeHeightPx by remember { mutableFloatStateOf(0f) }
-    var transferHeightPx by remember { mutableFloatStateOf(0f) }
-    var progress by remember { mutableFloatStateOf(1f) }
-    var navJob by remember { mutableStateOf<Job?>(null) }
-    val scope = rememberCoroutineScope()
-    val focusManager = LocalFocusManager.current
-    val density = LocalDensity.current
-    val nestedBack = isSheetOpen && (topPage != ImportSubPage.ROOT || underPage != null)
-    val nestedBackState = rememberUpdatedState(onNestedBackChanged)
-    // Keep parent sheet-back gating in the same frame as this page, and always
-    // clear it if ImportSheetContent leaves composition while nested.
-    SideEffect {
-        nestedBackState.value(nestedBack)
-    }
-    DisposableEffect(Unit) {
-        onDispose { nestedBackState.value(false) }
-    }
-    var backCommitInFlight by remember { mutableStateOf(false) }
-
-    suspend fun animateProgress(to: Float, initialVelocity: Float) {
-        val from = progress
-        if (abs(from - to) < 0.0005f) {
-            progress = to
-            return
-        }
-        val motion = AnalyticalSpring(
-            stiffness = IMPORT_PUSH_STIFFNESS,
-            dampingRatio = 1f,
-            from = from,
-            to = to,
-            initialVelocity = initialVelocity
-        )
-        var lastNanos = 0L
-        var elapsed = 0f
-        while (!motion.isDone(elapsed) && elapsed < 1.2f) {
-            withFrameNanos { now ->
-                if (lastNanos != 0L) {
-                    elapsed += (now - lastNanos) / 1_000_000_000f
-                }
-                lastNanos = now
-                progress = motion.x(elapsed)
-            }
-        }
-        progress = to
-    }
-
-    fun previousPage(): ImportSubPage? = importPreviousPage(topPage, transferParentPage)
-
-    fun settleAfterPop() {
-        val previous = previousPage() ?: return
-        Snapshot.withMutableSnapshot {
-            if (previous == ImportSubPage.ROOT) {
-                fileQuery = ""
-                appQuery = ""
-            }
-            topPage = previous
-            underPage = null
-            progress = 1f
-            if (previous != ImportSubPage.FROM_APP && previous != ImportSubPage.FROM_APP_ROUTE) {
-                routeTarget = null
-            }
-            if (previous != ImportSubPage.TRANSFER) {
-                transferRequest = null
-            }
-        }
-    }
-
-    fun pushPage(next: ImportSubPage) {
-        if (next == topPage) return
-        focusManager.clearFocus()
-        navJob?.cancel()
-        Snapshot.withMutableSnapshot {
-            underPage = topPage
-            topPage = next
-            progress = 0f
-        }
-        navJob = scope.launch {
-            animateProgress(1f, IMPORT_PUSH_SPEED)
-            underPage = null
-        }
-    }
-
-    fun pushTransfer(request: TransferSheetRequest) {
-        if (request.isExport) return
-        focusManager.clearFocus()
-        navJob?.cancel()
-        val alreadyOnTransfer = topPage == ImportSubPage.TRANSFER
-        Snapshot.withMutableSnapshot {
-            transferRequest = request
-            if (!alreadyOnTransfer) {
-                transferParentPage = topPage
-                underPage = topPage
-                topPage = ImportSubPage.TRANSFER
-                progress = 0f
-            }
-        }
-        if (!alreadyOnTransfer) {
-            navJob = scope.launch {
-                animateProgress(1f, IMPORT_PUSH_SPEED)
-                underPage = null
-            }
-        }
-    }
-
-    fun popPage() {
-        val previous = previousPage() ?: return
-        focusManager.clearFocus()
-        navJob?.cancel()
-        underPage = previous
-        navJob = scope.launch {
-            val from = progress
-            animateProgress(0f, -IMPORT_PUSH_SPEED * from)
-            settleAfterPop()
-        }
-    }
-
-    val pendingTransfer = UiBridge.transferSheetRequest.value
-    LaunchedEffect(pendingTransfer, isSheetOpen) {
-        if (!isSheetOpen) return@LaunchedEffect
-        val request = pendingTransfer ?: return@LaunchedEffect
-        if (!shouldNestImportTransfer(true, request)) return@LaunchedEffect
-        val consumed = UiBridge.consumeTransferSheetRequest() ?: return@LaunchedEffect
-        pushTransfer(consumed)
-    }
-
-    PredictiveBackHandler(
-        enabled = isSheetOpen && topPage != ImportSubPage.ROOT && !backCommitInFlight
-    ) { progressFlow ->
-        val previous = previousPage() ?: return@PredictiveBackHandler
-        navJob?.cancel()
-        var committed = false
-        try {
-            underPage = previous
-            progressFlow.collect { event ->
-                progress = (1f - event.progress).coerceIn(0f, 1f)
-            }
-            committed = true
-            backCommitInFlight = true
-            val from = progress
-            // Settle on [scope] so a second back gesture cannot cancel this
-            // coroutine and snap the nested page back to progress = 1f.
-            navJob = scope.launch {
-                try {
-                    animateProgress(0f, -IMPORT_PUSH_SPEED * from)
-                    settleAfterPop()
-                } finally {
-                    backCommitInFlight = false
-                }
-            }
-        } catch (_: CancellationException) {
-            if (!committed) {
-                withContext(NonCancellable) {
-                    animateProgress(1f, 0f)
-                    underPage = null
-                }
-            }
-        }
-    }
-
-    val level2Px = with(density) { IMPORT_LEVEL2_HEIGHT.toPx() }
-    fun heightOf(page: ImportSubPage): Float = when (page) {
-        ImportSubPage.ROOT -> rootHeightPx
-        ImportSubPage.FILE_FORMATS, ImportSubPage.FROM_APP -> level2Px
-        ImportSubPage.FROM_APP_ROUTE -> routeHeightPx
-        ImportSubPage.TRANSFER -> transferHeightPx
-    }
-    val rawTopHeight = heightOf(topPage)
-    val rawUnderHeight = underPage?.let { heightOf(it) } ?: rawTopHeight
-    val topHeight = if (rawTopHeight > 1f) rawTopHeight else rawUnderHeight
-    val underHeight = if (rawUnderHeight > 1f) rawUnderHeight else topHeight
-    val displayHeightPx = if (underPage != null && topHeight > 1f && underHeight > 1f) {
-        flLerp(underHeight, topHeight, progress)
-    } else {
-        topHeight
-    }
-
-    val showing = buildList {
-        underPage?.let { add(it) }
-        add(topPage)
-    }.distinct()
-
-    val measuringTransfer = (topPage == ImportSubPage.TRANSFER || underPage == ImportSubPage.TRANSFER) &&
-        transferHeightPx <= 1f
-    val wrapTransfer = topPage == ImportSubPage.TRANSFER && underPage == null
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                when {
-                    measuringTransfer || wrapTransfer ->
-                        Modifier.heightIn(max = TRANSFER_SHEET_MAX_HEIGHT).wrapContentHeight()
-                    displayHeightPx > 1f -> Modifier.height(with(density) { displayHeightPx.toDp() })
-                    else -> Modifier.heightIn(max = TRANSFER_SHEET_MAX_HEIGHT)
-                }
-            )
-            .clipToBounds()
-    ) {
-        for (page in showing) {
-            val isTop = page == topPage
-            val isUnder = page == underPage
-            key(page) {
-                ImportCardLayer(
-                    isTop = isTop,
-                    isUnder = isUnder,
-                    progress = progress,
-                    fillHeight = page == ImportSubPage.FILE_FORMATS ||
-                        page == ImportSubPage.FROM_APP,
-                    onMeasuredHeight = { measured ->
-                        when (page) {
-                            ImportSubPage.ROOT -> if (measured > 1f) rootHeightPx = measured
-                            ImportSubPage.FROM_APP_ROUTE -> if (measured > 1f) routeHeightPx = measured
-                            ImportSubPage.TRANSFER -> if (measured > 1f) transferHeightPx = measured
-                            else -> Unit
-                        }
-                    }
-                ) {
-                    when (page) {
-                        ImportSubPage.ROOT -> ImportRootPage(
-                            targets = targets,
-                            onDismiss = onDismiss,
-                            onOpenFileFormats = { pushPage(ImportSubPage.FILE_FORMATS) },
-                            onOpenFromApp = { pushPage(ImportSubPage.FROM_APP) }
-                        )
-                        ImportSubPage.FILE_FORMATS -> ImportFileFormatsPage(
-                            query = fileQuery,
-                            onQueryChange = { fileQuery = it },
-                            onBack = { popPage() }
-                        )
-                        ImportSubPage.FROM_APP -> ImportFromAppPage(
-                            targets = targets,
-                            query = appQuery,
-                            onQueryChange = { appQuery = it },
-                            onBack = { popPage() },
-                            onDismiss = onDismiss,
-                            onOpenRoute = { target ->
-                                routeTarget = target
-                                pushPage(ImportSubPage.FROM_APP_ROUTE)
-                            }
-                        )
-                        ImportSubPage.FROM_APP_ROUTE -> {
-                            val target = routeTarget
-                            if (target != null) {
-                                ImportAppRoutePage(
-                                    target = target,
-                                    onBack = { popPage() },
-                                    onDismiss = onDismiss
-                                )
-                            }
-                        }
-                        ImportSubPage.TRANSFER -> {
-                            val request = transferRequest
-                            if (request != null) {
-                                TransferSheetContent(
-                                    request = request,
-                                    onDismiss = { popPage() },
-                                    nested = true,
-                                    onBack = { popPage() },
-                                    padded = false,
-                                    onConfirm = { selected ->
-                                        onDismiss()
-                                        request.callback.onConfirmed(selected)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ImportCardLayer(
-    isTop: Boolean,
-    isUnder: Boolean,
-    progress: Float,
-    fillHeight: Boolean,
-    onMeasuredHeight: (Float) -> Unit,
-    content: @Composable () -> Unit
-) {
-    val colors = FlTheme.colors
-    val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
-    val dir = if (ltr) 1f else -1f
-    val covered = (1f - progress).coerceIn(0f, 1f)
-    val underCover = progress.coerceIn(0f, 1f)
-    val moving = progress < 0.999f
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
-            .zIndex(if (isTop) 1f else 0f)
-            .graphicsLayer {
-                translationX = when {
-                    isTop -> dir * size.width * covered
-                    isUnder -> -dir * IMPORT_COVERED_SLIDE * size.width * underCover
-                    else -> 0f
-                }
-            }
-            .then(
-                if (isTop && moving) {
-                    Modifier.drawBehind {
-                        val sigma = 12.dp.toPx()
-                        val shadowW = 3f * sigma
-                        val shares = floatArrayOf(0.5f, 0.3085f, 0.1587f, 0.0668f, 0.0228f, 0f)
-                        val stops = floatArrayOf(0f, 1f / 6f, 1f / 3f, 0.5f, 2f / 3f, 1f)
-                        val shadowColors = shares.map { Color.Black.copy(alpha = 0.04f * it) }
-                        if (ltr) {
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    colorStops = stops.zip(shadowColors).map { it.first to it.second }
-                                        .toTypedArray(),
-                                    startX = 0f,
-                                    endX = -shadowW
-                                ),
-                                topLeft = Offset(-shadowW, 0f),
-                                size = Size(shadowW, size.height)
-                            )
-                        } else {
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    colorStops = stops.zip(shadowColors)
-                                        .map { it.first to it.second }
-                                        .toTypedArray(),
-                                    startX = size.width,
-                                    endX = size.width + shadowW
-                                ),
-                                topLeft = Offset(size.width, 0f),
-                                size = Size(shadowW, size.height)
-                            )
-                        }
-                    }
-                } else {
-                    Modifier
-                }
-            )
-            .onSizeChanged { size ->
-                if (!fillHeight) onMeasuredHeight(size.height.toFloat())
-            }
-            .background(colors.sheet)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
-                .padding(horizontal = 20.dp)
-        ) {
-            content()
-        }
-        if (isUnder && moving) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(IMPORT_COVERED_DIM.copy(alpha = 0.10f * underCover))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-            )
-        }
-    }
-}
-
-@Composable
-private fun ImportRootPage(
-    targets: List<ExtractTargetInfo>,
-    onDismiss: () -> Unit,
-    onOpenFileFormats: () -> Unit,
-    onOpenFromApp: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val availableCount = targets.count { it.canExtract }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-    ) {
-        BasicText(
-            text = stringResource(R.string.action_add),
-            style = TextStyle(
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.onSurface,
-                letterSpacing = 0.sp
-            )
-        )
-        Spacer(Modifier.height(14.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ImportActionTile(
-                title = stringResource(R.string.action_scan),
-                iconRes = R.drawable.ic_search,
-                onClick = {
-                    UiBridge.host?.onImportScan()
-                },
-                modifier = Modifier.weight(1f)
-            )
-            ImportActionTile(
-                title = stringResource(R.string.action_file),
-                iconRes = R.drawable.ic_folder,
-                onClick = onOpenFileFormats,
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ImportActionTile(
-                title = stringResource(R.string.action_paste),
-                iconRes = R.drawable.ic_copy,
-                onClick = {
-                    UiBridge.host?.onImportClipboard()
-                },
-                modifier = Modifier.weight(1f)
-            )
-            ImportActionTile(
-                title = stringResource(R.string.edit_title_new),
-                iconRes = R.drawable.ic_add,
-                onClick = {
-                    onDismiss()
-                    UiBridge.host?.onImportManual()
-                },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Spacer(Modifier.height(14.dp))
-        ImportFromAppEntryCard(
-            availableCount = availableCount,
-            totalCount = targets.size,
-            onClick = onOpenFromApp
-        )
-    }
-}
-
-@Composable
-private fun ImportFromAppEntryCard(
-    availableCount: Int,
-    totalCount: Int,
-    onClick: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val cardBg by animateColorAsState(
-        targetValue = if (pressed) colors.inset else colors.block,
-        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
-        label = "importFromAppCardBg"
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .flElasticPress(maxGrowth = 0.03f)
-            .clip(RoundedCornerShape(FlCorners.Card))
-            .background(cardBg)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 14.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Image(
-            painter = painterResource(R.drawable.ic_lsposed),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(colors.primary),
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(Modifier.width(12.dp))
-        BasicText(
-            text = stringResource(R.string.action_from_app),
-            style = TextStyle(
-                color = colors.onSurface,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.sp
-            ),
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        BasicText(
-            text = stringResource(R.string.import_from_app_available, availableCount, totalCount),
-            style = TextStyle(
-                color = colors.primary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.sp
-            ),
-            modifier = Modifier
-                .clip(RoundedCornerShape(FlCorners.Pill))
-                .background(colors.primaryContainer)
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-            maxLines = 1
-        )
-        Spacer(Modifier.width(6.dp))
-        Image(
-            painter = painterResource(R.drawable.ic_chevron_right),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
-
-@Composable
-private fun ImportSubPageHeader(
-    title: String,
-    onBack: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val backDesc = stringResource(R.string.import_back)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .flElasticPress()
-                .clip(CircleShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onBack
-                )
-                .semantics { contentDescription = backDesc },
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(R.drawable.ic_chevron_right),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(colors.onSurface),
-                modifier = Modifier
-                    .size(22.dp)
-                    .graphicsLayer { rotationZ = 180f }
-            )
-        }
-        Spacer(Modifier.width(4.dp))
-        BasicText(
-            text = title,
-            style = TextStyle(
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.onSurface,
-                letterSpacing = 0.sp
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-/**
- * Extra bottom lift for Import Level-2 search chrome.
- * [FlSheetContainer] already applies navigation-bar padding, so subtract that
- * inset from the live IME height and keep an 8.dp gap above the keyboard.
- */
-@Composable
-private fun rememberImportSearchImeLift(): Dp {
-    val density = LocalDensity.current
-    val view = LocalView.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val rootInsets = ViewCompat.getRootWindowInsets(view)
-    val navBottomPx = rootInsets
-        ?.getInsets(WindowInsetsCompat.Type.navigationBars())
-        ?.bottom
-        ?: 0
-    val liftPx = (imeBottomPx - navBottomPx).coerceAtLeast(0)
-    val lift = with(density) { liftPx.toDp() }
-    return if (imeBottomPx > 0) lift + 8.dp else 0.dp
-}
-
-@Composable
-private fun ImportSearchBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    hint: String
-) {
-    val colors = FlTheme.colors
-    val focusManager = LocalFocusManager.current
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(FlCorners.Card)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(44.dp)
-            .clip(shape)
-            .background(colors.inset)
-            .then(
-                if (focused) {
-                    Modifier.border(1.4.dp, colors.primary.copy(alpha = 0.65f), shape)
-                } else {
-                    Modifier
-                }
-            )
-            .padding(start = 14.dp, end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Image(
-            painter = painterResource(R.drawable.ic_search),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(
-                if (focused) colors.primary else colors.onSurfaceSecondary
-            ),
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(10.dp))
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            if (query.isEmpty()) {
-                BasicText(
-                    text = hint,
-                    style = TextStyle(
-                        fontSize = 14.sp,
-                        color = colors.onSurfaceTertiary,
-                        letterSpacing = 0.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = TextStyle(
-                    fontSize = 14.sp,
-                    color = colors.onSurface,
-                    letterSpacing = 0.sp
-                ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                cursorBrush = SolidColor(colors.primary),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { focused = it.isFocused }
-            )
-        }
-        if (query.isNotEmpty()) {
-            val clearDesc = stringResource(R.string.search_clear)
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .flElasticPress()
-                    .clip(CircleShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onQueryChange("") }
-                    .semantics { contentDescription = clearDesc },
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.ic_close),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(colors.onSurfaceSecondary),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        } else {
-            Spacer(Modifier.width(6.dp))
-        }
-    }
-}
-
-@Composable
-private fun ImportEmptySearchState(text: String) {
-    val colors = FlTheme.colors
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 36.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        BasicText(
-            text = text,
-            style = TextStyle(
-                fontSize = 14.sp,
-                color = colors.onSurfaceTertiary,
-                letterSpacing = 0.sp
-            )
-        )
-    }
-}
-
-@Composable
-private fun ImportFileFormatsPage(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onBack: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val context = LocalContext.current
-    val needle = query.trim().lowercase(Locale.ROOT)
-    val formats = remember(needle, context) {
-        if (needle.isEmpty()) {
-            IMPORT_FILE_FORMATS
-        } else {
-            IMPORT_FILE_FORMATS.filter { format ->
-                val haystack = buildString {
-                    append(context.getString(format.titleRes))
-                    append(' ')
-                    append(context.getString(format.descRes))
-                    append(' ')
-                    append(format.extensions)
-                    append(' ')
-                    append(format.keywords)
-                }.lowercase(Locale.ROOT)
-                haystack.contains(needle)
-            }
-        }
-    }
-    val pickFile: () -> Unit = {
-        UiBridge.host?.let { it.onImportFile() }
-    }
-
-    val imeLift = rememberImportSearchImeLift()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxHeight()
-    ) {
-        ImportSubPageHeader(
-            title = stringResource(R.string.action_file),
-            onBack = onBack
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.Bottom
-        ) {
-            ImportAutoDetectRow(onClick = pickFile)
-            Spacer(Modifier.height(10.dp))
-            if (formats.isEmpty()) {
-                ImportEmptySearchState(stringResource(R.string.import_no_matching_formats))
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(colors.block)
-                ) {
-                    formats.forEachIndexed { idx, format ->
-                        if (idx > 0) FlSectionDivider()
-                        ImportFileFormatRow(format = format, onClick = pickFile)
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-        Spacer(Modifier.height(12.dp))
-        ImportSearchBar(
-            query = query,
-            onQueryChange = onQueryChange,
-            hint = stringResource(R.string.import_file_search_hint)
-        )
-        Spacer(Modifier.height(imeLift))
-    }
-}
-
-@Composable
-private fun ImportAutoDetectRow(onClick: () -> Unit) {
-    val colors = FlTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val rowBg by animateColorAsState(
-        targetValue = if (pressed) colors.primaryContainer else colors.block,
-        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
-        label = "importAutoDetectBg"
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .flElasticPress(maxGrowth = 0.03f)
-            .clip(RoundedCornerShape(FlCorners.Card))
-            .background(rowBg)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Image(
-            painter = painterResource(R.drawable.ic_folder),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(colors.primary),
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            BasicText(
-                text = stringResource(R.string.import_file_autodetect),
-                style = TextStyle(
-                    color = colors.onSurface,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.sp
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            BasicText(
-                text = stringResource(R.string.import_file_autodetect_hint),
-                style = TextStyle(
-                    color = colors.onSurfaceSecondary,
-                    fontSize = 12.sp,
-                    letterSpacing = 0.sp
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun ImportFileFormatRow(
-    format: ImportFileFormat,
-    onClick: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
-    val rowBg by animateColorAsState(
-        targetValue = if (pressed) pressedOverlay else Color.Transparent,
-        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
-        label = "importFormatRowBg"
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(rowBg)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BasicText(
-                    text = stringResource(format.titleRes),
-                    style = TextStyle(
-                        color = colors.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Spacer(Modifier.width(8.dp))
-                BasicText(
-                    text = format.extensions,
-                    style = TextStyle(
-                        color = colors.primary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.sp
-                    ),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(FlCorners.Pill))
-                        .background(colors.primaryContainer)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    maxLines = 1
-                )
-            }
-            Spacer(Modifier.height(2.dp))
-            BasicText(
-                text = stringResource(format.descRes),
-                style = TextStyle(
-                    color = colors.onSurfaceTertiary,
-                    fontSize = 12.sp,
-                    letterSpacing = 0.sp
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun ImportFromAppPage(
-    targets: List<ExtractTargetInfo>,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onBack: () -> Unit,
-    onDismiss: () -> Unit,
-    onOpenRoute: (ExtractTargetInfo) -> Unit
-) {
-    val colors = FlTheme.colors
-    val needle = query.trim().lowercase(Locale.ROOT)
-    val filtered = remember(targets, needle) {
-        if (needle.isEmpty()) {
-            targets
-        } else {
-            targets.filter { target ->
-                target.label.lowercase(Locale.ROOT).contains(needle) ||
-                    target.packageName.lowercase(Locale.ROOT).contains(needle)
-            }
-        }
-    }
-
-    val imeLift = rememberImportSearchImeLift()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxHeight()
-    ) {
-        ImportSubPageHeader(
-            title = stringResource(R.string.action_from_app),
-            onBack = onBack
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.Bottom
-        ) {
-            if (filtered.isEmpty()) {
-                ImportEmptySearchState(stringResource(R.string.import_no_matching_apps))
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(colors.block)
-                ) {
-                    filtered.forEachIndexed { idx, target ->
-                        if (idx > 0) FlSectionDivider()
-                        ImportAppTargetRow(
-                            target = target,
-                            onClick = {
-                                if (!target.canExtract) return@ImportAppTargetRow
-                                if (target.supportsRoot) {
-                                    onOpenRoute(target)
-                                } else {
-                                    UiBridge.pendingImportOrigin =
-                                        ImportReturnOrigin(ImportSubPage.FROM_APP)
-                                    onDismiss()
-                                    UiBridge.host?.onImportFromApp(target.packageName)
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-        Spacer(Modifier.height(12.dp))
-        ImportSearchBar(
-            query = query,
-            onQueryChange = onQueryChange,
-            hint = stringResource(R.string.import_app_search_hint)
-        )
-        Spacer(Modifier.height(imeLift))
-    }
-}
-
-@Composable
-private fun ImportAppTargetRow(
-    target: ExtractTargetInfo,
-    onClick: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val canExtract = target.canExtract
-    val statusHint = target.block?.let { stringResource(it.hintRes) }
-    val targetInteraction = remember { MutableInteractionSource() }
-    val targetPressed by targetInteraction.collectIsPressedAsState()
-    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
-    val targetBg by animateColorAsState(
-        targetValue = if (targetPressed && canExtract) pressedOverlay else Color.Transparent,
-        animationSpec = tween(durationMillis = if (targetPressed) 80 else 200),
-        label = "importTargetBg"
-    )
-    val targetScale by animateFloatAsState(
-        targetValue = if (targetPressed && canExtract) 1.012f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
-        label = "importTargetScale"
-    )
-    val xposedTint = if (target.xposedAvailable) {
-        colors.primary
-    } else {
-        colors.onSurfaceTertiary.copy(alpha = 0.35f)
-    }
-    val rootTint = if (target.rootAvailable) {
-        colors.primary
-    } else {
-        colors.onSurfaceTertiary.copy(alpha = 0.35f)
-    }
-    val rowDescription = if (statusHint != null) {
-        "${target.label}, $statusHint"
-    } else {
-        target.label
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = targetScale
-                scaleY = targetScale
-            }
-            .background(targetBg)
-            .alpha(if (canExtract) 1f else 0.52f)
-            .semantics(mergeDescendants = true) {
-                contentDescription = rowDescription
-                if (!canExtract) {
-                    disabled()
-                }
-            }
-            .clickable(
-                enabled = canExtract,
-                interactionSource = targetInteraction,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            BasicText(
-                text = target.label,
-                style = TextStyle(
-                    color = if (canExtract) colors.onSurface else colors.onSurfaceTertiary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.sp
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (statusHint != null) {
-                BasicText(
-                    text = statusHint,
-                    style = TextStyle(
-                        color = if (target.installed) {
-                            colors.warning.copy(alpha = 0.85f)
-                        } else {
-                            colors.onSurfaceTertiary
-                        },
-                        fontSize = 12.sp,
-                        letterSpacing = 0.sp
-                    )
-                )
-            }
-        }
-        Image(
-            painter = painterResource(R.drawable.ic_lsposed),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(xposedTint),
-            modifier = Modifier.size(16.dp)
-        )
-        if (target.supportsRoot) {
-            Spacer(Modifier.width(6.dp))
-            Image(
-                painter = painterResource(R.drawable.ic_root_hash),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(rootTint),
-                modifier = Modifier.size(16.dp)
-            )
-        }
-        if (canExtract && target.supportsRoot) {
-            Spacer(Modifier.width(8.dp))
-            Image(
-                painter = painterResource(R.drawable.ic_chevron_right),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun ImportAppRoutePage(
-    target: ExtractTargetInfo,
-    onBack: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val title = when (target.packageName) {
-        IMPORT_PKG_AEGIS -> stringResource(R.string.route_aegis_title)
-        IMPORT_PKG_AZURE -> stringResource(R.string.route_azure_title)
-        else -> stringResource(R.string.route_app_title, target.label)
-    }
-    val rootLabel = if (target.packageName == IMPORT_PKG_AZURE) {
-        R.string.route_root_db
-    } else {
-        R.string.route_root_file
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .wrapContentHeight()
-    ) {
-        ImportSubPageHeader(
-            title = title,
-            onBack = onBack
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(colors.block)
-        ) {
-            ImportAppRouteRow(
-                title = stringResource(R.string.route_module_read),
-                iconRes = R.drawable.ic_lsposed,
-                enabled = target.xposedAvailable,
-                onClick = {
-                    UiBridge.pendingImportOrigin = ImportReturnOrigin(
-                        ImportSubPage.FROM_APP_ROUTE,
-                        target
-                    )
-                    onDismiss()
-                    UiBridge.host?.onImportFromAppRoute(target.packageName, false)
-                }
-            )
-            FlSectionDivider()
-            ImportAppRouteRow(
-                title = stringResource(rootLabel),
-                iconRes = R.drawable.ic_root_hash,
-                enabled = target.rootAvailable,
-                onClick = {
-                    UiBridge.host?.onImportFromAppRoute(target.packageName, true)
-                }
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-    }
-}
-
-@Composable
-private fun ImportAppRouteRow(
-    title: String,
-    @DrawableRes iconRes: Int,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
-    val rowBg by animateColorAsState(
-        targetValue = if (pressed && enabled) pressedOverlay else Color.Transparent,
-        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
-        label = "importRouteBg"
-    )
-    val iconTint = if (enabled) colors.primary else colors.onSurfaceTertiary.copy(alpha = 0.35f)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (enabled) Modifier.flElasticPress(maxGrowth = 0.03f) else Modifier)
-            .then(if (enabled) Modifier.flPressSurface(shape = RoundedCornerShape(0.dp)) else Modifier)
-            .background(rowBg)
-            .alpha(if (enabled) 1f else 0.52f)
-            .semantics(mergeDescendants = true) {
-                contentDescription = title
-                if (!enabled) disabled()
-            }
-            .clickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Image(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(iconTint),
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(12.dp))
-        BasicText(
-            text = title,
-            style = TextStyle(
-                color = if (enabled) colors.onSurface else colors.onSurfaceTertiary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.sp
-            ),
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun ImportActionTile(
-    title: String,
-    @DrawableRes iconRes: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = FlTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val tileBg by animateColorAsState(
-        targetValue = if (pressed) colors.inset else colors.block,
-        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
-        label = "importTileBg"
-    )
-    Row(
-        modifier = modifier
-            .heightIn(min = 52.dp)
-            .flElasticPress(maxGrowth = 0.05f)
-            .clip(RoundedCornerShape(FlCorners.Card))
-            .background(tileBg)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Image(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(colors.primary),
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(Modifier.width(10.dp))
-        BasicText(
-            text = title,
-            style = TextStyle(
-                color = colors.onSurface,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.sp
-            ),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
 
 @Composable
 private fun VaultToolsSheetContent(
@@ -6112,6 +3943,9 @@ private fun GroupHeader(row: HeaderRow) {
         label = "chevron"
     )
     val detail = if (row.folder || row.key.isEmpty()) "" else row.key
+    val canResync = !row.folder && row.key.isNotEmpty() &&
+        (UiBridge.host?.extractTargets()?.any { it.packageName == row.key } == true)
+    val resyncDesc = stringResource(R.string.group_resync)
     Row(
         Modifier
             .fillMaxWidth()
@@ -6162,6 +3996,27 @@ private fun GroupHeader(row: HeaderRow) {
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (canResync) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(FlCorners.Pill))
+                    .background(colors.primaryContainer)
+                    .clickable { UiBridge.host?.onImportFromApp(row.key) }
+                    .semantics { contentDescription = resyncDesc }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                BasicText(
+                    text = stringResource(R.string.group_resync),
+                    style = TextStyle(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary
+                    ),
+                    maxLines = 1
                 )
             }
         }
@@ -6302,13 +4157,34 @@ private fun EntryCard(
         label = "codeColor"
     )
     val cardShape = RoundedCornerShape(FlCorners.Card)
+    val hiddenForA11y = !isRevealed
+    val hiddenCodeLabel = stringResource(R.string.code_hidden)
+    val accountForA11y = entry.displayAccount()
+    val cardDesc = buildString {
+        append(entry.displayName())
+        if (accountForA11y.isNotEmpty() && accountForA11y != entry.displayName()) {
+            append(", ")
+            append(accountForA11y)
+        }
+        if (hiddenForA11y) {
+            append(", ")
+            append(hiddenCodeLabel)
+        }
+    }
     val effectivePeriod = if (entry.isSteam()) 30 else Math.max(1, entry.period)
     val isTimed = entry.isSupported() && !entry.isHotp()
     val seconds = if (isTimed) TotpGenerator.secondsLeft(effectivePeriod, now) else 0L
     val urgent = isTimed && seconds <= 5 && effectivePeriod > 5
 
     val hidden = !isRevealed
-    val raw = if (entry.isSupported() && !hidden) TotpGenerator.generateAt(entry, now) else ""
+    val timeBucket = if (entry.isHotp()) {
+        entry.counter
+    } else {
+        (now / 1000L) / effectivePeriod.toLong()
+    }
+    val raw = remember(entry.id, entry.secret, entry.counter, timeBucket, hidden) {
+        if (entry.isSupported() && !hidden) TotpGenerator.generateAt(entry, now) else ""
+    }
     val display = when {
         hidden -> if (entry.isSteam()) "•••••" else if (entry.digits == 8) "•••• ••••" else "••• •••"
         raw.isEmpty() -> "----"
@@ -6316,7 +4192,9 @@ private fun EntryCard(
     }
     val showNextCode = UiBridge.nextCodePreview.value && isTimed && !hidden
     val nextHighlight = isTimed && seconds <= 10 && effectivePeriod > 10
-    val nextRaw = if (showNextCode) TotpGenerator.generateNext(entry, now) else ""
+    val nextRaw = remember(entry.id, entry.secret, entry.counter, timeBucket, showNextCode) {
+        if (showNextCode) TotpGenerator.generateNext(entry, now) else ""
+    }
     val nextFormatted = if (nextRaw.isNotEmpty()) {
         TotpGenerator.format(nextRaw, entry.isSteam())
     } else {
@@ -6348,6 +4226,7 @@ private fun EntryCard(
             }
             .clip(cardShape)
             .background(cardBg)
+            .semantics { contentDescription = cardDesc }
             .then(
                 if (isSelected || copied) {
                     Modifier.border(
@@ -6742,45 +4621,6 @@ private fun metaLine(entry: TotpEntry, groupMode: String): String {
         }
     }
     return sb.toString()
-}
-
-@Composable
-private fun IssuerBadge(entry: TotpEntry, dark: Boolean, modifier: Modifier = Modifier) {
-    val label = entry.displayName()
-    val seed = entry.issuer?.ifEmpty { entry.name } ?: label
-    val hue = badgeHue(seed)
-    val bgColor = if (dark) Color.hsl(hue, 0.40f, 0.24f) else Color.hsl(hue, 0.62f, 0.91f)
-    val fgColor = if (dark) Color.hsl(hue, 0.78f, 0.76f) else Color.hsl(hue, 0.62f, 0.34f)
-    Box(
-        modifier
-            .size(38.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(bgColor),
-        contentAlignment = Alignment.Center
-    ) {
-        BasicText(
-            text = badgeLetter(label),
-            style = TextStyle(
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = fgColor,
-                letterSpacing = 0.sp
-            ),
-            maxLines = 1
-        )
-    }
-}
-
-private fun badgeLetter(label: String): String {
-    val trimmed = label.trim()
-    if (trimmed.isEmpty()) return "?"
-    val count = Character.charCount(trimmed.codePointAt(0))
-    return trimmed.substring(0, count).uppercase(Locale.ROOT)
-}
-
-private fun badgeHue(seed: String?): Float {
-    val key = seed?.lowercase(Locale.ROOT).orEmpty().ifEmpty { "?" }
-    return ((key.hashCode().toLong() and 0x7fffffffL) % 360L).toFloat()
 }
 
 // ---------------------------------------------------------------------------

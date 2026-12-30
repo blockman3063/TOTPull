@@ -179,6 +179,30 @@ object CodesOrder {
         return duplicateIds
     }
 
+    /** Keepers retained for each duplicate group, in vault encounter order. */
+    @JvmStatic
+    fun duplicateKeepers(entries: List<TotpEntry>): List<TotpEntry> {
+        val groups = LinkedHashMap<String, MutableList<TotpEntry>>()
+        for (entry in entries) {
+            groups.getOrPut(entry.key()) { ArrayList() }.add(entry)
+        }
+        val keepers = ArrayList<TotpEntry>()
+        for (group in groups.values) {
+            if (group.size <= 1) {
+                continue
+            }
+            var keeper = group[0]
+            for (i in 1 until group.size) {
+                val candidate = group[i]
+                if (isBetterKeeper(candidate, keeper)) {
+                    keeper = candidate
+                }
+            }
+            keepers.add(keeper)
+        }
+        return keepers
+    }
+
     private fun isBetterKeeper(candidate: TotpEntry, current: TotpEntry): Boolean {
         if (candidate.usageCount != current.usageCount) {
             return candidate.usageCount > current.usageCount

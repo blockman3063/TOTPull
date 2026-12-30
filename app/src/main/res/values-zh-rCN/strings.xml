@@ -604,4 +604,27 @@
     <string name="backup_reminder_action">立即备份</string>
     <string name="backup_reminder_dismiss">7 天内不再提醒</string>
     <string name="import_skipped_unsupported">已跳过 %1$d 条不支持的 Yandex / mOTP 条目</string>
+    <string name="settings_clipboard_clear">清除已复制的验证码</string>
+    <string name="settings_clipboard_clear_hint">超时后从剪贴板移除本应用复制的验证码或密钥；若你之后复制了其他内容则不会覆盖。</string>
+    <string name="settings_clipboard_clear_off">关闭</string>
+    <string name="settings_clipboard_clear_30s">30 秒后</string>
+    <string name="settings_clipboard_clear_60s">60 秒后</string>
+    <string name="action_pin_selected">置顶或取消置顶所选</string>
+    <string name="dedup_confirm_message_keepers">发现 %1$d 条重复项。将保留 %2$d 条：%3$s。要删除多余副本吗？</string>
+    <string name="code_hidden">验证码已隐藏</string>
+    <string name="group_resync">重新同步</string>
+    <string name="onboarding_title">完成保险库安全设置</string>
+    <string name="onboarding_setup_body">导入验证码、保存加密备份，并可选择开启应用锁。</string>
+    <string name="onboarding_security_body">保险库已有条目，但尚未开启应用锁，也还没有加密备份。</string>
+    <string name="onboarding_import">导入</string>
+    <string name="onboarding_backup">备份</string>
+    <string name="onboarding_app_lock">应用锁</string>
+    <string name="onboarding_dismiss">关闭</string>
+    <string name="widget_description">显示常用 TOTPull 验证码；开启应用锁或隐藏验证码时仅显示锁定占位。</string>
+    <string name="widget_locked_title">已锁定</string>
+    <string name="widget_locked_body">打开 TOTPull 解锁后查看验证码。</string>
+    <string name="widget_hidden_title">已隐藏</string>
+    <string name="widget_hidden_body">验证码已隐藏。打开 TOTPull 查看。</string>
+    <string name="widget_empty_body">还没有验证码。点按打开 TOTPull。</string>
+    <string name="tile_totpull">TOTPull</string>
 </resources>

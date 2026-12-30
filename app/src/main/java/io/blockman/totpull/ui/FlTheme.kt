@@ -106,6 +106,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -1348,6 +1349,7 @@ fun FlFloatingDock(
     )
     val addInteraction = remember { MutableInteractionSource() }
     val addInteractive = addAlpha > 0.01f
+    val addDesc = stringResource(R.string.action_add)
 
     val barPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG) }
     val barPath = remember { Path() }
@@ -1394,7 +1396,7 @@ fun FlFloatingDock(
                 )
                 .then(
                     if (addInteractive) {
-                        Modifier.semantics { contentDescription = "+" }
+                        Modifier.semantics { contentDescription = addDesc }
                     } else {
                         Modifier.clearAndSetSemantics {}
                     }

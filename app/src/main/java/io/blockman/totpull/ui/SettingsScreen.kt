@@ -88,7 +88,11 @@ import kotlin.math.abs
 
 private sealed class SettingsLocalConfirm {
     data object ClearVault : SettingsLocalConfirm()
-    data class Deduplicate(val duplicateCount: Int) : SettingsLocalConfirm()
+    data class Deduplicate(
+        val duplicateCount: Int,
+        val keeperCount: Int,
+        val keeperPreview: String
+    ) : SettingsLocalConfirm()
 }
 
 enum class SettingsL2Page {
@@ -497,7 +501,8 @@ fun SettingsScreen(
                             hapticFeedback = hapticFeedback,
                             appLockEnabled = UiBridge.appLockEnabled.value,
                             appLockBiometric = UiBridge.appLockBiometric.value,
-                            appLockTimeoutMs = UiBridge.appLockTimeoutMs.value
+                            appLockTimeoutMs = UiBridge.appLockTimeoutMs.value,
+                            clipboardClearTimeoutMs = AppPrefs.clipboardClearTimeoutMs(context)
                         )
                         SettingsL2Page.XPOSED -> XposedL2(
                             moduleOk = moduleOk,
@@ -526,7 +531,15 @@ fun SettingsScreen(
                                     if (dups.isEmpty()) {
                                         UiBridge.host?.onDeduplicateVault()
                                     } else {
-                                        localConfirm = SettingsLocalConfirm.Deduplicate(dups.size)
+                                        val keepers = CodesOrder.duplicateKeepers(
+                                        UiBridge.host?.entries() ?: emptyList()
+                                    )
+                                    localConfirm = SettingsLocalConfirm.Deduplicate(
+                                        dups.size,
+                                        keepers.size,
+                                        keepers.take(3).joinToString(", ") { it.displayName() }
+                                            .ifBlank { "—" }
+                                    )
                                     }
                                 }
                             },
@@ -563,7 +576,12 @@ fun SettingsScreen(
                 }
                 is SettingsLocalConfirm.Deduplicate -> {
                     titleText = stringResource(R.string.dedup_confirm_title)
-                    messageText = stringResource(R.string.dedup_confirm_message, d.duplicateCount)
+                    messageText = stringResource(
+                        R.string.dedup_confirm_message_keepers,
+                        d.duplicateCount,
+                        d.keeperCount,
+                        d.keeperPreview
+                    )
                     confirmBtnText = stringResource(R.string.delete)
                 }
                 null -> {
@@ -694,11 +712,14 @@ private fun PrivacyL2(
     hapticFeedback: Boolean,
     appLockEnabled: Boolean,
     appLockBiometric: Boolean,
-    appLockTimeoutMs: Long
+    appLockTimeoutMs: Long,
+    clipboardClearTimeoutMs: Long
 ) {
     val context = LocalContext.current
     val biometricAvailable = AppLockBiometrics.isAvailable(context)
     var timeoutSheet by remember { mutableStateOf(false) }
+    var clipboardSheet by remember { mutableStateOf(false) }
+    var clipboardTimeout by remember { mutableStateOf(clipboardClearTimeoutMs) }
     FlSectionGroup {
         SettingsSwitchRow(
             title = stringResource(R.string.settings_secure_screen),
@@ -726,6 +747,13 @@ private fun PrivacyL2(
             subtitle = stringResource(R.string.settings_haptic_hint),
             checked = hapticFeedback,
             onCheckedChange = { UiBridge.host?.onHapticFeedbackChanged(it) }
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            title = stringResource(R.string.settings_clipboard_clear),
+            subtitle = stringResource(R.string.settings_clipboard_clear_hint),
+            value = clipboardClearLabel(clipboardTimeout),
+            onClick = { clipboardSheet = true }
         )
     }
     Spacer(Modifier.height(18.dp))
@@ -777,6 +805,70 @@ private fun PrivacyL2(
             },
             onDismiss = { timeoutSheet = false }
         )
+    }
+    if (clipboardSheet) {
+        ClipboardClearTimeoutSheet(
+            selectedMs = clipboardTimeout,
+            onSelect = { ms ->
+                AppPrefs.setClipboardClearTimeoutMs(context, ms)
+                clipboardTimeout = AppPrefs.clipboardClearTimeoutMs(context)
+                clipboardSheet = false
+            },
+            onDismiss = { clipboardSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun clipboardClearLabel(timeoutMs: Long): String {
+    return stringResource(
+        when (timeoutMs) {
+            AppPrefs.CLIPBOARD_CLEAR_OFF_MS -> R.string.settings_clipboard_clear_off
+            AppPrefs.CLIPBOARD_CLEAR_60S_MS -> R.string.settings_clipboard_clear_60s
+            else -> R.string.settings_clipboard_clear_30s
+        }
+    )
+}
+
+@Composable
+private fun ClipboardClearTimeoutSheet(
+    selectedMs: Long,
+    onSelect: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val options = listOf(
+        AppPrefs.CLIPBOARD_CLEAR_OFF_MS to R.string.settings_clipboard_clear_off,
+        AppPrefs.CLIPBOARD_CLEAR_30S_MS to R.string.settings_clipboard_clear_30s,
+        AppPrefs.CLIPBOARD_CLEAR_60S_MS to R.string.settings_clipboard_clear_60s
+    )
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(FlCorners.Dialog))
+                .background(colors.sheet)
+                .padding(horizontal = 8.dp, vertical = 12.dp)
+        ) {
+            BasicText(
+                text = stringResource(R.string.settings_clipboard_clear),
+                style = TextStyle(
+                    color = colors.onSurface,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.sp
+                ),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+            for ((ms, label) in options) {
+                SettingsClickableRow(
+                    title = stringResource(label),
+                    value = if (ms == selectedMs) "✓" else null,
+                    showChevron = false,
+                    onClick = { onSelect(ms) }
+                )
+            }
+        }
     }
 }
 
