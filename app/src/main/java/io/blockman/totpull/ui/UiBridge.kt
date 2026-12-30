@@ -227,6 +227,18 @@ object UiBridge {
         fun onDismissUndoBanner()
         fun onSnoozeBackupReminder()
         fun onBackupNow()
+
+        /** Persist a local auto-backup interval (`0` off, `1` daily, `3` every 3 days, `7` weekly). */
+        fun onAutoBackupIntervalChanged(days: Int)
+
+        /** Open the SAF tree picker so auto-backup can write into a local folder. */
+        fun onPickAutoBackupFolder()
+
+        /** Ask for the auto-backup passphrase with the prism_ui password sheet. */
+        fun onSetAutoBackupPassphrase()
+
+        /** Run an immediate local auto-backup check through [io.blockman.totpull.backup.AutoBackupManager]. */
+        fun onRunAutoBackupNow()
     }
 
     @Volatile
@@ -392,6 +404,8 @@ object UiBridge {
     val undoBanner = mutableStateOf<UndoBannerState?>(null)
     val backupReminderVisible = mutableStateOf(false)
     val lastEncryptedBackupAt = mutableStateOf(0L)
+    /** Bumped after local auto-backup prefs change so Settings recomposes. */
+    val autoBackupRevision = mutableIntStateOf(0)
     val appLockSheetRequest = mutableStateOf<AppLockSetupMode?>(null)
     val passwordPromptRequest = mutableStateOf<PasswordPromptRequest?>(null)
     val workingVisible = mutableStateOf(false)
@@ -563,6 +577,10 @@ object UiBridge {
 
     fun setLastEncryptedBackupAt(value: Long) {
         lastEncryptedBackupAt.value = value
+    }
+
+    fun notifyAutoBackupChanged() {
+        autoBackupRevision.intValue++
     }
 
     fun requestAppLockSheet(mode: AppLockSetupMode) {

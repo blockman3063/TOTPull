@@ -79,6 +79,8 @@ import io.blockman.totpull.Capabilities
 import io.blockman.totpull.HookStatus
 import io.blockman.totpull.LocaleHelper
 import io.blockman.totpull.R
+import io.blockman.totpull.backup.AutoBackupPolicy
+import io.blockman.totpull.backup.AutoBackupPrefs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -1154,15 +1156,21 @@ private fun DataBackupL2(
     onRequestClearVault: () -> Unit
 ) {
     val colors = FlTheme.colors
+    val context = LocalContext.current
     val lastBackupAt = UiBridge.lastEncryptedBackupAt.value
+    val autoBackupRevision = UiBridge.autoBackupRevision.intValue
     val lastBackupLabel = if (lastBackupAt <= 0L) {
         stringResource(R.string.backup_last_never)
     } else {
-        android.text.format.DateFormat.getMediumDateFormat(LocalContext.current)
+        android.text.format.DateFormat.getMediumDateFormat(context)
             .format(java.util.Date(lastBackupAt)) + " " +
-            android.text.format.DateFormat.getTimeFormat(LocalContext.current)
+            android.text.format.DateFormat.getTimeFormat(context)
                 .format(java.util.Date(lastBackupAt))
     }
+    val intervalDays = remember(autoBackupRevision) { AutoBackupPrefs.intervalDays(context) }
+    val folderSet = remember(autoBackupRevision) { AutoBackupPrefs.treeUri(context) != null }
+    val passphraseSet = remember(autoBackupRevision) { AutoBackupPrefs.hasWrappedPassword(context) }
+    var scheduleSheet by remember { mutableStateOf(false) }
     FlSectionGroup {
         SettingsClickableRow(
             iconRes = R.drawable.ic_export,
@@ -1190,6 +1198,43 @@ private fun DataBackupL2(
         )
     }
     Spacer(Modifier.height(18.dp))
+    FlSectionGroup(title = stringResource(R.string.auto_backup_title)) {
+        SettingsClickableRow(
+            title = stringResource(R.string.auto_backup_schedule),
+            subtitle = stringResource(R.string.auto_backup_hint),
+            value = autoBackupScheduleLabel(intervalDays),
+            onClick = { scheduleSheet = true }
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_folder,
+            title = stringResource(R.string.auto_backup_folder),
+            value = stringResource(
+                if (folderSet) R.string.auto_backup_folder_set else R.string.auto_backup_folder_none
+            ),
+            onClick = { UiBridge.host?.onPickAutoBackupFolder() }
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_lock,
+            title = stringResource(R.string.auto_backup_passphrase),
+            value = stringResource(
+                if (passphraseSet) {
+                    R.string.auto_backup_passphrase_set
+                } else {
+                    R.string.auto_backup_passphrase_none
+                }
+            ),
+            onClick = { UiBridge.host?.onSetAutoBackupPassphrase() }
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            title = stringResource(R.string.auto_backup_run_now),
+            showChevron = false,
+            onClick = { UiBridge.host?.onRunAutoBackupNow() }
+        )
+    }
+    Spacer(Modifier.height(18.dp))
     FlSectionGroup(title = stringResource(R.string.settings_danger)) {
         SettingsClickableRow(
             iconRes = R.drawable.ic_delete,
@@ -1199,6 +1244,71 @@ private fun DataBackupL2(
             showChevron = false,
             onClick = onRequestClearVault
         )
+    }
+    if (scheduleSheet) {
+        AutoBackupScheduleSheet(
+            selectedDays = intervalDays,
+            onSelect = { days ->
+                UiBridge.host?.onAutoBackupIntervalChanged(days)
+                scheduleSheet = false
+            },
+            onDismiss = { scheduleSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun autoBackupScheduleLabel(intervalDays: Int): String {
+    return stringResource(
+        when (intervalDays) {
+            AutoBackupPolicy.INTERVAL_DAILY -> R.string.auto_backup_daily
+            AutoBackupPolicy.INTERVAL_EVERY_3_DAYS -> R.string.auto_backup_every_3_days
+            AutoBackupPolicy.INTERVAL_WEEKLY -> R.string.auto_backup_weekly
+            else -> R.string.auto_backup_off
+        }
+    )
+}
+
+@Composable
+private fun AutoBackupScheduleSheet(
+    selectedDays: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val options = listOf(
+        AutoBackupPolicy.INTERVAL_OFF to R.string.auto_backup_off,
+        AutoBackupPolicy.INTERVAL_DAILY to R.string.auto_backup_daily,
+        AutoBackupPolicy.INTERVAL_EVERY_3_DAYS to R.string.auto_backup_every_3_days,
+        AutoBackupPolicy.INTERVAL_WEEKLY to R.string.auto_backup_weekly
+    )
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(FlCorners.Dialog))
+                .background(colors.sheet)
+                .padding(horizontal = 8.dp, vertical = 12.dp)
+        ) {
+            BasicText(
+                text = stringResource(R.string.auto_backup_schedule),
+                style = TextStyle(
+                    color = colors.onSurface,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.sp
+                ),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+            for ((days, label) in options) {
+                SettingsClickableRow(
+                    title = stringResource(label),
+                    value = if (days == selectedDays) "✓" else null,
+                    showChevron = false,
+                    onClick = { onSelect(days) }
+                )
+            }
+        }
     }
 }
 

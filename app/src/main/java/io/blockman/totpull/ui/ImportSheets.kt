@@ -250,6 +250,18 @@ internal val IMPORT_FILE_FORMATS = listOf(
         "google authenticator otpauth migration uri txt"
     ),
     ImportFileFormat(
+        R.string.import_format_ente,
+        R.string.import_format_ente_desc,
+        ".txt / .json",
+        "ente auth authenticator otpauth json txt export"
+    ),
+    ImportFileFormat(
+        R.string.import_format_keepass,
+        R.string.import_format_keepass_desc,
+        ".xml / .csv",
+        "keepass keepassxc keepassdx xml csv totp"
+    ),
+    ImportFileFormat(
         R.string.import_format_csv,
         R.string.import_format_csv_desc,
         ".csv / .tsv",

@@ -40,8 +40,14 @@
     <string name="import_format_steam_desc">Steam Guard shared secret</string>
     <string name="import_format_google">Google Authenticator / otpauth</string>
     <string name="import_format_google_desc">otpauth-migration:// or otpauth:// URI list</string>
+    <string name="import_format_ente">Ente Auth</string>
+    <string name="import_format_ente_desc">Plaintext .txt or .json export</string>
+    <string name="import_format_keepass">KeePass / KeePassXC / KeePassDX</string>
+    <string name="import_format_keepass_desc">XML or CSV export</string>
     <string name="import_format_csv">Generic CSV / TSV</string>
     <string name="import_format_csv_desc">KeePassXC, 1Password &amp; spreadsheets</string>
+    <string name="import_ente_title">Encrypted Ente Auth export</string>
+    <string name="import_ente_encrypted">This Ente Auth export is password-encrypted. Export a plaintext .txt or .json file from Ente Auth, then import that file.</string>
     <string name="import_failed">Nothing importable was recognized</string>
     <string name="import_ok">Imported %2$d entries from %1$s</string>
 
@@ -627,4 +633,25 @@
     <string name="widget_hidden_body">Codes are hidden. Open TOTPull to view them.</string>
     <string name="widget_empty_body">No codes yet. Tap to open TOTPull.</string>
     <string name="tile_totpull">TOTPull</string>
+    <string name="auto_backup_title">Local auto-backup</string>
+    <string name="auto_backup_hint">Write encrypted .totpull files to a folder on this device. No network is used.</string>
+    <string name="auto_backup_schedule">Schedule</string>
+    <string name="auto_backup_off">Off</string>
+    <string name="auto_backup_daily">Daily</string>
+    <string name="auto_backup_every_3_days">Every 3 days</string>
+    <string name="auto_backup_weekly">Weekly</string>
+    <string name="auto_backup_folder">Backup folder</string>
+    <string name="auto_backup_folder_none">Not set</string>
+    <string name="auto_backup_folder_set">Folder selected</string>
+    <string name="auto_backup_passphrase">Backup passphrase</string>
+    <string name="auto_backup_passphrase_set">Set</string>
+    <string name="auto_backup_passphrase_none">Not set</string>
+    <string name="auto_backup_run_now">Back up now</string>
+    <string name="auto_backup_password_title">Auto-backup passphrase</string>
+    <string name="auto_backup_password_hint">Used to encrypt local auto-backups</string>
+    <string name="auto_backup_saved">Auto-backup settings saved</string>
+    <string name="auto_backup_ok">Local auto-backup saved</string>
+    <string name="auto_backup_skipped">Auto-backup is not due yet</string>
+    <string name="auto_backup_failed">Auto-backup failed</string>
+    <string name="auto_backup_need_setup">Choose a schedule, folder, and passphrase first</string>
 </resources>

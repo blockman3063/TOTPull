@@ -66,6 +66,9 @@ import io.github.libxposed.service.XposedService;
 import io.blockman.totpull.TotpEntry;
 import io.blockman.totpull.TotpGenerator;
 import io.blockman.totpull.TotpStore;
+import io.blockman.totpull.backup.AutoBackupManager;
+import io.blockman.totpull.backup.AutoBackupPolicy;
+import io.blockman.totpull.backup.AutoBackupPrefs;
 import io.blockman.totpull.format.AegisVault;
 import io.blockman.totpull.format.AndOtpStore;
 import io.blockman.totpull.format.AuthyStore;
@@ -98,6 +101,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     private static final int REQ_SCAN = 1004;
     private static final int REQ_SAVE_FILE = 1005;
+    private static final int REQ_OPEN_TREE = 1006;
 
     /** Broadcast exchanged with the Xposed module running inside the source app. */
     static final String ACTION_PROBE = "io.blockman.totpull.action.PROBE";
@@ -266,6 +270,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         AppLockManager.INSTANCE.load(this);
         UiBridge.INSTANCE.setAppLockBiometric(AppPrefs.appLockBiometric(this));
         UiBridge.INSTANCE.setLastEncryptedBackupAt(AppPrefs.lastEncryptedBackupAt(this));
+        UiBridge.INSTANCE.notifyAutoBackupChanged();
+        AutoBackupManager.INSTANCE.reschedule(this);
         UiBridge.INSTANCE.getOnboardingDismissed().setValue(AppPrefs.onboardingDismissed(this));
         cleanupShareQrCache();
         AppLockManager.INSTANCE.handleUiColdStart(this);
@@ -1160,6 +1166,78 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     @Override
     public void onBackupNow() {
         onExportAll();
+    }
+
+    @Override
+    public void onAutoBackupIntervalChanged(int days) {
+        AutoBackupPrefs.setIntervalDays(this, days);
+        syncAutoBackupEnabled();
+        AutoBackupManager.INSTANCE.reschedule(this);
+        UiBridge.INSTANCE.notifyAutoBackupChanged();
+        toast(getString(R.string.auto_backup_saved));
+    }
+
+    @Override
+    public void onPickAutoBackupFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        startActivityForResult(intent, REQ_OPEN_TREE);
+    }
+
+    @Override
+    public void onSetAutoBackupPassphrase() {
+        promptPassword(R.string.auto_backup_password_title, R.string.auto_backup_password_hint, true,
+                typed -> {
+                    char[] password = typed.toCharArray();
+                    try {
+                        AutoBackupPrefs.setWrappedBackupPassword(this, password);
+                        syncAutoBackupEnabled();
+                        AutoBackupManager.INSTANCE.reschedule(this);
+                        UiBridge.INSTANCE.notifyAutoBackupChanged();
+                        toast(getString(R.string.auto_backup_saved));
+                    } catch (Exception e) {
+                        toast(getString(R.string.auto_backup_failed));
+                    } finally {
+                        Arrays.fill(password, '\0');
+                    }
+                });
+    }
+
+    @Override
+    public void onRunAutoBackupNow() {
+        if (!AutoBackupPrefs.enabled(this)
+                || AutoBackupPrefs.intervalDays(this) <= AutoBackupPolicy.INTERVAL_OFF
+                || AutoBackupPrefs.treeUri(this) == null
+                || !AutoBackupPrefs.hasWrappedPassword(this)) {
+            toast(getString(R.string.auto_backup_need_setup));
+            return;
+        }
+        showWorking(R.string.import_aegis_working);
+        _importIo.execute(() -> {
+            AutoBackupManager.RunResult result = AutoBackupManager.INSTANCE.runBackupIfDue(this);
+            runOnUiThread(() -> {
+                hideWorking();
+                UiBridge.INSTANCE.notifyAutoBackupChanged();
+                refreshBackupReminder();
+                if (result.getSuccess()) {
+                    toast(getString(R.string.auto_backup_ok));
+                } else if (result.getSkipped()) {
+                    toast(getString(R.string.auto_backup_skipped));
+                } else {
+                    toast(getString(R.string.auto_backup_failed));
+                }
+            });
+        });
+    }
+
+    private void syncAutoBackupEnabled() {
+        boolean ready = AutoBackupPrefs.intervalDays(this) > AutoBackupPolicy.INTERVAL_OFF
+                && AutoBackupPrefs.treeUri(this) != null
+                && AutoBackupPrefs.hasWrappedPassword(this);
+        AutoBackupPrefs.setEnabled(this, ready);
     }
 
     private void applySecureScreen(boolean enabled) {
@@ -3280,6 +3358,29 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             importFromUri(data.getData());
             return;
         }
+        if (requestCode == REQ_OPEN_TREE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                Uri treeUri = data.getData();
+                int flags = data.getFlags()
+                        & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                if (flags == 0) {
+                    flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                }
+                try {
+                    getContentResolver().takePersistableUriPermission(treeUri, flags);
+                } catch (SecurityException e) {
+                    Log.w("TOTPull", "persist auto-backup folder permission failed", e);
+                }
+                AutoBackupPrefs.setTreeUri(this, treeUri);
+                syncAutoBackupEnabled();
+                AutoBackupManager.INSTANCE.reschedule(this);
+                UiBridge.INSTANCE.notifyAutoBackupChanged();
+                toast(getString(R.string.auto_backup_saved));
+            }
+            return;
+        }
         if (requestCode == REQ_SAVE_FILE) {
             final String content = _pendingSaveContent;
             final boolean encryptedTotpull = _pendingEncryptedTotpull;
@@ -3380,6 +3481,12 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             return;
         }
         ImportEngine.Result result = ImportEngine.importText(text);
+        if (result.needPassword) {
+            showHostAlert(
+                    getString(R.string.import_ente_title),
+                    getString(R.string.import_ente_encrypted));
+            return;
+        }
         if (result.isEmpty()) {
             toast(emptyImportMessage(result));
             return;

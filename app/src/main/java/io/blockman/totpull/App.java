@@ -5,6 +5,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import io.blockman.totpull.backup.AutoBackupManager;
 import io.blockman.totpull.ui.UiBridge;
 import io.github.libxposed.service.XposedService;
 import io.github.libxposed.service.XposedServiceHelper;
@@ -18,6 +19,7 @@ public class App extends Application {
         super.onCreate();
         AppStrings.init(this);
         Capabilities.initShell();
+        AutoBackupManager.INSTANCE.reschedule(this);
         // LSPosed rejects self-hooking, so module readiness cannot come from injecting this
         // process. The framework instead delivers an XposedService binder through our provider.
         XposedServiceHelper.registerListener(new XposedServiceHelper.OnServiceListener() {

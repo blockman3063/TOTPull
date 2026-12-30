@@ -68,6 +68,8 @@ Root detection and file reads go through **libsu** with the mount-master flag so
 
 Riot, Steam, and Google Authenticator encrypt their secrets with keys in the Android keystore, bound to each app's uid. A root shell can copy the ciphertext files but cannot decrypt them. The plaintext exists only inside the app's own process, which is why TOTPull ships as an Xposed module.
 
+In-process extraction is modular: `HookCore` dispatches each scoped package to a handler under `io.blockman.totpull.extract.*`.
+
 After a successful module read, several sources also leave a `.totp_snapshot` in their private `files/` directory. With root and the fast path enabled, TOTPull can copy that snapshot without waking the source app. Without root, extraction asks over a package-targeted broadcast and launches the source app so the module can answer.
 
 Each probe round publishes a fresh `round_token`. Result, sync, ready, and hot-reload broadcasts are accepted only when that token matches the armed round, so a spoofed package-targeted Intent cannot inject entries. Root copies of source databases land in TOTPull's private directory with `chmod 600`, and the temporary files are deleted in a `finally` block after parsing. Snapshot files older than 10 minutes and the sealed incoming OTP buffer older than 5 minutes are ignored. Root reads resolve `/data/user/<userId>/` for secondary users and work profiles instead of assuming `/data/data`.
@@ -127,6 +129,8 @@ TOTPull can write a lossless private backup of the current selection:
 - **Encrypted** `.totpull` — JSON envelope with `format: "totpull-backup"`, `version: 1`, `encrypted: true`. The inner document is derived with scrypt (`N=32768`, `r=8`, `p=1`, 32-byte salt, 32-byte key) and encrypted with AES-256-GCM (12-byte IV, 128-bit tag).
 - **Plaintext** `.totpull.json` — the same document with `encrypted: false`.
 
+**Settings → Data & backup** also offers **Local auto-backup**. You pick a schedule (**Off**, **Daily**, **Every 3 days**, or **Weekly**), a local Storage Access Framework folder, and a backup passphrase. TOTPull then writes encrypted `.totpull` files into that folder on a persisted `JobScheduler` job with no network requirement. **Back up now** runs an immediate due-check through `AutoBackupManager`. The job service is `AutoBackupJobService`; the app still declares no `INTERNET` permission.
+
 The plaintext document preserves, in exact custom vault order:
 
 - every entry field: `id`, `name`, `issuer`, `group`, `note`, `secret`, `type`, `algorithm`, `digits`, `period`, `counter`, `pin`, `usageCount`, `lastUsedAt`, `pinned`, `sourcePackage`, `sourceLabel`
@@ -163,8 +167,14 @@ On import, after you confirm which rows to add, TOTPull asks whether to **Restor
 - Bitwarden JSON (`items[].login.totp`) and CSV (`login_totp`)
 - andOTP JSON
 - Steam `.maFile` (`shared_secret` is base64)
+- Ente Auth plaintext `.txt` (`otpauth://` lines) and `.json` (`rawData` / `codes`)
+- KeePass / KeePassXC / KeePassDX XML (`<KeePassFile>`) and CSV
 - Generic CSV / TSV with an OTP column (KeePassXC, 1Password, spreadsheets)
 - A bare base32, hex, or base64 secret
+
+Encrypted Ente Auth exports are recognized and rejected with a localized message that asks for a plaintext `.txt` or `.json` export. TOTPull does not prompt for the Ente export password.
+
+**Import from file** lists these formats in a prism_ui sheet with a bottom-anchored search bar.
 
 ### Steam entries and the deeplink mess
 
@@ -189,9 +199,15 @@ On startup the vault is normalised once: secrets that an older build double-enco
 
 **Block screenshots** applies `FLAG_SECURE` on the codes list, settings, lock gate, Compose entry editor, group editor, and scanner, matching the `secure_screen` preference.
 
-Tapping a card copies the current code and shows **Code copied**. The toast does not echo the plaintext OTP digits. If a vault write fails, the in-memory list rolls back to the previous snapshot. Deleting entries, and advancing an HOTP counter by copying, shows a prism_ui Undo banner for five seconds so the previous vault state can be restored. When the vault has entries and no encrypted `.totpull` backup has been saved, or the last encrypted backup is older than 30 days, the codes list shows a backup reminder and **Data & backup** reports **Last encrypted backup**. Imports that skip Yandex or mOTP rows show an explicit skipped-count warning.
+Tapping a card copies the current code and shows **Code copied**. The toast does not echo the plaintext OTP digits. **Settings → Privacy & display → Clear copied codes** can wipe that clipboard value after **30 seconds**, **60 seconds**, or leave it (**Off**), unless you copied something else in the meantime. If a vault write fails, the in-memory list rolls back to the previous snapshot. Deleting entries, and advancing an HOTP counter by copying, shows a prism_ui Undo banner for five seconds so the previous vault state can be restored. When the vault has entries and no encrypted `.totpull` backup has been saved, or the last encrypted backup is older than 30 days, the codes list shows a backup reminder and **Data & backup** reports **Last encrypted backup**. Imports that skip Yandex or mOTP rows show an explicit skipped-count warning.
 
-Manual entry and group editing use prism_ui Compose `EditEntryActivity` and `EditGroupActivity`.
+Sharing a QR image writes a cache file, grants a temporary read URI, and puts a short caption in `EXTRA_TEXT` rather than the raw `otpauth://` URI. Temporary QR files are cleaned up afterwards.
+
+Password, progress, restore-layout, and folder-rename prompts use prism_ui Compose dialogs (`HostDialogs`) instead of legacy Material alert dialogs. Codes cards draw offline built-in issuer icons for known issuers such as GitHub, Google, and Steam. Multi-select can pin or unpin the chosen rows. Deduplicate confirmation names the keeper entries that will stay. TalkBack labels cover the codes list actions. A source group can be re-synced from its original app. First-run onboarding walks through import, encrypted backup, and optional App Lock.
+
+The home-screen widget (`TotpWidgetProvider`) and Quick Settings tile (`TotpTileService`) never show plaintext codes while App Lock or Hide Codes is on; they show a locked or hidden placeholder instead.
+
+Manual entry and group editing use prism_ui Compose `EditEntryActivity` and `EditGroupActivity`. The editor Name field keeps inner padding so text is not clipped by the rounded card corners.
 
 ## Import overlay and predictive back
 
@@ -203,7 +219,7 @@ The status and navigation bars stay transparent, including during predictive-bac
 
 ## Settings
 
-Settings is a short Level-1 hub: the current-mode card, **Appearance & language**, **Privacy & display**, **Root**, **Xposed**, **Data & backup**, **Version**, and **Project repository** (`https://github.com/blockman3063/TOTPull`). Tapping the repository row opens that URL in the browser; if no browser handles the intent, TOTPull copies the URL and shows a toast. Detailed controls live on prism_ui Level-2 pages with a circular back button and follow-the-finger predictive back. Trailing right chevrons appear only on rows that open a Level-2 page or a sheet: **Appearance & language**, **Privacy & display**, **Xposed**, **Data & backup**, **Export all**, and **Manage folders**. Direct actions such as **Language**, **Request scope**, **Restart scoped apps**, **Hot reload**, **Deduplicate vault**, **Clear vault**, and **Project repository** have no trailing chevron. **Language** opens a compact prism_ui bottom sheet with **System default**, **Simplified Chinese**, and **English**, plus a bottom-anchored search bar that filters those options by localized label, native name, and common keywords. The option rows stay dense, and filtered results sit directly above the search bar with no empty gap. Switching theme crossfades colors in place, and switching language recreates the activity with a short snapshot crossfade; both stay on the **Appearance & language** Level-2 page. The **Xposed** page shows framework status, API level, and scoped-versus-installed counts, plus scope request, restart scoped apps, fast path, hot reload, and the supported-apps list with scope badges in the same category-then-label order as **From an app**. **Privacy & display** holds **Block screenshots**, hide codes, next-code preview, haptic feedback, and **App lock** with PIN, optional biometrics, and auto-lock timeout. **Data & backup** shows **Last encrypted backup**. The floating dock follows live Level-2 progress, so it glides back in with Level-1 as soon as the page slides back or during interactive predictive back, and dock taps stay blocked only while Level-2 is still covering the hub.
+Settings is a short Level-1 hub: the current-mode card, **Appearance & language**, **Privacy & display**, **Root**, **Xposed**, **Data & backup**, **Version**, and **Project repository** (`https://github.com/blockman3063/TOTPull`). Tapping the repository row opens that URL in the browser; if no browser handles the intent, TOTPull copies the URL and shows a toast. Detailed controls live on prism_ui Level-2 pages with a circular back button and follow-the-finger predictive back. Trailing right chevrons appear only on rows that open a Level-2 page or a sheet: **Appearance & language**, **Privacy & display**, **Xposed**, **Data & backup**, **Export all**, and **Manage folders**. Direct actions such as **Language**, **Request scope**, **Restart scoped apps**, **Hot reload**, **Deduplicate vault**, **Clear vault**, and **Project repository** have no trailing chevron. **Language** opens a compact prism_ui bottom sheet with **System default**, **Simplified Chinese**, and **English**, plus a bottom-anchored search bar that filters those options by localized label, native name, and common keywords. The option rows stay dense, and filtered results sit directly above the search bar with no empty gap. Switching theme crossfades colors in place, and switching language recreates the activity with a short snapshot crossfade; both stay on the **Appearance & language** Level-2 page. The **Xposed** page shows framework status, API level, and scoped-versus-installed counts, plus scope request, restart scoped apps, fast path, hot reload, and the supported-apps list with scope badges in the same category-then-label order as **From an app**. **Privacy & display** holds **Block screenshots**, hide codes, next-code preview, haptic feedback, **Clear copied codes** (30 seconds / 60 seconds / Off), and **App lock** with PIN, optional biometrics, and auto-lock timeout. **Data & backup** shows **Last encrypted backup** and **Local auto-backup** (schedule, folder, passphrase, and Back up now). The floating dock follows live Level-2 progress, so it glides back in with Level-1 as soon as the page slides back or during interactive predictive back, and dock taps stay blocked only while Level-2 is still covering the hub.
 
 ## Build
 

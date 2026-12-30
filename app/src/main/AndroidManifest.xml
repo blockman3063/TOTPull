@@ -8,6 +8,8 @@
     <!-- App lock biometric unlock; PIN remains available when hardware is missing. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.USE_FINGERPRINT" />
+    <!-- Persisted JobScheduler auto-backup must survive reboot; still no INTERNET. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
 
     <!-- Android 11+ 需要显式声明才能查询/唤起待提取的目标应用 -->
@@ -153,6 +155,11 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".backup.AutoBackupJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- Manifest-declared so the answer still arrives while this app sits in the background
              and the system has frozen its process. A runtime receiver is not seen as live in that

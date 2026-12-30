@@ -6,3 +6,5 @@
 # Hot-reload rebinds HookCore and per-target extract handlers across DEX generations.
 -keep class io.blockman.totpull.HookCore { *; }
 -keep class io.blockman.totpull.extract.** { *; }
+# JobScheduler binds this service by the manifest class name after R8.
+-keep class io.blockman.totpull.backup.AutoBackupJobService { *; }
