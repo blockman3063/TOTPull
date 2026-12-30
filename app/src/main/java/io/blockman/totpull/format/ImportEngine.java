@@ -56,6 +56,8 @@ public final class ImportEngine {
         /** Present only for a TOTPull private backup; null for every other format. */
         public TotpullBackup.LayoutState layoutState;
         public TotpullBackup.PrefsState prefsState;
+        /** True when the payload is recognized but needs a password (e.g. Ente encrypted export). */
+        public boolean needPassword;
 
         public boolean isEmpty() {
             return entries.isEmpty();
@@ -107,9 +109,17 @@ public final class ImportEngine {
                 }
             }
 
+            if (EnteAuthStore.looksLikePlaintextExport(t)) {
+                EnteAuthStore.ParseResult ente = EnteAuthStore.parsePlaintext(t);
+                mergeEnte(result, ente);
+                if (!result.entries.isEmpty() || result.needPassword) {
+                    return result;
+                }
+            }
+
             if (t.startsWith("{") || t.startsWith("[")) {
                 parseJson(t, result);
-                if (!result.entries.isEmpty()) {
+                if (!result.entries.isEmpty() || result.needPassword) {
                     return result;
                 }
             }
@@ -121,15 +131,15 @@ public final class ImportEngine {
                 }
             }
 
-            if (t.contains("otpauth") || t.contains("otpauth-migration://")) {
-                parseUriAnywhere(unescapeEmbeddedUris(t), result);
+            if (looksLikeCsv(t)) {
+                parseCsv(t, result);
                 if (!result.entries.isEmpty()) {
                     return result;
                 }
             }
 
-            if (looksLikeCsv(t)) {
-                parseCsv(t, result);
+            if (t.contains("otpauth") || t.contains("otpauth-migration://")) {
+                parseUriAnywhere(unescapeEmbeddedUris(t), result);
                 if (!result.entries.isEmpty()) {
                     return result;
                 }
@@ -250,6 +260,16 @@ public final class ImportEngine {
                     parseTotpull(text, result);
                     return;
                 }
+                if (EnteAuthStore.looksLikeEncryptedExport(root)) {
+                    EnteAuthStore.ParseResult ente = EnteAuthStore.parseEncrypted(root);
+                    mergeEnte(result, ente);
+                    return;
+                }
+                if (EnteAuthStore.looksLikeCodesJsonObject(root)) {
+                    EnteAuthStore.ParseResult ente = EnteAuthStore.parseCodesObject(root);
+                    mergeEnte(result, ente);
+                    return;
+                }
                 if (root.has("db") || root.has("header")) {
                     result.detectedFormat = "Aegis JSON";
                     parseAegis(root, result);
@@ -311,6 +331,11 @@ public final class ImportEngine {
 
             JSONArray array = new JSONArray(text);
             if (array.length() == 0) {
+                return;
+            }
+            if (EnteAuthStore.looksLikeCodesJsonArray(array)) {
+                EnteAuthStore.ParseResult ente = EnteAuthStore.parseCodesArray(array);
+                mergeEnte(result, ente);
                 return;
             }
             JSONObject first = array.optJSONObject(0);
@@ -862,7 +887,24 @@ public final class ImportEngine {
         result.entries.addAll(parsed);
     }
 
+    private static void mergeEnte(Result result, EnteAuthStore.ParseResult ente) {
+        if (ente == null) {
+            return;
+        }
+        result.detectedFormat = EnteAuthStore.LABEL;
+        result.needPassword = ente.needPassword;
+        result.entries.addAll(ente.entries);
+        result.warnings.addAll(ente.warnings);
+    }
+
     private static void parseXml(String text, Result result) {
+        if (KeePassXmlStore.looksLike(text)) {
+            KeePassXmlStore.ParseResult keepass = KeePassXmlStore.parse(text);
+            result.detectedFormat = KeePassXmlStore.LABEL;
+            result.entries.addAll(keepass.entries);
+            result.warnings.addAll(keepass.warnings);
+            return;
+        }
         if (text.contains(AuthyStore.PREFS_KEY) || text.contains("com.authy.storage.tokens")) {
             result.detectedFormat = "Authy XML";
             List<TotpEntry> parsed = AuthyStore.parseXml(text);
