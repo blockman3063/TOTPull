@@ -14,6 +14,7 @@ This document records TOTPull's core tech stack, key libraries, and development/
   - Unified UI design language based on [prism_ui](https://github.com/chen08209/prism_ui) (`https://github.com/chen08209/prism_ui`).
   - Main app UI uses Jetpack Compose + Miuix following `prism_ui` visuals and motion (`FlTheme`, `FlPopoverMenu`, `CodesScreen`, `SettingsScreen`).
   - Injected target-app floating overlays mirror `prism_ui` visuals using pure Android Framework Views (no AndroidX or Compose host dependencies).
+  - **Bottom-Anchored Search & Results (`ImportFromAppPage` standard)**: Every searchable bottom sheet (such as Import from app, File formats, Transfer entry picker, and Language picker) must place the search bar at the bottom (lifting with the IME) and anchor its scrollable result list to the bottom (`verticalArrangement = Arrangement.Bottom`) directly above the bottom action bar/search bar, keeping filtered results within thumb reach with no empty gap above the search bar.
 
 ## 2. Build, Injection, Testing & Documentation Conventions
 

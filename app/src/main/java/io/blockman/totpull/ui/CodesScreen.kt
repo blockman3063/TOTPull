@@ -1,14 +1,19 @@
 package io.blockman.totpull.ui
 
 import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -78,6 +83,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,6 +109,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -110,6 +117,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -133,17 +141,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import io.blockman.totpull.LocaleHelper
 import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.TotpGenerator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -182,11 +193,18 @@ private sealed class CodesSheet {
     data object SORT : CodesSheet()
     data object GROUP : CodesSheet()
     data object FILTER : CodesSheet()
-    data object IMPORT : CodesSheet()
+    data class IMPORT(
+        val initialTransfer: TransferSheetRequest? = null,
+        val initialParent: ImportSubPage = ImportSubPage.ROOT,
+        val initialRouteTarget: ExtractTargetInfo? = null
+    ) : CodesSheet()
     data object VAULT_TOOLS : CodesSheet()
     data object FOLDERS : CodesSheet()
+    data class EXPORT(val candidates: List<TotpEntry>? = null) : CodesSheet()
     data class MOVE_FOLDER(val targets: List<TotpEntry>) : CodesSheet()
     data class ENTRY_ACTION(val entry: TotpEntry) : CodesSheet()
+    data object LANGUAGE : CodesSheet()
+    data class TRANSFER(val request: TransferSheetRequest) : CodesSheet()
 }
 
 private sealed class CodesConfirmDialog {
@@ -252,12 +270,16 @@ fun MainScreen() {
     val tab = UiBridge.tab.intValue
     var activeSheet by remember { mutableStateOf<CodesSheet?>(null) }
     val activeSheetState = rememberUpdatedState(activeSheet)
-    var importNestedBack by remember { mutableStateOf(false) }
-    if (activeSheet != CodesSheet.IMPORT) {
-        importNestedBack = false
+    var sheetNestedBack by remember { mutableStateOf(false) }
+    if (activeSheet !is CodesSheet.IMPORT && activeSheet !is CodesSheet.EXPORT) {
+        sheetNestedBack = false
     }
-    var settingsSubPageOpen by remember { mutableStateOf(false) }
+    val restoredSettingsL2 = UiBridge.settingsSubPage.value != null && tab == 1
+    var settingsSubPageOpen by remember { mutableStateOf(restoredSettingsL2) }
     val settingsSubPageOpenState = rememberUpdatedState(settingsSubPageOpen)
+    var settingsSubPageProgress by remember {
+        mutableFloatStateOf(if (restoredSettingsL2) 1f else 0f)
+    }
     // Read only inside drawBehind / graphicsLayer / snapshotFlow so sheet animation never recomposes MainScreen.
     val sheetCoverProgress = remember { mutableFloatStateOf(0f) }
 
@@ -313,12 +335,17 @@ fun MainScreen() {
         if (tab != 0) {
             selectedIds = emptySet()
             menuExpanded = false
-            if (activeSheet != CodesSheet.FOLDERS) {
+            val keepSheet = activeSheet == CodesSheet.FOLDERS ||
+                activeSheet is CodesSheet.EXPORT ||
+                activeSheet == CodesSheet.LANGUAGE ||
+                activeSheet is CodesSheet.TRANSFER
+            if (!keepSheet) {
                 activeSheet = null
             }
         }
         if (tab != 1) {
             settingsSubPageOpen = false
+            settingsSubPageProgress = 0f
         }
         val target = if (tab == 1) 1f else 0f
         if (!isDraggingSettingsBack) {
@@ -347,6 +374,49 @@ fun MainScreen() {
         if (activeConfirm != null) {
             menuExpanded = false
         }
+    }
+    val exportSheetRequest = UiBridge.exportSheetRequest.value
+    LaunchedEffect(exportSheetRequest) {
+        val request = exportSheetRequest ?: return@LaunchedEffect
+        val resolved = request.candidates ?: (UiBridge.host?.entries() ?: emptyList())
+        UiBridge.exportSheetRequest.value = null
+        if (resolved.isEmpty()) {
+            return@LaunchedEffect
+        }
+        activeSheet = CodesSheet.EXPORT(request.candidates)
+    }
+    val languageSheetRequest = UiBridge.languageSheetRequest.value
+    LaunchedEffect(languageSheetRequest) {
+        if (!languageSheetRequest) {
+            return@LaunchedEffect
+        }
+        UiBridge.languageSheetRequest.value = false
+        activeSheet = CodesSheet.LANGUAGE
+    }
+    val transferSheetRequest = UiBridge.transferSheetRequest.value
+    LaunchedEffect(transferSheetRequest, activeSheet) {
+        val request = transferSheetRequest ?: return@LaunchedEffect
+        if (shouldNestImportTransfer(activeSheet is CodesSheet.IMPORT, request)) {
+            return@LaunchedEffect
+        }
+        val consumed = UiBridge.consumeTransferSheetRequest() ?: return@LaunchedEffect
+        if (shouldRestoreNestedImportFromOrigin(
+                activeSheet is CodesSheet.IMPORT,
+                consumed,
+                UiBridge.pendingImportOrigin
+            )
+        ) {
+            val origin = UiBridge.consumePendingImportOrigin()
+            if (origin != null) {
+                activeSheet = CodesSheet.IMPORT(
+                    initialTransfer = consumed,
+                    initialParent = origin.parentPage,
+                    initialRouteTarget = origin.routeTarget
+                )
+                return@LaunchedEffect
+            }
+        }
+        activeSheet = CodesSheet.TRANSFER(consumed)
     }
     LaunchedEffect(activeSheet) {
         if (activeSheet != null) {
@@ -382,7 +452,7 @@ fun MainScreen() {
     // Predictive back for open bottom sheets (do not snap sheetBackProgress to 0f until closed).
     // Nested import pages own back while they are showing so this handler only dismisses the sheet.
     PredictiveBackHandler(
-        enabled = activeSheet != null && activeConfirm == null && !importNestedBack && !menuExpanded
+        enabled = activeSheet != null && activeConfirm == null && !sheetNestedBack && !menuExpanded
     ) { progressFlow ->
         try {
             progressFlow.collect { event ->
@@ -729,7 +799,10 @@ fun MainScreen() {
                                 onRequestDeduplicate = requestDeduplicate,
                                 tabActive = tab == 1,
                                 overlayBlockingBack = activeSheet != null || activeConfirm != null,
-                                onSubPageChanged = { open -> settingsSubPageOpen = open }
+                                onSubPageChanged = { open -> settingsSubPageOpen = open },
+                                onSubPageProgressChanged = { progress ->
+                                    settingsSubPageProgress = if (tab == 1) progress else 0f
+                                }
                             )
                         }
                     }
@@ -738,38 +811,48 @@ fun MainScreen() {
 
             // FlClash floating 62dp pill NavigationDock with '+' floating above its right end
             val effectiveDockTab = dockPreviewTab ?: tab
-            val dockHiddenForSettingsL2 = settingsSubPageOpen && tab == 1
-            val dockAlpha by animateFloatAsState(
-                targetValue = if (dockHiddenForSettingsL2) 0f else 1f,
-                animationSpec = tween(durationMillis = 180),
-                label = "settingsL2DockAlpha"
+            val liveL2Progress = if (tab == 1) settingsSubPageProgress.coerceIn(0f, 1f) else 0f
+            val dockRevealFromL2 = settingsL2DockReveal(liveL2Progress)
+            val dockTapsBlockedForL2 = tab == 1 && settingsL2DockTapsBlocked(liveL2Progress)
+            val dragHidesDock = UiBridge.drag.fabGone
+            val dragDockAlpha by animateFloatAsState(
+                targetValue = if (dragHidesDock) 0f else 1f,
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
+                label = "dragDockAlpha"
             )
-            if (dockAlpha > 0.02f) {
-                FlFloatingDock(
-                    selectedTab = effectiveDockTab,
-                    codesLabel = stringResource(R.string.nav_codes),
-                    settingsLabel = stringResource(R.string.nav_settings),
-                    showAdd = effectiveDockTab == 0 && selectedIds.isEmpty() && !UiBridge.drag.fabGone,
-                    onSelectTab = { nextTab ->
-                        if (dockHiddenForSettingsL2) return@FlFloatingDock
-                        dragSettleJob?.cancel()
-                        dragSettleJob = null
-                        if (isDraggingSettingsBack) {
-                            isDraggingSettingsBack = false
-                            scope.launch { settingsDragX.snapTo(0f) }
-                        }
-                        dockPreviewTab = null
-                        UiBridge.showTab(nextTab)
-                    },
-                    onAdd = { activeSheet = CodesSheet.IMPORT },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .graphicsLayer {
-                            alpha = dockAlpha
-                            translationY = (1f - dockAlpha) * 28.dp.toPx()
-                        }
-                )
-            }
+            val dragDockSink by animateDpAsState(
+                targetValue = if (dragHidesDock) 110.dp else 0.dp,
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
+                label = "dragDockSink"
+            )
+            val dockBarAlpha = dockRevealFromL2 * dragDockAlpha
+            val addVisible = effectiveDockTab == 0 && selectedIds.isEmpty() && !UiBridge.drag.fabGone
+            FlFloatingDock(
+                selectedTab = effectiveDockTab,
+                codesLabel = stringResource(R.string.nav_codes),
+                settingsLabel = stringResource(R.string.nav_settings),
+                showAdd = addVisible,
+                onSelectTab = { nextTab ->
+                    if (dockTapsBlockedForL2 || dragHidesDock) return@FlFloatingDock
+                    dragSettleJob?.cancel()
+                    dragSettleJob = null
+                    if (isDraggingSettingsBack) {
+                        isDraggingSettingsBack = false
+                        scope.launch { settingsDragX.snapTo(0f) }
+                    }
+                    dockPreviewTab = null
+                    UiBridge.showTab(nextTab)
+                },
+                onAdd = {
+                    UiBridge.clearPendingImportOrigin()
+                    activeSheet = CodesSheet.IMPORT()
+                },
+                dockBarAlpha = dockBarAlpha,
+                dockBarTranslationY = with(density) {
+                    (1f - dockRevealFromL2) * 28.dp.toPx() + dragDockSink.toPx()
+                },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
 
             // Floating drag-reorder overlay above the dock
             DragOverlay()
@@ -792,11 +875,14 @@ fun MainScreen() {
             onCoverProgress = { sheetCoverProgress.floatValue = it },
             onOpenSheet = { activeSheet = it },
             onDismiss = {
-                importNestedBack = false
+                sheetNestedBack = false
+                if (activeSheet is CodesSheet.TRANSFER) {
+                    UiBridge.transferSheetRequest.value = null
+                }
                 activeSheet = null
             },
             onClearSelection = { selectedIds = emptySet() },
-            onImportNestedBack = { importNestedBack = it },
+            onNestedBackChanged = { sheetNestedBack = it },
             onRequestDissolveFolder = { name, count ->
                 activeConfirm = CodesConfirmDialog.DissolveFolder(name, count)
             },
@@ -887,6 +973,25 @@ fun MainScreen() {
             },
             onDismiss = { activeConfirm = null }
         )
+
+        val crossfadeBitmap = UiBridge.recreateCrossfadeBitmap.value
+        if (crossfadeBitmap != null && !crossfadeBitmap.isRecycled) {
+            val crossfadeAlpha = remember(crossfadeBitmap) { Animatable(1f) }
+            LaunchedEffect(crossfadeBitmap) {
+                crossfadeAlpha.animateTo(0f, tween(durationMillis = 240))
+                UiBridge.recreateCrossfadeBitmap.value = null
+                if (!crossfadeBitmap.isRecycled) {
+                    crossfadeBitmap.recycle()
+                }
+            }
+            Image(
+                bitmap = crossfadeBitmap.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = crossfadeAlpha.value }
+            )
+        }
     }
 }
 
@@ -1063,6 +1168,22 @@ private fun DragOverlay() {
     }
 
     val flyBack = remember { Animatable(0f) }
+    val liftScale = remember { Animatable(1f) }
+    val liftShadow = remember { Animatable(0f) }
+    LaunchedEffect(entry.id) {
+        liftScale.snapTo(1f)
+        liftShadow.snapTo(0f)
+        launch {
+            liftScale.animateTo(
+                1.045f,
+                spring(dampingRatio = 0.76f, stiffness = 460f)
+            )
+        }
+        liftShadow.animateTo(
+            22f,
+            spring(dampingRatio = 0.76f, stiffness = 460f)
+        )
+    }
     LaunchedEffect(drag.settling) {
         if (drag.settling) {
             // Wait one layout frame so any swap triggered right before release has already
@@ -1072,19 +1193,32 @@ private fun DragOverlay() {
             val delta = drag.slotOffset() - startY
             flyBack.snapTo(0f)
             drag.settleProgress = 0f
-            flyBack.animateTo(
-                delta,
-                spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            ) {
-                drag.settleProgress = if (delta == 0f) {
-                    1f
-                } else {
-                    (flyBack.value / delta).coerceIn(0f, 1f)
+            coroutineScope {
+                launch {
+                    flyBack.animateTo(
+                        delta,
+                        spring(dampingRatio = 0.88f, stiffness = 420f)
+                    )
+                }
+                launch {
+                    liftScale.animateTo(
+                        0.955f,
+                        tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                    )
+                    liftScale.animateTo(
+                        1.00f,
+                        spring(dampingRatio = 0.62f, stiffness = 480f)
+                    )
+                }
+                launch {
+                    liftShadow.animateTo(
+                        0f,
+                        tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    )
                 }
             }
+            liftScale.snapTo(1f)
+            liftShadow.snapTo(0f)
             drag.settled()
         }
     }
@@ -1104,6 +1238,13 @@ private fun DragOverlay() {
             Modifier
                 .fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = drag.overlayTopPad)
+                .graphicsLayer {
+                    val cardShape = RoundedCornerShape(FlCorners.Card)
+                    shape = cardShape
+                    shadowElevation = liftShadow.value
+                    scaleX = liftScale.value
+                    scaleY = liftScale.value
+                }
         ) {
             EntryCard(
                 entry = entry,
@@ -1486,7 +1627,6 @@ private fun CodesPage(
                     dragVisual.releaseOffset = 0f
                     dragVisual.settling = true
                     dragVisual.lastFingerY = -1f
-                    dragVisual.fabGone = false
                     UiBridge.host?.persistOrder()
                 }
             }
@@ -2272,7 +2412,7 @@ private fun CodesSheetOverlay(
     onOpenSheet: (CodesSheet) -> Unit,
     onDismiss: () -> Unit,
     onClearSelection: () -> Unit,
-    onImportNestedBack: (Boolean) -> Unit,
+    onNestedBackChanged: (Boolean) -> Unit,
     onRequestDissolveFolder: (String, Int) -> Unit,
     onRequestDeleteEntry: (TotpEntry) -> Unit,
     onRequestDeduplicate: () -> Unit
@@ -2282,8 +2422,8 @@ private fun CodesSheetOverlay(
         displayedSheet = sheet
     }
     LaunchedEffect(sheet) {
-        if (sheet != CodesSheet.IMPORT) {
-            onImportNestedBack(false)
+        if (sheet !is CodesSheet.IMPORT && sheet !is CodesSheet.EXPORT) {
+            onNestedBackChanged(false)
         }
         if (sheet == null) {
             snapshotFlow { coverProgressProvider() <= 0.005f }.first { it }
@@ -2296,38 +2436,1106 @@ private fun CodesSheetOverlay(
         onDismiss = onDismiss,
         onCoverProgress = onCoverProgress
     ) {
-        when (val s = displayedSheet) {
-            CodesSheet.SORT -> SortSheetContent(onDismiss)
-            CodesSheet.GROUP -> GroupSheetContent(onDismiss)
-            CodesSheet.FILTER -> FilterSheetContent(onDismiss)
-            CodesSheet.IMPORT -> ImportSheetContent(
-                onDismiss = onDismiss,
-                onNestedBackChanged = onImportNestedBack,
-                isSheetOpen = sheet == CodesSheet.IMPORT
-            )
-            CodesSheet.VAULT_TOOLS -> VaultToolsSheetContent(
-                onOpenFolders = { onOpenSheet(CodesSheet.FOLDERS) },
-                onRequestDeduplicate = onRequestDeduplicate,
-                onDismiss = onDismiss
-            )
-            CodesSheet.FOLDERS -> FoldersSheetContent(
-                onRequestDissolveFolder = onRequestDissolveFolder,
-                onDismiss = onDismiss
-            )
-            is CodesSheet.MOVE_FOLDER -> MoveFolderSheetContent(
-                targets = s.targets,
-                onDone = {
-                    onClearSelection()
-                    onDismiss()
+        AnimatedContent(
+            targetState = displayedSheet,
+            transitionSpec = {
+                val from = initialState
+                val to = targetState
+                if (from == null || to == null) {
+                    (EnterTransition.None togetherWith ExitTransition.None).using(null)
+                } else if (from::class != to::class) {
+                    (
+                        slideInHorizontally(
+                            animationSpec = spring(dampingRatio = 0.92f, stiffness = 380f)
+                        ) { width -> width / 5 } + fadeIn(animationSpec = tween(180))
+                    ) togetherWith (
+                        slideOutHorizontally(
+                            animationSpec = spring(dampingRatio = 0.92f, stiffness = 380f)
+                        ) { width -> -width / 5 } + fadeOut(animationSpec = tween(160))
+                    ) using null
+                } else {
+                    (EnterTransition.None togetherWith ExitTransition.None).using(null)
+                }
+            },
+            label = "codesSheetSwap"
+        ) { s ->
+            when (s) {
+                CodesSheet.SORT -> SortSheetContent(onDismiss)
+                CodesSheet.GROUP -> GroupSheetContent(onDismiss)
+                CodesSheet.FILTER -> FilterSheetContent(onDismiss)
+                is CodesSheet.IMPORT -> key(
+                    s.initialTransfer,
+                    s.initialParent,
+                    s.initialRouteTarget?.packageName
+                ) {
+                    ImportSheetContent(
+                        onDismiss = onDismiss,
+                        onNestedBackChanged = onNestedBackChanged,
+                        isSheetOpen = sheet is CodesSheet.IMPORT,
+                        initialTransfer = s.initialTransfer,
+                        initialParent = s.initialParent,
+                        initialRouteTarget = s.initialRouteTarget
+                    )
+                }
+                CodesSheet.VAULT_TOOLS -> VaultToolsSheetContent(
+                    onOpenFolders = { onOpenSheet(CodesSheet.FOLDERS) },
+                    onRequestDeduplicate = onRequestDeduplicate,
+                    onDismiss = onDismiss
+                )
+                CodesSheet.FOLDERS -> FoldersSheetContent(
+                    onRequestDissolveFolder = onRequestDissolveFolder,
+                    onDismiss = onDismiss
+                )
+                is CodesSheet.EXPORT -> ExportSheetContent(
+                    candidates = s.candidates,
+                    onDismiss = onDismiss,
+                    onNestedBackChanged = onNestedBackChanged,
+                    isSheetOpen = sheet is CodesSheet.EXPORT
+                )
+                is CodesSheet.MOVE_FOLDER -> MoveFolderSheetContent(
+                    targets = s.targets,
+                    onDone = {
+                        onClearSelection()
+                        onDismiss()
+                    }
+                )
+                is CodesSheet.ENTRY_ACTION -> EntryActionSheetContent(
+                    entry = s.entry,
+                    onMoveFolder = { onOpenSheet(CodesSheet.MOVE_FOLDER(listOf(s.entry))) },
+                    onRequestDeleteEntry = onRequestDeleteEntry,
+                    onDismiss = onDismiss
+                )
+                CodesSheet.LANGUAGE -> LanguageSheetContent(onDismiss)
+                is CodesSheet.TRANSFER -> TransferSheetContent(
+                    request = s.request,
+                    onDismiss = onDismiss
+                )
+                null -> Unit
+            }
+        }
+    }
+}
+
+private enum class ExportSubPage { FORMATS, TRANSFER }
+
+private val TRANSFER_SHEET_MAX_HEIGHT = 640.dp
+
+@Composable
+private fun ExportSheetContent(
+    candidates: List<TotpEntry>?,
+    onDismiss: () -> Unit,
+    onNestedBackChanged: (Boolean) -> Unit,
+    isSheetOpen: Boolean
+) {
+    val context = LocalContext.current
+    val resolved = candidates ?: (UiBridge.host?.entries() ?: emptyList())
+    var topPage by remember { mutableStateOf(ExportSubPage.FORMATS) }
+    var underPage by remember { mutableStateOf<ExportSubPage?>(null) }
+    var selectedMode by remember { mutableIntStateOf(ExportFormats.TOTPULL_ENCRYPTED) }
+    var transferRequest by remember { mutableStateOf<TransferSheetRequest?>(null) }
+    var formatsHeightPx by remember { mutableFloatStateOf(0f) }
+    var transferHeightPx by remember { mutableFloatStateOf(0f) }
+    var progress by remember { mutableFloatStateOf(1f) }
+    var navJob by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
+    val nestedBack = isSheetOpen && (topPage != ExportSubPage.FORMATS || underPage != null)
+    val nestedBackState = rememberUpdatedState(onNestedBackChanged)
+    SideEffect {
+        nestedBackState.value(nestedBack)
+    }
+    DisposableEffect(Unit) {
+        onDispose { nestedBackState.value(false) }
+    }
+    var backCommitInFlight by remember { mutableStateOf(false) }
+
+    suspend fun animateProgress(to: Float, initialVelocity: Float) {
+        val from = progress
+        if (abs(from - to) < 0.0005f) {
+            progress = to
+            return
+        }
+        val motion = AnalyticalSpring(
+            stiffness = IMPORT_PUSH_STIFFNESS,
+            dampingRatio = 1f,
+            from = from,
+            to = to,
+            initialVelocity = initialVelocity
+        )
+        var lastNanos = 0L
+        var elapsed = 0f
+        while (!motion.isDone(elapsed) && elapsed < 1.2f) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    elapsed += (now - lastNanos) / 1_000_000_000f
+                }
+                lastNanos = now
+                progress = motion.x(elapsed)
+            }
+        }
+        progress = to
+    }
+
+    fun settleAfterPop() {
+        Snapshot.withMutableSnapshot {
+            topPage = ExportSubPage.FORMATS
+            underPage = null
+            progress = 1f
+            transferRequest = null
+        }
+    }
+
+    fun pushTransfer(mode: Int) {
+        val supported = ExportFormats.supportedCount(resolved, mode)
+        if (supported == 0) {
+            Toast.makeText(context, context.getString(R.string.export_empty), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val unsupported = resolved.filter { !ExportFormats.isExportable(it, mode) }.toSet()
+        val request = TransferSheetRequest(
+            title = context.getString(R.string.transfer_export_title),
+            summary = context.getString(
+                R.string.transfer_summary_export_full,
+                resolved.size,
+                supported
+            ),
+            entries = resolved,
+            isExport = true,
+            unsupported = unsupported,
+            existingKeys = null,
+            warnings = null,
+            callback = { selected ->
+                UiBridge.host?.onDispatchExport(mode, selected)
+            }
+        )
+        focusManager.clearFocus()
+        navJob?.cancel()
+        Snapshot.withMutableSnapshot {
+            selectedMode = mode
+            transferRequest = request
+            underPage = topPage
+            topPage = ExportSubPage.TRANSFER
+            progress = 0f
+        }
+        navJob = scope.launch {
+            animateProgress(1f, IMPORT_PUSH_SPEED)
+            underPage = null
+        }
+    }
+
+    fun popPage() {
+        if (topPage == ExportSubPage.FORMATS) return
+        focusManager.clearFocus()
+        navJob?.cancel()
+        underPage = ExportSubPage.FORMATS
+        navJob = scope.launch {
+            val from = progress
+            animateProgress(0f, -IMPORT_PUSH_SPEED * from)
+            settleAfterPop()
+        }
+    }
+
+    PredictiveBackHandler(
+        enabled = isSheetOpen && topPage != ExportSubPage.FORMATS && !backCommitInFlight
+    ) { progressFlow ->
+        navJob?.cancel()
+        var committed = false
+        try {
+            underPage = ExportSubPage.FORMATS
+            progressFlow.collect { event ->
+                progress = (1f - event.progress).coerceIn(0f, 1f)
+            }
+            committed = true
+            backCommitInFlight = true
+            val from = progress
+            navJob = scope.launch {
+                try {
+                    animateProgress(0f, -IMPORT_PUSH_SPEED * from)
+                    settleAfterPop()
+                } finally {
+                    backCommitInFlight = false
+                }
+            }
+        } catch (_: CancellationException) {
+            if (!committed) {
+                withContext(NonCancellable) {
+                    animateProgress(1f, 0f)
+                    underPage = null
+                }
+            }
+        }
+    }
+
+    fun heightOf(page: ExportSubPage): Float = when (page) {
+        ExportSubPage.FORMATS -> formatsHeightPx
+        ExportSubPage.TRANSFER -> transferHeightPx
+    }
+    val rawTopHeight = heightOf(topPage)
+    val rawUnderHeight = underPage?.let { heightOf(it) } ?: rawTopHeight
+    val topHeight = if (rawTopHeight > 1f) rawTopHeight else rawUnderHeight
+    val underHeight = if (rawUnderHeight > 1f) rawUnderHeight else topHeight
+    val displayHeightPx = if (underPage != null && topHeight > 1f && underHeight > 1f) {
+        flLerp(underHeight, topHeight, progress)
+    } else {
+        topHeight
+    }
+
+    val showing = buildList {
+        underPage?.let { add(it) }
+        add(topPage)
+    }.distinct()
+
+    val measuringTransfer = (topPage == ExportSubPage.TRANSFER || underPage == ExportSubPage.TRANSFER) &&
+        transferHeightPx <= 1f
+    val wrapTransfer = topPage == ExportSubPage.TRANSFER && underPage == null
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                when {
+                    measuringTransfer || wrapTransfer ->
+                        Modifier.heightIn(max = TRANSFER_SHEET_MAX_HEIGHT).wrapContentHeight()
+                    displayHeightPx > 1f -> Modifier.height(with(density) { displayHeightPx.toDp() })
+                    else -> Modifier.heightIn(max = TRANSFER_SHEET_MAX_HEIGHT)
                 }
             )
-            is CodesSheet.ENTRY_ACTION -> EntryActionSheetContent(
-                entry = s.entry,
-                onMoveFolder = { onOpenSheet(CodesSheet.MOVE_FOLDER(listOf(s.entry))) },
-                onRequestDeleteEntry = onRequestDeleteEntry,
-                onDismiss = onDismiss
+            .clipToBounds()
+    ) {
+        for (page in showing) {
+            val isTop = page == topPage
+            val isUnder = page == underPage
+            key(page) {
+                ImportCardLayer(
+                    isTop = isTop,
+                    isUnder = isUnder,
+                    progress = progress,
+                    fillHeight = false,
+                    onMeasuredHeight = { measured ->
+                        if (measured > 1f) {
+                            when (page) {
+                                ExportSubPage.FORMATS -> formatsHeightPx = measured
+                                ExportSubPage.TRANSFER -> transferHeightPx = measured
+                            }
+                        }
+                    }
+                ) {
+                    when (page) {
+                        ExportSubPage.FORMATS -> ExportFormatsPage(
+                            resolved = resolved,
+                            onPick = { mode -> pushTransfer(mode) }
+                        )
+                        ExportSubPage.TRANSFER -> {
+                            val request = transferRequest
+                            if (request != null) {
+                                TransferSheetContent(
+                                    request = request,
+                                    onDismiss = onDismiss,
+                                    nested = true,
+                                    onBack = { popPage() },
+                                    padded = false,
+                                    onConfirm = { selected ->
+                                        onDismiss()
+                                        UiBridge.host?.onDispatchExport(selectedMode, selected)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportFormatsPage(
+    resolved: List<TotpEntry>,
+    onPick: (Int) -> Unit
+) {
+    val colors = FlTheme.colors
+    val count = resolved.size
+    val countLabel = if (count == 1) {
+        stringResource(R.string.export_count_one)
+    } else {
+        stringResource(R.string.export_count, count)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 560.dp)
+    ) {
+        BasicText(
+            text = stringResource(R.string.export_title),
+            style = TextStyle(
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface,
+                letterSpacing = 0.sp
             )
-            null -> Unit
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            text = countLabel,
+            style = TextStyle(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurfaceSecondary,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(14.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
+            ExportFeaturedCard(onClick = { onPick(ExportFormats.TOTPULL_ENCRYPTED) })
+            Spacer(Modifier.height(16.dp))
+            BasicText(
+                text = stringResource(R.string.export_group_backup),
+                style = TextStyle(
+                    color = colors.onSurfaceSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp
+                ),
+                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(colors.block)
+            ) {
+                ExportFormatRow(
+                    title = stringResource(R.string.export_plain_title),
+                    badge = stringResource(R.string.export_plain_badge),
+                    description = stringResource(R.string.export_plain_desc),
+                    onClick = { onPick(ExportFormats.TOTPULL_PLAIN) }
+                )
+                FlSectionDivider()
+                ExportFormatRow(
+                    title = stringResource(R.string.export_aegis_encrypted_title),
+                    badge = stringResource(R.string.export_aegis_badge),
+                    description = stringResource(R.string.export_aegis_encrypted_desc),
+                    onClick = { onPick(ExportFormats.AEGIS_ENCRYPTED) }
+                )
+                FlSectionDivider()
+                ExportFormatRow(
+                    title = stringResource(R.string.export_aegis_plain_title),
+                    badge = stringResource(R.string.export_aegis_badge),
+                    description = stringResource(R.string.export_aegis_plain_desc),
+                    onClick = { onPick(ExportFormats.AEGIS_PLAIN) }
+                )
+                FlSectionDivider()
+                ExportFormatRow(
+                    title = stringResource(R.string.export_otpauth_title),
+                    badge = stringResource(R.string.export_otpauth_badge),
+                    description = stringResource(R.string.export_otpauth_desc),
+                    onClick = { onPick(ExportFormats.OTPAUTH) }
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            BasicText(
+                text = stringResource(R.string.export_group_migration),
+                style = TextStyle(
+                    color = colors.onSurfaceSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp
+                ),
+                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(colors.block)
+            ) {
+                ExportFormatRow(
+                    title = stringResource(R.string.export_migration_link_title),
+                    badge = stringResource(R.string.export_migration_link_badge),
+                    description = stringResource(R.string.export_migration_link_desc),
+                    onClick = { onPick(ExportFormats.MIGRATION_LINK) }
+                )
+                FlSectionDivider()
+                ExportFormatRow(
+                    title = stringResource(R.string.export_migration_qr_title),
+                    badge = stringResource(R.string.export_migration_qr_badge),
+                    description = stringResource(R.string.export_migration_qr_desc),
+                    onClick = { onPick(ExportFormats.MIGRATION_QR) }
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun LanguageSheetContent(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val colors = FlTheme.colors
+    val current = LocaleHelper.current(context)
+    val selectedTag = when {
+        current.startsWith("zh") -> "zh-CN"
+        current.startsWith("en") -> "en"
+        else -> ""
+    }
+    val options = listOf(
+        LanguageSearchOption(
+            tag = "",
+            label = stringResource(R.string.language_system),
+            nativeName = "System default",
+            keywords = LANGUAGE_SEARCH_KEYWORDS_SYSTEM
+        ),
+        LanguageSearchOption(
+            tag = "zh-CN",
+            label = stringResource(R.string.language_zh),
+            nativeName = "简体中文",
+            keywords = LANGUAGE_SEARCH_KEYWORDS_ZH
+        ),
+        LanguageSearchOption(
+            tag = "en",
+            label = stringResource(R.string.language_en),
+            nativeName = "English",
+            keywords = LANGUAGE_SEARCH_KEYWORDS_EN
+        )
+    )
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(options, query) { filterLanguageOptions(options, query) }
+    val imeLift = rememberImportSearchImeLift()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .wrapContentHeight()
+            .padding(horizontal = 20.dp)
+    ) {
+        BasicText(
+            text = stringResource(R.string.language),
+            style = TextStyle(
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.Bottom
+        ) {
+            if (filtered.isEmpty()) {
+                ImportEmptySearchState(stringResource(R.string.language_no_match))
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.block)
+                ) {
+                    filtered.forEachIndexed { index, option ->
+                        LanguageOptionRow(
+                            label = option.label,
+                            selected = option.tag == selectedTag,
+                            onClick = {
+                                onDismiss()
+                                UiBridge.host?.onSelectLanguage(option.tag)
+                            }
+                        )
+                        if (index != filtered.lastIndex) {
+                            FlSectionDivider()
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        ImportSearchBar(
+            query = query,
+            onQueryChange = { query = it },
+            hint = stringResource(R.string.language_search_hint)
+        )
+        Spacer(Modifier.height(imeLift))
+    }
+}
+
+@Composable
+private fun LanguageOptionRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val rowBg by animateColorAsState(
+        targetValue = if (selected) colors.primaryContainer else Color.Transparent,
+        animationSpec = tween(durationMillis = 180),
+        label = "languageOptionBg"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .flElasticPress()
+            .background(rowBg)
+            .flPressSurface()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicText(
+            text = label,
+            style = TextStyle(
+                fontSize = 14.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                letterSpacing = 0.sp
+            ),
+            modifier = Modifier.weight(1f)
+        )
+        if (selected) {
+            Image(
+                painter = painterResource(R.drawable.ic_check),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.primary),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TransferSheetContent(
+    request: TransferSheetRequest,
+    onDismiss: () -> Unit,
+    nested: Boolean = false,
+    onBack: (() -> Unit)? = null,
+    padded: Boolean = true,
+    onConfirm: ((List<TotpEntry>) -> Unit)? = null
+) {
+    val colors = FlTheme.colors
+    val density = LocalDensity.current
+    val state = remember(request) {
+        TransferSheetState(
+            entries = request.entries,
+            unsupported = request.unsupported,
+            existingKeys = request.existingKeys,
+            isExport = request.isExport
+        )
+    }
+    var query by remember { mutableStateOf("") }
+    var revision by remember { mutableIntStateOf(0) }
+    var unfilteredHeightPx by remember { mutableFloatStateOf(0f) }
+    val visible = remember(query, revision) { state.visible(query) }
+    val selectedCount = remember(revision) { state.selectedCount() }
+    val allSelected = remember(revision) { state.allSelectableSelected() }
+    val warnings = request.warnings.orEmpty()
+    val imeLift = rememberImportSearchImeLift()
+    val lockSearchHeight = query.isNotEmpty() && unfilteredHeightPx > 1f
+    val fillSheet = lockSearchHeight || state.shown.size >= 8
+
+    fun bump() {
+        revision++
+    }
+
+    val confirmEnabled = selectedCount > 0
+    val confirmLabel = stringResource(
+        if (request.isExport) {
+            R.string.transfer_export_confirm
+        } else {
+            R.string.transfer_import_confirm
+        },
+        selectedCount
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = TRANSFER_SHEET_MAX_HEIGHT)
+            .then(
+                when {
+                    lockSearchHeight ->
+                        Modifier.height(with(density) { unfilteredHeightPx.toDp() })
+                    fillSheet -> Modifier.height(TRANSFER_SHEET_MAX_HEIGHT)
+                    else -> Modifier
+                }
+            )
+            .onSizeChanged { size ->
+                if (query.isEmpty() && size.height > 0) {
+                    unfilteredHeightPx = size.height.toFloat()
+                }
+            }
+            .then(if (padded) Modifier.padding(horizontal = 20.dp) else Modifier)
+    ) {
+        if (nested && onBack != null) {
+            ImportSubPageHeader(
+                title = request.title.ifBlank {
+                    stringResource(
+                        if (request.isExport) {
+                            R.string.transfer_export_title
+                        } else {
+                            R.string.transfer_import_title
+                        }
+                    )
+                },
+                onBack = onBack
+            )
+        } else {
+            BasicText(
+                text = request.title,
+                style = TextStyle(
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onSurface,
+                    letterSpacing = 0.sp
+                )
+            )
+            Spacer(Modifier.height(4.dp))
+        }
+        BasicText(
+            text = request.summary,
+            style = TextStyle(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurfaceSecondary,
+                letterSpacing = 0.sp
+            )
+        )
+        if (warnings.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            BasicText(
+                text = stringResource(R.string.transfer_warnings, warnings.size),
+                style = TextStyle(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.warning,
+                    letterSpacing = 0.sp
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(FlCorners.Pill))
+                    .background(colors.warningContainer)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Column(
+            modifier = Modifier
+                .then(if (fillSheet) Modifier.weight(1f) else Modifier)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.Bottom
+        ) {
+            if (visible.isEmpty()) {
+                ImportEmptySearchState(stringResource(R.string.transfer_no_match))
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.block)
+                ) {
+                    visible.forEachIndexed { index, entry ->
+                        TransferEntryRow(
+                            entry = entry,
+                            checked = state.isChecked(entry),
+                            blocked = state.isBlocked(entry),
+                            alreadyInVault = state.alreadyInVault(entry),
+                            onToggle = {
+                                state.toggle(entry)
+                                bump()
+                            }
+                        )
+                        if (index != visible.lastIndex) {
+                            FlSectionDivider()
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FlPillChip(
+                text = stringResource(R.string.transfer_select_all),
+                active = allSelected,
+                onClick = {
+                    state.selectAll(!allSelected)
+                    bump()
+                }
+            )
+            FlPillChip(
+                text = stringResource(R.string.transfer_invert),
+                onClick = {
+                    state.invert()
+                    bump()
+                }
+            )
+            if (state.hasExisting) {
+                FlPillChip(
+                    text = stringResource(R.string.transfer_new_only),
+                    onClick = {
+                        state.newOnly()
+                        bump()
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .flElasticPress()
+                    .clip(CircleShape)
+                    .background(colors.block)
+                    .flPressSurface(shape = CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = stringResource(R.string.cancel),
+                    style = TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    )
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .alpha(if (confirmEnabled) 1f else 0.45f)
+                    .flElasticPress(enabled = confirmEnabled)
+                    .clip(CircleShape)
+                    .background(colors.primary)
+                    .flPressSurface(enabled = confirmEnabled, shape = CircleShape)
+                    .clickable(
+                        enabled = confirmEnabled,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        val selected = state.confirmed()
+                        UiBridge.transferSheetRequest.value = null
+                        if (onConfirm != null) {
+                            onConfirm(selected)
+                        } else {
+                            val callback = request.callback
+                            onDismiss()
+                            callback.onConfirmed(selected)
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = confirmLabel,
+                    style = TextStyle(
+                        color = colors.onPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    )
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        ImportSearchBar(
+            query = query,
+            onQueryChange = { query = it },
+            hint = stringResource(R.string.search_hint)
+        )
+        Spacer(Modifier.height(imeLift))
+    }
+}
+
+@Composable
+private fun TransferEntryRow(
+    entry: TotpEntry,
+    checked: Boolean,
+    blocked: Boolean,
+    alreadyInVault: Boolean,
+    onToggle: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val typeLabel = when {
+        entry.isSteam() -> stringResource(R.string.transfer_type_steam)
+        entry.isHotp() -> stringResource(R.string.transfer_type_hotp)
+        else -> stringResource(R.string.transfer_type_totp)
+    }
+    val source = entry.displaySource()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (blocked) 0.45f else 1f)
+            .then(if (blocked) Modifier else Modifier.flPressSurface())
+            .clickable(
+                enabled = !blocked,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onToggle
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(if (checked) colors.primary else colors.inset),
+            contentAlignment = Alignment.Center
+        ) {
+            if (checked) {
+                Image(
+                    painter = painterResource(R.drawable.ic_check),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(colors.onPrimary),
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText(
+                    text = entry.displayName(),
+                    style = TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(6.dp))
+                TransferStatusPill(typeLabel, compact = true)
+                if (alreadyInVault) {
+                    Spacer(Modifier.width(6.dp))
+                    TransferStatusPill(
+                        stringResource(R.string.transfer_already_in_vault),
+                        compact = true
+                    )
+                }
+                if (blocked) {
+                    Spacer(Modifier.width(6.dp))
+                    TransferStatusPill(
+                        stringResource(R.string.transfer_mode_unsupported).trim().trimStart('·').trim(),
+                        compact = true
+                    )
+                }
+            }
+            val account = entry.displayAccount()
+            val metadata = listOf(account, source)
+                .filter { it.isNotEmpty() && it != entry.displayName() }
+                .distinct()
+                .joinToString(" · ")
+            if (metadata.isNotEmpty()) {
+                BasicText(
+                    text = metadata,
+                    style = TextStyle(
+                        color = colors.onSurfaceSecondary,
+                        fontSize = 12.sp,
+                        letterSpacing = 0.sp
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransferStatusPill(text: String, compact: Boolean = false) {
+    val colors = FlTheme.colors
+    BasicText(
+        text = text,
+        style = TextStyle(
+            color = colors.onSurfaceSecondary,
+            fontSize = if (compact) 10.5.sp else 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.sp
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(FlCorners.Pill))
+            .background(colors.inset)
+            .padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 1.5.dp else 3.dp
+            ),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun ExportFeaturedCard(onClick: () -> Unit) {
+    val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val cardBg by animateColorAsState(
+        targetValue = if (pressed) colors.inset else colors.block,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "exportFeaturedBg"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .flElasticPress(maxGrowth = 0.03f)
+            .clip(RoundedCornerShape(FlCorners.Card))
+            .background(cardBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_export),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.primary),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText(
+                    text = stringResource(R.string.export_featured_title),
+                    style = TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(8.dp))
+                BasicText(
+                    text = stringResource(R.string.export_featured_badge),
+                    style = TextStyle(
+                        color = colors.primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(FlCorners.Pill))
+                        .background(colors.primaryContainer)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+            BasicText(
+                text = stringResource(R.string.export_featured_desc),
+                style = TextStyle(
+                    color = colors.onSurfaceSecondary,
+                    fontSize = 12.sp,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExportFormatRow(
+    title: String,
+    badge: String,
+    description: String,
+    onClick: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
+    val rowBg by animateColorAsState(
+        targetValue = if (pressed) pressedOverlay else Color.Transparent,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "exportFormatRowBg"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(rowBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText(
+                    text = title,
+                    style = TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(8.dp))
+                BasicText(
+                    text = badge,
+                    style = TextStyle(
+                        color = colors.primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(FlCorners.Pill))
+                        .background(colors.primaryContainer)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            BasicText(
+                text = description,
+                style = TextStyle(
+                    color = colors.onSurfaceTertiary,
+                    fontSize = 12.sp,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -2718,8 +3926,6 @@ private fun FilterSheetContent(onDismiss: () -> Unit) {
     }
 }
 
-private enum class ImportSubPage { ROOT, FILE_FORMATS, FROM_APP, FROM_APP_ROUTE }
-
 /** `prism_ui/lib/page_transition.dart` `_pushSpring`: 300ms critically damped. */
 private const val IMPORT_PUSH_STIFFNESS = 438.65f
 private const val IMPORT_PUSH_SPEED = 9f
@@ -2728,12 +3934,6 @@ private val IMPORT_COVERED_DIM = Color(0x1A000000)
 private val IMPORT_LEVEL2_HEIGHT = 560.dp
 private const val IMPORT_PKG_AEGIS = "com.beemdevelopment.aegis"
 private const val IMPORT_PKG_AZURE = "com.azure.authenticator"
-
-private fun importPreviousPage(page: ImportSubPage): ImportSubPage? = when (page) {
-    ImportSubPage.ROOT -> null
-    ImportSubPage.FILE_FORMATS, ImportSubPage.FROM_APP -> ImportSubPage.ROOT
-    ImportSubPage.FROM_APP_ROUTE -> ImportSubPage.FROM_APP
-}
 
 private data class ImportFileFormat(
     val titleRes: Int,
@@ -2821,18 +4021,38 @@ private val IMPORT_FILE_FORMATS = listOf(
 private fun ImportSheetContent(
     onDismiss: () -> Unit,
     onNestedBackChanged: (Boolean) -> Unit,
-    isSheetOpen: Boolean
+    isSheetOpen: Boolean,
+    initialTransfer: TransferSheetRequest? = null,
+    initialParent: ImportSubPage = ImportSubPage.ROOT,
+    initialRouteTarget: ExtractTargetInfo? = null
 ) {
     val targets = remember(UiBridge.moduleReady.value, UiBridge.infoVersion.intValue) {
         ExtractTargetInfo.sortForPicker(UiBridge.host?.extractTargets() ?: emptyList())
     }
-    var topPage by remember { mutableStateOf(ImportSubPage.ROOT) }
+    val resolvedInitialRoute = remember(targets, initialRouteTarget?.packageName) {
+        val packageName = initialRouteTarget?.packageName
+        if (packageName.isNullOrEmpty()) {
+            initialRouteTarget
+        } else {
+            targets.firstOrNull { it.packageName == packageName } ?: initialRouteTarget
+        }
+    }
+    var topPage by remember {
+        mutableStateOf(
+            if (initialTransfer != null) ImportSubPage.TRANSFER else ImportSubPage.ROOT
+        )
+    }
     var underPage by remember { mutableStateOf<ImportSubPage?>(null) }
-    var routeTarget by remember { mutableStateOf<ExtractTargetInfo?>(null) }
+    var routeTarget by remember { mutableStateOf(resolvedInitialRoute) }
+    var transferParentPage by remember {
+        mutableStateOf(if (initialTransfer != null) initialParent else ImportSubPage.ROOT)
+    }
+    var transferRequest by remember { mutableStateOf(initialTransfer) }
     var fileQuery by remember { mutableStateOf("") }
     var appQuery by remember { mutableStateOf("") }
     var rootHeightPx by remember { mutableFloatStateOf(0f) }
     var routeHeightPx by remember { mutableFloatStateOf(0f) }
+    var transferHeightPx by remember { mutableFloatStateOf(0f) }
     var progress by remember { mutableFloatStateOf(1f) }
     var navJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
@@ -2877,8 +4097,10 @@ private fun ImportSheetContent(
         progress = to
     }
 
+    fun previousPage(): ImportSubPage? = importPreviousPage(topPage, transferParentPage)
+
     fun settleAfterPop() {
-        val previous = importPreviousPage(topPage) ?: return
+        val previous = previousPage() ?: return
         Snapshot.withMutableSnapshot {
             if (previous == ImportSubPage.ROOT) {
                 fileQuery = ""
@@ -2887,8 +4109,11 @@ private fun ImportSheetContent(
             topPage = previous
             underPage = null
             progress = 1f
-            if (previous != ImportSubPage.FROM_APP) {
+            if (previous != ImportSubPage.FROM_APP && previous != ImportSubPage.FROM_APP_ROUTE) {
                 routeTarget = null
+            }
+            if (previous != ImportSubPage.TRANSFER) {
+                transferRequest = null
             }
         }
     }
@@ -2908,8 +4133,30 @@ private fun ImportSheetContent(
         }
     }
 
+    fun pushTransfer(request: TransferSheetRequest) {
+        if (request.isExport) return
+        focusManager.clearFocus()
+        navJob?.cancel()
+        val alreadyOnTransfer = topPage == ImportSubPage.TRANSFER
+        Snapshot.withMutableSnapshot {
+            transferRequest = request
+            if (!alreadyOnTransfer) {
+                transferParentPage = topPage
+                underPage = topPage
+                topPage = ImportSubPage.TRANSFER
+                progress = 0f
+            }
+        }
+        if (!alreadyOnTransfer) {
+            navJob = scope.launch {
+                animateProgress(1f, IMPORT_PUSH_SPEED)
+                underPage = null
+            }
+        }
+    }
+
     fun popPage() {
-        val previous = importPreviousPage(topPage) ?: return
+        val previous = previousPage() ?: return
         focusManager.clearFocus()
         navJob?.cancel()
         underPage = previous
@@ -2920,10 +4167,19 @@ private fun ImportSheetContent(
         }
     }
 
+    val pendingTransfer = UiBridge.transferSheetRequest.value
+    LaunchedEffect(pendingTransfer, isSheetOpen) {
+        if (!isSheetOpen) return@LaunchedEffect
+        val request = pendingTransfer ?: return@LaunchedEffect
+        if (!shouldNestImportTransfer(true, request)) return@LaunchedEffect
+        val consumed = UiBridge.consumeTransferSheetRequest() ?: return@LaunchedEffect
+        pushTransfer(consumed)
+    }
+
     PredictiveBackHandler(
         enabled = isSheetOpen && topPage != ImportSubPage.ROOT && !backCommitInFlight
     ) { progressFlow ->
-        val previous = importPreviousPage(topPage) ?: return@PredictiveBackHandler
+        val previous = previousPage() ?: return@PredictiveBackHandler
         navJob?.cancel()
         var committed = false
         try {
@@ -2959,6 +4215,7 @@ private fun ImportSheetContent(
         ImportSubPage.ROOT -> rootHeightPx
         ImportSubPage.FILE_FORMATS, ImportSubPage.FROM_APP -> level2Px
         ImportSubPage.FROM_APP_ROUTE -> routeHeightPx
+        ImportSubPage.TRANSFER -> transferHeightPx
     }
     val rawTopHeight = heightOf(topPage)
     val rawUnderHeight = underPage?.let { heightOf(it) } ?: rawTopHeight
@@ -2975,14 +4232,18 @@ private fun ImportSheetContent(
         add(topPage)
     }.distinct()
 
+    val measuringTransfer = (topPage == ImportSubPage.TRANSFER || underPage == ImportSubPage.TRANSFER) &&
+        transferHeightPx <= 1f
+    val wrapTransfer = topPage == ImportSubPage.TRANSFER && underPage == null
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (displayHeightPx > 1f) {
-                    Modifier.height(with(density) { displayHeightPx.toDp() })
-                } else {
-                    Modifier.heightIn(max = 640.dp)
+                when {
+                    measuringTransfer || wrapTransfer ->
+                        Modifier.heightIn(max = TRANSFER_SHEET_MAX_HEIGHT).wrapContentHeight()
+                    displayHeightPx > 1f -> Modifier.height(with(density) { displayHeightPx.toDp() })
+                    else -> Modifier.heightIn(max = TRANSFER_SHEET_MAX_HEIGHT)
                 }
             )
             .clipToBounds()
@@ -2995,11 +4256,13 @@ private fun ImportSheetContent(
                     isTop = isTop,
                     isUnder = isUnder,
                     progress = progress,
-                    fillHeight = page == ImportSubPage.FILE_FORMATS || page == ImportSubPage.FROM_APP,
+                    fillHeight = page == ImportSubPage.FILE_FORMATS ||
+                        page == ImportSubPage.FROM_APP,
                     onMeasuredHeight = { measured ->
                         when (page) {
                             ImportSubPage.ROOT -> if (measured > 1f) rootHeightPx = measured
                             ImportSubPage.FROM_APP_ROUTE -> if (measured > 1f) routeHeightPx = measured
+                            ImportSubPage.TRANSFER -> if (measured > 1f) transferHeightPx = measured
                             else -> Unit
                         }
                     }
@@ -3014,8 +4277,7 @@ private fun ImportSheetContent(
                         ImportSubPage.FILE_FORMATS -> ImportFileFormatsPage(
                             query = fileQuery,
                             onQueryChange = { fileQuery = it },
-                            onBack = { popPage() },
-                            onDismiss = onDismiss
+                            onBack = { popPage() }
                         )
                         ImportSubPage.FROM_APP -> ImportFromAppPage(
                             targets = targets,
@@ -3035,6 +4297,22 @@ private fun ImportSheetContent(
                                     target = target,
                                     onBack = { popPage() },
                                     onDismiss = onDismiss
+                                )
+                            }
+                        }
+                        ImportSubPage.TRANSFER -> {
+                            val request = transferRequest
+                            if (request != null) {
+                                TransferSheetContent(
+                                    request = request,
+                                    onDismiss = { popPage() },
+                                    nested = true,
+                                    onBack = { popPage() },
+                                    padded = false,
+                                    onConfirm = { selected ->
+                                        onDismiss()
+                                        request.callback.onConfirmed(selected)
+                                    }
                                 )
                             }
                         }
@@ -3170,7 +4448,6 @@ private fun ImportRootPage(
                 title = stringResource(R.string.action_scan),
                 iconRes = R.drawable.ic_search,
                 onClick = {
-                    onDismiss()
                     UiBridge.host?.onImportScan()
                 },
                 modifier = Modifier.weight(1f)
@@ -3191,7 +4468,6 @@ private fun ImportRootPage(
                 title = stringResource(R.string.action_paste),
                 iconRes = R.drawable.ic_copy,
                 onClick = {
-                    onDismiss()
                     UiBridge.host?.onImportClipboard()
                 },
                 modifier = Modifier.weight(1f)
@@ -3476,8 +4752,7 @@ private fun ImportEmptySearchState(text: String) {
 private fun ImportFileFormatsPage(
     query: String,
     onQueryChange: (String) -> Unit,
-    onBack: () -> Unit,
-    onDismiss: () -> Unit
+    onBack: () -> Unit
 ) {
     val colors = FlTheme.colors
     val context = LocalContext.current
@@ -3501,7 +4776,6 @@ private fun ImportFileFormatsPage(
         }
     }
     val pickFile: () -> Unit = {
-        onDismiss()
         UiBridge.host?.let { it.onImportFile() }
     }
 
@@ -3605,12 +4879,6 @@ private fun ImportAutoDetectRow(onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Image(
-            painter = painterResource(R.drawable.ic_chevron_right),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
-            modifier = Modifier.size(18.dp)
-        )
     }
 }
 
@@ -3682,13 +4950,6 @@ private fun ImportFileFormatRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(Modifier.width(8.dp))
-        Image(
-            painter = painterResource(R.drawable.ic_chevron_right),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
-            modifier = Modifier.size(18.dp)
-        )
     }
 }
 
@@ -3749,6 +5010,8 @@ private fun ImportFromAppPage(
                                 if (target.supportsRoot) {
                                     onOpenRoute(target)
                                 } else {
+                                    UiBridge.pendingImportOrigin =
+                                        ImportReturnOrigin(ImportSubPage.FROM_APP)
                                     onDismiss()
                                     UiBridge.host?.onImportFromApp(target.packageName)
                                 }
@@ -3871,7 +5134,7 @@ private fun ImportAppTargetRow(
                 modifier = Modifier.size(16.dp)
             )
         }
-        if (canExtract) {
+        if (canExtract && target.supportsRoot) {
             Spacer(Modifier.width(8.dp))
             Image(
                 painter = painterResource(R.drawable.ic_chevron_right),
@@ -3920,6 +5183,10 @@ private fun ImportAppRoutePage(
                 iconRes = R.drawable.ic_lsposed,
                 enabled = target.xposedAvailable,
                 onClick = {
+                    UiBridge.pendingImportOrigin = ImportReturnOrigin(
+                        ImportSubPage.FROM_APP_ROUTE,
+                        target
+                    )
                     onDismiss()
                     UiBridge.host?.onImportFromAppRoute(target.packageName, false)
                 }
@@ -3930,7 +5197,6 @@ private fun ImportAppRoutePage(
                 iconRes = R.drawable.ic_root_hash,
                 enabled = target.rootAvailable,
                 onClick = {
-                    onDismiss()
                     UiBridge.host?.onImportFromAppRoute(target.packageName, true)
                 }
             )
@@ -3995,14 +5261,6 @@ private fun ImportAppRouteRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (enabled) {
-            Image(
-                painter = painterResource(R.drawable.ic_chevron_right),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
-                modifier = Modifier.size(18.dp)
-            )
-        }
     }
 }
 
@@ -4810,7 +6068,6 @@ private fun EntryCard(
         }
         wasDragging = dragging
     }
-
     val copied = UiBridge.copiedId.value == entry.id
     val copiedAlpha by animateFloatAsState(
         targetValue = if (copied) 1f else 0f,
@@ -4882,12 +6139,10 @@ private fun EntryCard(
             .alpha(if (dragging && !isFloating) 0f else 1f)
             .graphicsLayer {
                 shape = cardShape
-                if (dragging && isFloating) {
-                    val rest = dragVisual.settleProgress
-                    shadowElevation = 20f - 20f * rest
-                    val base = 1.03f - 0.03f * rest
-                    scaleX = base * pressScale.value
-                    scaleY = base * pressScale.value
+                if (isFloating) {
+                    shadowElevation = 0f
+                    scaleX = 1f
+                    scaleY = 1f
                 } else {
                     shadowElevation = 0f
                     translationY = if (settle.value.isNaN()) 0f else settle.value

@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.unit.dp
+import android.graphics.Bitmap
 import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
 
@@ -205,8 +206,18 @@ object UiBridge {
         /** InfoPage "start" button: finish first-run setup and land on the codes page. */
         fun onSetupStart()
         fun onExportAll()
+        /**
+         * User picked an export format in the prism_ui sheet. [candidates] is the
+         * snapshot offered to the sheet, or null to export the whole vault.
+         */
+        fun onExportWithFormat(mode: Int, candidates: List<TotpEntry>?)
+        /** Confirm an in-sheet export selection without opening a second transfer sheet. */
+        fun onDispatchExport(mode: Int, selected: List<TotpEntry>)
         fun onClearVault()
         fun onPickLanguage()
+
+        /** Apply a per-app language tag (`""` = system, `"zh-CN"`, `"en"`). */
+        fun onSelectLanguage(tag: String)
 
         /** Settings hot reload: refresh capabilities, vault, and scoped module processes. */
         fun onHotReload()
@@ -214,6 +225,66 @@ object UiBridge {
 
     @Volatile
     var host: Host? = null
+
+    /**
+     * Pending prism_ui export sheet request from Java (empty-vault toast already shown).
+     * [candidates] null means the whole vault snapshot at request time is resolved in Compose.
+     */
+    data class ExportSheetRequest(val candidates: List<TotpEntry>?)
+
+    val exportSheetRequest = mutableStateOf<ExportSheetRequest?>(null)
+
+    fun requestExportSheet(candidates: List<TotpEntry>?) {
+        exportSheetRequest.value = ExportSheetRequest(candidates)
+    }
+
+    val languageSheetRequest = mutableStateOf(false)
+
+    fun requestLanguageSheet() {
+        languageSheetRequest.value = true
+    }
+
+    /**
+     * Pending prism_ui transfer-manager sheet. Java callers keep using
+     * [TransferManagerDialog.show], which posts this request.
+     */
+    val transferSheetRequest = mutableStateOf<TransferSheetRequest?>(null)
+
+    fun requestTransferSheet(request: TransferSheetRequest) {
+        transferSheetRequest.value = request
+    }
+
+    /**
+     * One-shot consume so dismissing the transfer sheet and later recreating
+     * the activity (language switch) cannot replay a stale import/export picker.
+     */
+    fun consumeTransferSheetRequest(): TransferSheetRequest? {
+        val pending = transferSheetRequest.value ?: return null
+        transferSheetRequest.value = null
+        return pending
+    }
+
+    /**
+     * Import page that launched an Xposed probe. Consumed once when the
+     * confirmation request returns so Back can restore that Import stack.
+     */
+    internal var pendingImportOrigin: ImportReturnOrigin? = null
+
+    internal fun consumePendingImportOrigin(): ImportReturnOrigin? {
+        val pending = pendingImportOrigin ?: return null
+        pendingImportOrigin = null
+        return pending
+    }
+
+    fun clearPendingImportOrigin() {
+        pendingImportOrigin = null
+    }
+
+    /** Open Settings Level-2 page; survives activity recreation (language switch). */
+    val settingsSubPage = mutableStateOf<SettingsL2Page?>(null)
+
+    /** Snapshot captured just before a language-driven [android.app.Activity.recreate]. */
+    val recreateCrossfadeBitmap = mutableStateOf<Bitmap?>(null)
 
     // ---------------------------------------------------------- drag reorder
 
@@ -513,7 +584,10 @@ class DragVisualState {
      */
     var settling by mutableStateOf(false)
 
-    /** Fly-back progress 0→1; drives the floating card's scale/shadow blend-down. */
+    /**
+     * Fly-back progress 0→1. The floating overlay now owns independent scale/shadow
+     * [androidx.compose.animation.core.Animatable]s; this field remains for diagnostics.
+     */
     var settleProgress by mutableFloatStateOf(0f)
 
     /** Called by the overlay when its fly-back animation completes. */
@@ -521,12 +595,13 @@ class DragVisualState {
         settling = false
         activeKey = null
         overlayEntry = null
+        fabGone = false
     }
 
     /**
-     * FAB animation phase: true from drag start, false the moment the finger lifts —
-     * the pop-back starts at release, NOT when the fly-back finishes. Interaction
-     * locking uses [settling] / [activeKey] separately and still ends at the handover.
+     * True from drag start until [settled] hands the card back to the list.
+     * The + FAB and the bottom dock stay hidden through finger-up and the fly-back,
+     * then return together after the card has reset into its slot.
      */
     var fabGone by mutableStateOf(false)
 

@@ -6,22 +6,22 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 
 ## 支持的应用与兼容性
 
-| 应用与包名 | Root 导入 | Root 导出 | Xposed 导入 | Xposed 导出 | 无特权导入 | 无特权导出 |
+| 应用与包名 | Root 导入 | Xposed 导入 | 无特权导入 | Root 导出 | Xposed 导出 | 无特权导出 |
 | --- | :-: | :-: | :-: | :-: | :-: | :-: |
-| Riot Mobile<br>`com.riotgames.mobile.leagueconnect` | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
-| Steam<br>`com.valvesoftware.android.steam.community` | ❌ | ❌ | ✅ | ❌ | ✅ `.maFile` | ❌ |
-| Google Authenticator<br>`com.google.android.apps.authenticator2` | ❌ | — | ✅ | — | ✅ 二维码 | ✅ 二维码 |
-| Aegis<br>`com.beemdevelopment.aegis` | ✅ 密码 | — | ✅ 解锁 | — | ✅ JSON | ✅ JSON |
-| Microsoft Authenticator<br>`com.azure.authenticator` | ✅ | — | ✅ | — | ❌ | ❌ |
-| Bitwarden 验证器<br>`com.bitwarden.authenticator` | ✅ | — | ✅ | — | ✅ JSON | — |
-| Bitwarden<br>`com.x8bit.bitwarden` | ❌ | — | ✅ 解锁 | — | ✅ | ⚠️ |
-| Stratum<br>`com.stratumauth.app` | ✅ | — | ✅ | — | ✅ JSON | ✅ otpauth / Steam |
-| FreeOTP<br>`org.fedorahosted.freeotp` | ❌ | — | ⚠️ 2.x | — | ✅ JSON | — |
-| FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | — | ✅ | — | ✅ JSON | — |
-| 2FAS Auth<br>`com.twofasapp` | ❌ | — | ✅ | — | ✅ `.2fas` | — |
-| Authy 27.7.2<br>`com.authy.authy` | ❌ | — | ✅ | — | ⚠️ 转储 | — |
-| andOTP<br>`org.shadowice.flocke.andotp` | ❌ | — | ✅ 解锁 | — | ✅ JSON | — |
-| Proton Authenticator<br>`proton.android.authenticator` | — | — | — | — | ✅ JSON | — |
+| Riot Mobile<br>`com.riotgames.mobile.leagueconnect` | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Steam<br>`com.valvesoftware.android.steam.community` | ❌ | ✅ | ✅ `.maFile` | ❌ | ❌ | ❌ |
+| Google Authenticator<br>`com.google.android.apps.authenticator2` | ❌ | ✅ | ✅ 二维码 | — | — | ✅ 二维码 |
+| Aegis<br>`com.beemdevelopment.aegis` | ✅ 密码 | ✅ 解锁 | ✅ JSON | — | — | ✅ JSON |
+| Microsoft Authenticator<br>`com.azure.authenticator` | ✅ | ✅ | ❌ | — | — | ❌ |
+| Bitwarden 验证器<br>`com.bitwarden.authenticator` | ✅ | ✅ | ✅ JSON | — | — | — |
+| Bitwarden<br>`com.x8bit.bitwarden` | ❌ | ✅ 解锁 | ✅ | — | — | ⚠️ |
+| Stratum<br>`com.stratumauth.app` | ✅ | ✅ | ✅ JSON | — | — | ✅ otpauth / Steam |
+| FreeOTP<br>`org.fedorahosted.freeotp` | ❌ | ⚠️ 2.x | ✅ JSON | — | — | — |
+| FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | ✅ | ✅ JSON | — | — | — |
+| 2FAS Auth<br>`com.twofasapp` | ❌ | ✅ | ✅ `.2fas` | — | — | — |
+| Authy 27.7.2<br>`com.authy.authy` | ❌ | ✅ | ⚠️ 转储 | — | — | — |
+| andOTP<br>`org.shadowice.flocke.andotp` | ❌ | ✅ 解锁 | ✅ JSON | — | — | — |
+| Proton Authenticator<br>`proton.android.authenticator` | — | — | ✅ JSON | — | — | — |
 
 图例：
 
@@ -61,8 +61,6 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 - `com.stratumauth.app`
 - `com.bitwarden.authenticator`
 - `com.x8bit.bitwarden`
-
-**不要**把 `io.blockman.totpull` 自己加进作用域：LSPosed 会拒绝 `module cannot target itself`，模块是否就绪是靠一次真实应答来判断的。**Proton Authenticator** 仍仅支持从文件导入，不是 Xposed 目标。
 
 root 检测与文件读取走 **libsu**，并启用 mount-master，这样 shell 才能看到各个应用的私有文件。按应用的 Xposed 作用域来自 `XposedService.getScope()`。独立 root 导入提供 Microsoft Authenticator、FreeOTP+（`otp-token-db`）、Stratum 与 Bitwarden 验证器（明文数据库），以及需密码的 Aegis 保险库；其他已勾选作用域的应用在启用快速通道时，仍可用 root 读取模块写下的 `.totp_snapshot`。
 
@@ -111,6 +109,14 @@ Riot、Steam 和 Google Authenticator 用 Android keystore 中绑定各自 uid �
 ## 导入与导出
 
 文件、剪贴板、分享文本、`otpauth://` / `otpauth-migration://` 深链以及相机扫码，都会进入同一套解析器。在格式允许时，结构化导入也接受有效的短 Base32 秘密；无法识别的 JSON 会遍历嵌套秘密字段，CSV/TSV 会识别更多 OTP 列名，并在解开常见 JSON/XML 转义后扫描内嵌的 `otpauth://` URI。重复的秘密会保留；去重是单独的保险库工具。
+
+**导出全部** 会打开 prism_ui 底栏面板，入口包括设置 → 数据与备份、验证码溢出菜单、保险库工具、多选底栏，以及分组导出。面板把 **导出全部** 和候选条目数量固定在顶部，突出的 **TOTPull 加密备份** 卡片以及带格式胶囊和简短说明的备份文件、迁移分组在下方滚动。右侧箭头只出现在会打开子菜单的行上：**从应用导入** 保留箭头；该列表里只有可提取且支持 root 的应用，才会在进入三级导入方式页前显示箭头。文件格式行和 Xposed/Root 导入方式行会直接开始对应操作。点按导出格式后仍留在同一张面板里，并以 prism_ui 横向滑动、下层变暗和高度过渡推入二级传输挑选页；圆形返回按钮和嵌套预测性返回会回到格式列表。若所选模式没有可导出条目，TOTPull 会提示没有可导出的条目，并留在格式列表。
+
+选定导出格式之后，以及每一条导入路径上，TOTPull 都会打开 prism_ui 传输面板来挑选要移动的条目。面板按字母顺序展示，底部固定实时多词搜索框，弱化显示不支持的行，并带已在保险库标记，以及至少勾选一条后才可点的取消 / 确认一行按钮。每一项都是紧凑的两行：发行方或名称旁边是行内类型胶囊，下一行是账号与来源。标题和摘要留在顶部，条目列表在中间，**全选 / 反转 / 仅新增** 胶囊放在底部控制区，紧挨取消 / 确认和搜索框上方，所有可点控件都在拇指范围内。条目很少的挑选页，包括一条的剪贴板、扫码、Steam 或 Riot 导入，会按内容收紧高度，底部控件上方不会留出大块空白。条目很多时面板最高长到 640.dp 再滚动。输入搜索词后会锁住筛选前的高度，面板不会跟着跳动，筛出的条目仍贴在胶囊、取消 / 确认和搜索框正上方，导出二级页筛到一条时也一样。确认后按原始输入顺序返回所选条目。传输请求在面板打开时立刻消费，已处理的导入 Intent 也会清掉，因此用返回关掉面板后再切换语言，不会重新弹出上一次的挑选页。
+
+应用内导入会留在已打开的导入面板里：**从剪贴板导入**、**扫码导入**、**从文件导入** 和 **Root 导入**。这些操作会以与导出二级页相同的 prism_ui 横向滑动、下层变暗和高度过渡，推入嵌套的 **导入确认** 页。圆形返回按钮、取消和嵌套预测性返回会回到刚才那一级导入页（**添加**、文件格式或应用导入方式页），再按返回会继续逐级退回 **从应用导入**、**添加**，然后关闭面板。离开 TOTPull 去打开外部 Xposed 应用或 **新建条目** 时，仍会先关掉导入面板，这样验证码列表上的等待横幅不会被挡住。Xposed 探测带回条目后，TOTPull 会在同一条导入栈上重新打开嵌套的 **导入确认**：Steam、Riot 和 Google Authenticator 按返回会走 **导入确认 → 从应用导入 → 添加**；Aegis 或 Microsoft Authenticator 的模块直读则走 **导入确认 → 应用导入方式页 → 从应用导入 → 添加**。导入面板已关闭、也没有待恢复的 Xposed 返回时，外部深链或分享 Intent 仍会用弹簧上滑打开独立的传输面板。打开导入、进入 **从应用导入** 和提取方式页，再用预测性返回逐级退出时，面板使用自身的高度过渡，外层不再叠加尺寸动画。
+
+验证码页的悬浮坞贴近手势导航小白条。开启震动反馈后，点按验证码或设置、在坞上拖过中线、甩动切到另一页，以及点按 **+**，都会触发一次短促的硬件震动。长按拖动手柄时，卡片会以弹簧动画放大并抬起阴影，底部坞条下沉，**+** 按钮在原位缩小隐藏。松手后，悬浮卡片飞回槽位，先略微缩小再回弹到原尺寸。手指抬起以及落位期间，坞条和 **+** 按钮都保持隐藏；卡片落回槽位后，坞条回来，**+** 按钮再以缩放和淡入回到原位。
 
 ### TOTPull 私有备份
 
@@ -185,7 +191,7 @@ Steam 的 5 位验证码没有标准 otpauth 表示，各验证器说法不一�
 
 ## 设置
 
-设置页是简洁的一级入口：当前模式卡片、**外观与语言**、**隐私与显示**、**Root**、**Xposed**、**数据与备份** 和 **版本**。更细的选项放在 prism_ui 二级页，带圆形返回按钮，并支持跟手预测性返回。**Xposed** 页展示框架状态、API 级别和已勾选/已安装数量，并提供申请作用域、重启作用域应用、快速通道、热重载，以及按与 **从应用导入** 相同的分类再按名称排序并带作用域状态标记的支持应用列表。打开二级页时，底部悬浮坞会隐藏。
+设置页是简洁的一级入口：当前模式卡片、**外观与语言**、**隐私与显示**、**Root**、**Xposed**、**数据与备份**、**版本** 和 **项目地址**（`https://github.com/blockman3063/TOTPull`）。点按项目地址会用浏览器打开该链接；若没有应用能处理该意图，TOTPull 会复制链接并弹出提示。更细的选项放在 prism_ui 二级页，带圆形返回按钮，并支持跟手预测性返回。右侧箭头只出现在会打开二级页或底栏面板的行上：**外观与语言**、**隐私与显示**、**Xposed**、**数据与备份**、**导出全部** 和 **管理分组**。**语言**、**一键申请作用域**、**一键重启作用域应用**、**热重载**、**查找并清理重复项**、**清除保险库** 和 **项目地址** 这类直接操作不带右侧箭头。**语言** 会打开紧凑的 prism_ui 底栏面板，可选 **跟随系统**、**简体中文** 和 **English**，底部固定搜索框，可按本地化名称、原文名称和常用关键词筛选。选项行保持紧凑，筛选结果贴在搜索框正上方，中间没有空白。切换主题会在当前页做颜色渐变，切换语言会重建界面并做短暂截图渐变；两种操作都会留在 **外观与语言** 二级页。**Xposed** 页展示框架状态、API 级别和已勾选/已安装数量，并提供申请作用域、重启作用域应用、快速通道、热重载，以及按与 **从应用导入** 相同的分类再按名称排序并带作用域状态标记的支持应用列表。底部悬浮坞跟随二级页的实时进度：二级页滑回或跟手预测性返回时，坞会立刻随一级页一起回来；只有二级页仍盖住一级入口时，坞的点击才会被拦住。
 
 ## 构建
 

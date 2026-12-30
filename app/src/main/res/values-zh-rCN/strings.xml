@@ -316,7 +316,34 @@
 
 
     <string name="row_version">版本</string>
+    <string name="row_project_repository">项目地址</string>
+    <string name="row_project_repository_url">https://github.com/blockman3063/TOTPull</string>
+    <string name="project_repository_copied">已复制项目地址</string>
     <string name="row_target">支持的应用</string>
+    <string name="export_count">%1$d 条</string>
+    <string name="export_count_one">1 条</string>
+    <string name="export_featured_title">TOTPull 加密备份</string>
+    <string name="export_featured_badge">.totpull</string>
+    <string name="export_featured_desc">使用 scrypt + AES-256-GCM 的无损备份，包含布局、偏好设置和 Steam。</string>
+    <string name="export_group_backup">备份文件</string>
+    <string name="export_group_migration">迁移 / 转移</string>
+    <string name="export_plain_title">TOTPull 明文</string>
+    <string name="export_plain_badge">.totpull.json</string>
+    <string name="export_plain_desc">与加密备份相同的无损文档，以明文保存。</string>
+    <string name="export_aegis_encrypted_title">Aegis 加密保险库</string>
+    <string name="export_aegis_badge">.json</string>
+    <string name="export_aegis_encrypted_desc">带密码保护的 Aegis 保险库 JSON，可在 Aegis 中恢复。</string>
+    <string name="export_aegis_plain_title">Aegis 明文 JSON</string>
+    <string name="export_aegis_plain_desc">未加密的 Aegis JSON，可由 Aegis 自己导入。</string>
+    <string name="export_otpauth_title">otpauth:// URI 列表</string>
+    <string name="export_otpauth_badge">.txt</string>
+    <string name="export_otpauth_desc">每行一条 otpauth:// URI，便于通用验证器导入。</string>
+    <string name="export_migration_link_title">Google 验证器迁移链接</string>
+    <string name="export_migration_link_badge">otpauth-migration://</string>
+    <string name="export_migration_link_desc">仅支持 TOTP/HOTP。此模式不包含 Steam 条目。</string>
+    <string name="export_migration_qr_title">Google 验证器迁移二维码</string>
+    <string name="export_migration_qr_badge">QR</string>
+    <string name="export_migration_qr_desc">仅支持 TOTP/HOTP。此模式不包含 Steam 条目。</string>
 
     <!-- 导入/导出确认管理器 -->
     <string name="transfer_import_title">导入确认</string>
@@ -367,6 +394,8 @@
     <string name="language_system">跟随系统</string>
     <string name="language_zh">简体中文</string>
     <string name="language_en">English</string>
+    <string name="language_search_hint">搜索语言</string>
+    <string name="language_no_match">没有匹配的语言</string>
 
     <!-- 解析诊断 -->
     <string name="diag_su_timeout">su 没有响应（超时）</string>

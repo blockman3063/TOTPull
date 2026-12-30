@@ -6,22 +6,22 @@ TOTPull is an Android vault that pulls TOTP (and compatible HOTP / Steam) seeds 
 
 ## Supported apps and compatibility
 
-| App & Package Name | Root Import | Root Export | Xposed Import | Xposed Export | Unprivileged Import | Unprivileged Export |
+| App & Package Name | Root Import | Xposed Import | Unprivileged Import | Root Export | Xposed Export | Unprivileged Export |
 | --- | :-: | :-: | :-: | :-: | :-: | :-: |
-| Riot Mobile<br>`com.riotgames.mobile.leagueconnect` | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
-| Steam<br>`com.valvesoftware.android.steam.community` | ❌ | ❌ | ✅ | ❌ | ✅ `.maFile` | ❌ |
-| Google Authenticator<br>`com.google.android.apps.authenticator2` | ❌ | — | ✅ | — | ✅ QR | ✅ QR |
-| Aegis<br>`com.beemdevelopment.aegis` | ✅ password | — | ✅ unlocked | — | ✅ JSON | ✅ JSON |
-| Microsoft Authenticator<br>`com.azure.authenticator` | ✅ | — | ✅ | — | ❌ | ❌ |
-| Bitwarden Authenticator<br>`com.bitwarden.authenticator` | ✅ | — | ✅ | — | ✅ JSON | — |
-| Bitwarden<br>`com.x8bit.bitwarden` | ❌ | — | ✅ unlocked | — | ✅ | ⚠️ |
-| Stratum<br>`com.stratumauth.app` | ✅ | — | ✅ | — | ✅ JSON | ✅ otpauth / Steam |
-| FreeOTP<br>`org.fedorahosted.freeotp` | ❌ | — | ⚠️ 2.x | — | ✅ JSON | — |
-| FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | — | ✅ | — | ✅ JSON | — |
-| 2FAS Auth<br>`com.twofasapp` | ❌ | — | ✅ | — | ✅ `.2fas` | — |
-| Authy 27.7.2<br>`com.authy.authy` | ❌ | — | ✅ | — | ⚠️ dump | — |
-| andOTP<br>`org.shadowice.flocke.andotp` | ❌ | — | ✅ unlocked | — | ✅ JSON | — |
-| Proton Authenticator<br>`proton.android.authenticator` | — | — | — | — | ✅ JSON | — |
+| Riot Mobile<br>`com.riotgames.mobile.leagueconnect` | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Steam<br>`com.valvesoftware.android.steam.community` | ❌ | ✅ | ✅ `.maFile` | ❌ | ❌ | ❌ |
+| Google Authenticator<br>`com.google.android.apps.authenticator2` | ❌ | ✅ | ✅ QR | — | — | ✅ QR |
+| Aegis<br>`com.beemdevelopment.aegis` | ✅ password | ✅ unlocked | ✅ JSON | — | — | ✅ JSON |
+| Microsoft Authenticator<br>`com.azure.authenticator` | ✅ | ✅ | ❌ | — | — | ❌ |
+| Bitwarden Authenticator<br>`com.bitwarden.authenticator` | ✅ | ✅ | ✅ JSON | — | — | — |
+| Bitwarden<br>`com.x8bit.bitwarden` | ❌ | ✅ unlocked | ✅ | — | — | ⚠️ |
+| Stratum<br>`com.stratumauth.app` | ✅ | ✅ | ✅ JSON | — | — | ✅ otpauth / Steam |
+| FreeOTP<br>`org.fedorahosted.freeotp` | ❌ | ⚠️ 2.x | ✅ JSON | — | — | — |
+| FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | ✅ | ✅ JSON | — | — | — |
+| 2FAS Auth<br>`com.twofasapp` | ❌ | ✅ | ✅ `.2fas` | — | — | — |
+| Authy 27.7.2<br>`com.authy.authy` | ❌ | ✅ | ⚠️ dump | — | — | — |
+| andOTP<br>`org.shadowice.flocke.andotp` | ❌ | ✅ unlocked | ✅ JSON | — | — | — |
+| Proton Authenticator<br>`proton.android.authenticator` | — | — | ✅ JSON | — | — | — |
 
 Legend:
 
@@ -61,8 +61,6 @@ Scope only the source packages listed in `app/src/main/resources/META-INF/xposed
 - `com.stratumauth.app`
 - `com.bitwarden.authenticator`
 - `com.x8bit.bitwarden`
-
-Do **not** add `io.blockman.totpull` itself: LSPosed rejects `module cannot target itself`, and module readiness is detected from a real answer instead. **Proton Authenticator** remains import-from-file only and is not an Xposed target.
 
 Root detection and file reads go through **libsu** with the mount-master flag so the shell sees every app's private files. Per-app Xposed scope is read from `XposedService.getScope()`. Standalone root import is limited to Microsoft Authenticator, FreeOTP+ (`otp-token-db`), Stratum and Bitwarden Authenticator (plaintext databases), and the encrypted Aegis vault (with your password); other scoped apps can still use root only to read a module-written `.totp_snapshot` when the fast path is enabled.
 
@@ -111,6 +109,14 @@ Both paths decode the raw key from base64, re-encode it to base32, and import 8-
 ## Import and export
 
 Imports from file, clipboard, shared text, `otpauth://` / `otpauth-migration://` deeplinks, and the camera scanner all go through the same parser. Valid short Base32 secrets are accepted inside structured imports where the format allows. Unrecognized JSON is walked for nested secret fields; CSV/TSV handling recognizes a broader set of OTP column headers; and exports are scanned for embedded `otpauth://` URIs after unescaping common JSON/XML encodings. Duplicate secrets are kept; de-duplication is a separate vault tool.
+
+**Export all** opens a prism_ui bottom sheet from Settings → Data & backup, the Codes overflow menu, Vault Tools, the multi-select bar, and group export. The sheet keeps **Export all** and the candidate count pinned at the top while the featured **TOTPull Encrypted Backup** card and the grouped backup-file and migration rows scroll beneath. Trailing right chevrons appear only on rows that open a submenu: **From an app** keeps its chevron, and inside that list only extractable apps that also support root show a chevron before the Level-3 route page. File-format rows and Xposed/Root route rows start the action directly. Tapping an export format stays in the same sheet and pushes a Level-2 transfer picker with the prism_ui horizontal slide, covered-page dim, and height morph; the circular back button and nested predictive back return to the format list. If the chosen mode has no exportable entries, TOTPull shows the empty-export toast and stays on the format list.
+
+After a format is chosen, and on every import path, TOTPull opens a prism_ui transfer sheet to pick which entries move. The sheet keeps alphabetical display order, live multi-token search in a bottom-anchored search bar, muted unsupported rows, already-in-vault badges, and a compact Cancel / Confirm row that stays disabled until at least one entry is ticked. Each entry is a compact two-line row: issuer or name with an inline type pill, then a single secondary line of account and source. The header and summary stay at the top; the entry list sits in the middle; and the **All / Invert / New only** chips sit in the bottom control cluster directly above Cancel / Confirm and the search bar, so every interactive control stays within thumb reach. A short picker, including a 1-entry clipboard, QR, Steam, or Riot import, wraps to its natural height with no empty gap above those bottom controls. A long list grows up to 640.dp and then scrolls. Typing a search query locks that unfiltered height so the sheet does not jump, while the filtered rows stay anchored directly above the chips, Cancel / Confirm, and the search bar, including when Export Level-2 is filtered down to one row. Confirming returns the selected entries in the original input order. The transfer request is consumed as soon as the sheet opens, and a handled import intent is cleared, so dismissing with back and later switching language cannot reopen the previous picker.
+
+In-app import paths stay inside the open Import sheet: **Paste from clipboard**, **Scan QR code**, **Import from file**, and **Root import**. Those actions push a nested **Import confirmation** page with the same prism_ui horizontal slide, covered-page dim, and height morph used by Export Level-2. The circular back button, Cancel, and nested predictive back return to the exact previous Import page (**Add**, file formats, or the app route page), and from there Back continues stepping back through **From an app** to **Add** and then closes the sheet. Leaving TOTPull for an external Xposed app or **Manual entry** still dismisses Import first so the pending-probe banner stays visible on the codes list. When that Xposed probe returns with entries, TOTPull reopens the nested **Import confirmation** on the same Import stack: Back goes **Import confirmation → From an app → Add** for Steam, Riot, and Google Authenticator, and **Import confirmation → the app route page → From an app → Add** for Aegis or Microsoft Authenticator module reads. External deeplinks and share intents that arrive with Import closed and no pending Xposed return still open a standalone transfer sheet with the spring slide-up. Opening Import, pushing **From an app** and an extract route, then predictive-back popping each level, uses the sheet's own height morph without an outer size animation.
+
+On the Codes page, the floating dock sits close to the gesture navigation pill. With haptic feedback enabled, tapping Codes or Settings, dragging across the dock, flicking to the other tab, and tapping **+** each produce a short hardware tick. Long-pressing a drag handle lifts the card with a spring scale and shadow, sinks the bottom dock pill, and scales the **+** button out in place. On release the floating card flies back, shrinks slightly past rest, then rebounds to full size. The dock pill and the **+** button stay hidden through finger-up and that settle, then the dock returns and the **+** button scales and fades back in after the card has landed in its slot.
 
 ### TOTPull private backup
 
@@ -185,7 +191,7 @@ The status and navigation bars stay transparent, including during predictive-bac
 
 ## Settings
 
-Settings is a short Level-1 hub: the current-mode card, **Appearance & language**, **Privacy & display**, **Root**, **Xposed**, **Data & backup**, and **Version**. Detailed controls live on prism_ui Level-2 pages with a circular back button and follow-the-finger predictive back. The **Xposed** page shows framework status, API level, and scoped-versus-installed counts, plus scope request, restart scoped apps, fast path, hot reload, and the supported-apps list with scope badges in the same category-then-label order as **From an app**. The floating dock hides while a Level-2 page is open.
+Settings is a short Level-1 hub: the current-mode card, **Appearance & language**, **Privacy & display**, **Root**, **Xposed**, **Data & backup**, **Version**, and **Project repository** (`https://github.com/blockman3063/TOTPull`). Tapping the repository row opens that URL in the browser; if no browser handles the intent, TOTPull copies the URL and shows a toast. Detailed controls live on prism_ui Level-2 pages with a circular back button and follow-the-finger predictive back. Trailing right chevrons appear only on rows that open a Level-2 page or a sheet: **Appearance & language**, **Privacy & display**, **Xposed**, **Data & backup**, **Export all**, and **Manage folders**. Direct actions such as **Language**, **Request scope**, **Restart scoped apps**, **Hot reload**, **Deduplicate vault**, **Clear vault**, and **Project repository** have no trailing chevron. **Language** opens a compact prism_ui bottom sheet with **System default**, **Simplified Chinese**, and **English**, plus a bottom-anchored search bar that filters those options by localized label, native name, and common keywords. The option rows stay dense, and filtered results sit directly above the search bar with no empty gap. Switching theme crossfades colors in place, and switching language recreates the activity with a short snapshot crossfade; both stay on the **Appearance & language** Level-2 page. The **Xposed** page shows framework status, API level, and scoped-versus-installed counts, plus scope request, restart scoped apps, fast path, hot reload, and the supported-apps list with scope badges in the same category-then-label order as **From an app**. The floating dock follows live Level-2 progress, so it glides back in with Level-1 as soon as the page slides back or during interactive predictive back, and dock taps stay blocked only while Level-2 is still covering the hub.
 
 ## Build
 

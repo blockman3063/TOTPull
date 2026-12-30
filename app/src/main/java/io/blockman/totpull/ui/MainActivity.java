@@ -8,6 +8,8 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.PorterDuff;
 import android.net.Uri;
 import android.os.Build;
@@ -599,7 +601,48 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     @Override
     public void onPickLanguage() {
-        showLanguageDialog();
+        UiBridge.INSTANCE.requestLanguageSheet();
+    }
+
+    @Override
+    public void onSelectLanguage(String tag) {
+        String normalized = tag == null ? "" : tag;
+        String current = io.blockman.totpull.LocaleHelper.current(this);
+        if (normalized.equals(current)) {
+            return;
+        }
+        UiBridge.INSTANCE.showTab(1);
+        UiBridge.INSTANCE.getSettingsSubPage().setValue(SettingsL2Page.APPEARANCE);
+        captureRecreateCrossfade();
+        io.blockman.totpull.LocaleHelper.set(this, normalized);
+        ProbeRound.syncLocale(HookStatus.SERVICE, normalized);
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0);
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0);
+        } else {
+            overridePendingTransition(0, 0);
+        }
+        recreate();
+        if (Build.VERSION.SDK_INT < 34) {
+            overridePendingTransition(0, 0);
+        }
+    }
+
+    private void captureRecreateCrossfade() {
+        try {
+            View decor = getWindow().getDecorView();
+            int width = decor.getWidth();
+            int height = decor.getHeight();
+            if (width <= 0 || height <= 0) {
+                return;
+            }
+            Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            decor.draw(canvas);
+            UiBridge.INSTANCE.getRecreateCrossfadeBitmap().setValue(bitmap);
+        } catch (Throwable ignored) {
+            // Skip the snapshot; Appearance & language L2 still restores after recreate.
+        }
     }
 
     // ---- Entry actions & batch operations ----
@@ -719,7 +762,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             toast(getString(R.string.export_empty));
             return;
         }
-        showExportFormatDialog(new ArrayList<>(entries));
+        requestExportSheet(new ArrayList<>(entries));
     }
 
     @Override
@@ -892,6 +935,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
         ProbeReceiver.clearPending(this);
         clearPendingProbeUi();
+        UiBridge.INSTANCE.clearPendingImportOrigin();
         sendRoundDone(targetPackage, roundId);
     }
 
@@ -1103,30 +1147,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         toast(getString(R.string.clear_vault_done));
     }
 
-    /**
-     * Per-app language switch. The choice lives in the app's own preferences and is
-     * applied by {@code LocaleHelper.wrap} on every activity; recreate() picks it up
-     * immediately for this screen.
-     */
-    private void showLanguageDialog() {
-        String[] options = {getString(R.string.language_system), getString(R.string.language_zh),
-                getString(R.string.language_en)};
-        String current = io.blockman.totpull.LocaleHelper.current(this);
-        int selected = current.startsWith("zh") ? 1 : current.startsWith("en") ? 2 : 0;
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.language)
-                .setSingleChoiceItems(options, selected, (d, which) -> {
-                    d.dismiss();
-                    String tag = which == 1 ? "zh-CN" : which == 2 ? "en" : "";
-                    if (!tag.equals(io.blockman.totpull.LocaleHelper.current(this))) {
-                        io.blockman.totpull.LocaleHelper.set(this, tag);
-                        ProbeRound.syncLocale(HookStatus.SERVICE, tag);
-                        recreate();
-                    }
-                })
-                .show();
-    }
-
     // ------------------------------------------------------------------ lifecycle
 
     @Override
@@ -1135,6 +1155,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         _handler.removeCallbacks(_probeTimeout);
         _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
         clearPendingProbeUi();
+        UiBridge.INSTANCE.clearPendingImportOrigin();
         _importIo.shutdownNow();
         super.onDestroy();
     }
@@ -1258,10 +1279,12 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (intent == null) {
             return;
         }
+        boolean handledImport = false;
         if (ProbeReceiver.acceptDirectResult(this, intent)) {
             intent.removeExtra("entries");
             intent.removeExtra("otpauth");
             intent.removeExtra("ok");
+            handledImport = true;
         }
         String action = intent.getAction();
         Uri data = intent.getData();
@@ -1273,12 +1296,14 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
             if (uri.startsWith("otpauth-migration://")) {
                 applyImport(uri);
+                consumeHandledImportIntent();
                 return;
             }
 
             TotpEntry entry = TotpEntry.fromOtpauth(uri);
             if (entry == null) {
                 toast(getString(R.string.bad_uri));
+                consumeHandledImportIntent();
                 return;
             }
 
@@ -1291,6 +1316,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 entry.sourceLabel = sourceLabel;
             }
             addEntry(entry);
+            consumeHandledImportIntent();
             return;
         }
 
@@ -1299,12 +1325,14 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             Uri stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
             if (stream != null) {
                 importFromUri(stream);
+                consumeHandledImportIntent();
                 return;
             }
             CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
             if (shared != null && shared.length() > 0) {
                 applyImport(shared.toString());
             }
+            consumeHandledImportIntent();
             return;
         }
 
@@ -1313,8 +1341,17 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             String scheme = data.getScheme();
             if ("file".equals(scheme) || "content".equals(scheme)) {
                 importFromUri(data);
+                handledImport = true;
             }
         }
+        if (handledImport) {
+            consumeHandledImportIntent();
+        }
+    }
+
+    /** Drop a handled import payload so {@link #recreate()} cannot replay it. */
+    private void consumeHandledImportIntent() {
+        setIntent(new Intent(Intent.ACTION_MAIN));
     }
 
     /** Single-entry imports (deeplinks, module snapshots) also confirm through the manager. */
@@ -1493,48 +1530,52 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             toast(getString(R.string.export_empty));
             return;
         }
-        showExportFormatDialog(new ArrayList<>(_entries));
+        requestExportSheet(new ArrayList<>(_entries));
     }
 
-    private void showExportFormatDialog(List<TotpEntry> candidates) {
-        String[] formats = {
-                getString(R.string.export_totpull_encrypted),
-                getString(R.string.export_totpull_plain),
-                getString(R.string.export_aegis_encrypted),
-                getString(R.string.export_aegis),
-                getString(R.string.export_otpauth),
-                getString(R.string.export_deeplink),
-                getString(R.string.export_qr),
-        };
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.export_title)
-                .setItems(formats, (d, which) -> {
-                    // Google migration (deep link / QR) has no Steam representation; TOTPull,
-                    // otpauth text and Aegis JSON carry everything we can generate a code for.
-                    boolean migration = which == 5 || which == 6;
-                    java.util.Set<TotpEntry> unsupported = new LinkedHashSet<>();
-                    int supported = 0;
-                    for (TotpEntry e : candidates) {
-                        boolean ok = e.isSupported() && (!migration || !e.isSteam());
-                        if (ok) {
-                            supported++;
-                        } else {
-                            unsupported.add(e);
-                        }
-                    }
-                    if (supported == 0) {
-                        toast(getString(R.string.export_empty));
-                        return;
-                    }
-                    String summary = getString(R.string.transfer_summary_export_full,
-                            candidates.size(), supported);
-                    final int mode = which;
-                    TransferManagerDialog.show(this, getString(R.string.transfer_export_title),
-                            summary, candidates, true, unsupported,
-                            selected -> dispatchExport(mode, selected));
-                })
-                .setNegativeButton(R.string.cancel, null)
-                .show();
+    private void requestExportSheet(List<TotpEntry> candidates) {
+        if (candidates == null || candidates.isEmpty()) {
+            toast(getString(R.string.export_empty));
+            return;
+        }
+        UiBridge.INSTANCE.requestExportSheet(candidates);
+    }
+
+    @Override
+    public void onExportWithFormat(int mode, List<? extends TotpEntry> candidates) {
+        List<TotpEntry> list = candidates == null
+                ? new ArrayList<>(_entries)
+                : new ArrayList<TotpEntry>(candidates);
+        if (list.isEmpty()) {
+            toast(getString(R.string.export_empty));
+            return;
+        }
+        // Google migration (deep link / QR) has no Steam representation; TOTPull,
+        // otpauth text and Aegis JSON carry everything we can generate a code for.
+        java.util.Set<TotpEntry> unsupported = new LinkedHashSet<>();
+        int supported = 0;
+        for (TotpEntry e : list) {
+            boolean ok = ExportFormats.INSTANCE.isExportable(e, mode);
+            if (ok) {
+                supported++;
+            } else {
+                unsupported.add(e);
+            }
+        }
+        if (supported == 0) {
+            toast(getString(R.string.export_empty));
+            return;
+        }
+        String summary = getString(R.string.transfer_summary_export_full,
+                list.size(), supported);
+        TransferManagerDialog.show(this, getString(R.string.transfer_export_title),
+                summary, list, true, unsupported,
+                selected -> dispatchExport(mode, selected));
+    }
+
+    @Override
+    public void onDispatchExport(int mode, List<? extends TotpEntry> selected) {
+        dispatchExport(mode, selected == null ? new ArrayList<TotpEntry>() : new ArrayList<TotpEntry>(selected));
     }
 
     /** Runs the export the user confirmed in the manager, with the mode picked earlier. */
@@ -2133,6 +2174,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         toast(block == ExtractBlock.NOT_INSTALLED
                 ? getString(R.string.probe_not_installed, target.label(this))
                 : getString(block.getHintRes()));
+        UiBridge.INSTANCE.clearPendingImportOrigin();
         return true;
     }
 
@@ -2141,6 +2183,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (!HookStatus.isPackageInScope(target.packageName)) {
             toast(getString(HookStatus.isServiceBound()
                     ? R.string.app_not_in_scope : R.string.app_requires_xposed));
+            UiBridge.INSTANCE.clearPendingImportOrigin();
             return;
         }
         tryFastPathThenBroadcast(target);
@@ -2314,6 +2357,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             ProbeReceiver.clearPending(this);
             clearPendingProbeUi();
             sendRoundDone(targetPackage, roundId);
+            UiBridge.INSTANCE.clearPendingImportOrigin();
 
             boolean ok = report.optBoolean("ok", false);
             boolean duplicate = report.optBoolean("duplicate", false);
@@ -2357,6 +2401,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             _handler.removeCallbacks(_probeTimeout);
             _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
             clearPendingProbeUi();
+            UiBridge.INSTANCE.clearPendingImportOrigin();
             new MaterialAlertDialogBuilder(this)
                     .setTitle(R.string.report_title)
                     .setMessage(getString(R.string.report_timeout, label))
@@ -3050,6 +3095,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         _pendingProbe = null;
         _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
         clearPendingProbeUi();
+        UiBridge.INSTANCE.clearPendingImportOrigin();
     };
 
     /**
@@ -3172,7 +3218,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 if (groupEntries.isEmpty()) {
                     toast(getString(R.string.group_export_empty));
                 } else {
-                    showExportFormatDialog(groupEntries);
+                    requestExportSheet(groupEntries);
                 }
                 return;
             }

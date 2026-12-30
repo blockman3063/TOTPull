@@ -1,5 +1,11 @@
 package io.blockman.totpull.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
@@ -85,7 +91,7 @@ private sealed class SettingsLocalConfirm {
     data class Deduplicate(val duplicateCount: Int) : SettingsLocalConfirm()
 }
 
-private enum class SettingsL2Page {
+enum class SettingsL2Page {
     APPEARANCE,
     PRIVACY,
     XPOSED,
@@ -107,7 +113,8 @@ fun SettingsScreen(
     onRequestDeduplicate: (() -> Unit)? = null,
     tabActive: Boolean = true,
     overlayBlockingBack: Boolean = false,
-    onSubPageChanged: (Boolean) -> Unit = {}
+    onSubPageChanged: (Boolean) -> Unit = {},
+    onSubPageProgressChanged: (Float) -> Unit = {}
 ) {
     val colors = FlTheme.colors
     val context = LocalContext.current
@@ -152,9 +159,10 @@ fun SettingsScreen(
         SettingsScopeStatus.scopedInstalledCount(extractTargets)
     }
 
-    var activeSubPage by remember { mutableStateOf<SettingsL2Page?>(null) }
-    var displayedSubPage by remember { mutableStateOf<SettingsL2Page?>(null) }
-    var progress by remember { mutableFloatStateOf(0f) }
+    val restoredSubPage = UiBridge.settingsSubPage.value
+    var activeSubPage by remember { mutableStateOf(restoredSubPage) }
+    var displayedSubPage by remember { mutableStateOf(restoredSubPage) }
+    var progress by remember { mutableFloatStateOf(if (restoredSubPage != null) 1f else 0f) }
     var navJob by remember { mutableStateOf<Job?>(null) }
     var backCommitInFlight by remember { mutableStateOf(false) }
     val appearanceScroll = rememberScrollState()
@@ -163,9 +171,11 @@ fun SettingsScreen(
     val dataScroll = rememberScrollState()
 
     val onSubPageChangedState = rememberUpdatedState(onSubPageChanged)
+    val onSubPageProgressChangedState = rememberUpdatedState(onSubPageProgressChanged)
     val subPageOpen = displayedSubPage != null
     SideEffect {
         onSubPageChangedState.value(subPageOpen)
+        onSubPageProgressChangedState.value(if (tabActive) progress else 0f)
     }
 
     suspend fun animateProgress(to: Float, initialVelocity: Float) {
@@ -200,6 +210,7 @@ fun SettingsScreen(
         displayedSubPage = null
         progress = 0f
         backCommitInFlight = false
+        UiBridge.settingsSubPage.value = null
     }
 
     fun openSubPage(page: SettingsL2Page) {
@@ -207,6 +218,7 @@ fun SettingsScreen(
         navJob?.cancel()
         activeSubPage = page
         displayedSubPage = page
+        UiBridge.settingsSubPage.value = page
         progress = 0f
         navJob = scope.launch {
             animateProgress(1f, SETTINGS_PUSH_SPEED)
@@ -416,6 +428,13 @@ fun SettingsScreen(
                     title = stringResource(R.string.row_version),
                     value = version,
                     valueColor = colors.onSurfaceSecondary
+                )
+                FlSectionDivider()
+                SettingsClickableRow(
+                    title = stringResource(R.string.row_project_repository),
+                    subtitle = stringResource(R.string.row_project_repository_url),
+                    showChevron = false,
+                    onClick = { openProjectRepository(context) }
                 )
             }
 
@@ -658,7 +677,8 @@ private fun AppearanceL2(
         SettingsClickableRow(
             title = stringResource(R.string.language),
             value = langLabel,
-            onClick = { UiBridge.host?.onPickLanguage() }
+            showChevron = false,
+            onClick = { UiBridge.requestLanguageSheet() }
         )
     }
 }
@@ -788,6 +808,7 @@ private fun XposedL2(
             iconRes = R.drawable.ic_lsposed,
             title = stringResource(R.string.scope_request_action),
             enabled = moduleOk && !scopeActionBusy,
+            showChevron = false,
             onClick = { UiBridge.host?.onRequestModuleScope() }
         )
         FlSectionDivider()
@@ -795,6 +816,7 @@ private fun XposedL2(
             iconRes = R.drawable.ic_root_hash,
             title = stringResource(R.string.scope_restart_action),
             enabled = hasRoot && moduleOk && !scopeActionBusy,
+            showChevron = false,
             onClick = { UiBridge.host?.onRestartScopedApps() }
         )
         FlSectionDivider()
@@ -810,6 +832,7 @@ private fun XposedL2(
             iconRes = R.drawable.ic_tools,
             title = stringResource(R.string.hot_reload),
             subtitle = stringResource(R.string.hot_reload_hint),
+            showChevron = false,
             onClick = { UiBridge.host?.onHotReload() }
         )
     }
@@ -935,6 +958,7 @@ private fun DataBackupL2(
         SettingsClickableRow(
             iconRes = R.drawable.ic_tools,
             title = stringResource(R.string.tool_deduplicate),
+            showChevron = false,
             onClick = onRequestDeduplicate
         )
         FlSectionDivider()
@@ -951,6 +975,7 @@ private fun DataBackupL2(
             title = stringResource(R.string.row_clear_vault),
             titleColor = colors.danger,
             iconTint = colors.danger,
+            showChevron = false,
             onClick = onRequestClearVault
         )
     }
@@ -1337,7 +1362,8 @@ private fun SettingsClickableRow(
     @DrawableRes iconRes: Int? = null,
     titleColor: Color? = null,
     iconTint: Color? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    showChevron: Boolean = true
 ) {
     val colors = FlTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
@@ -1425,12 +1451,31 @@ private fun SettingsClickableRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(Modifier.width(6.dp))
-        Image(
-            painter = painterResource(id = R.drawable.ic_chevron_right),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
-            modifier = Modifier.size(18.dp)
-        )
+        if (showChevron) {
+            Spacer(Modifier.width(6.dp))
+            Image(
+                painter = painterResource(id = R.drawable.ic_chevron_right),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+private const val PROJECT_REPOSITORY_URL = "https://github.com/blockman3063/TOTPull"
+
+private fun openProjectRepository(context: Context) {
+    val uri = Uri.parse(PROJECT_REPOSITORY_URL)
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+    } catch (_: Exception) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("TOTPull", PROJECT_REPOSITORY_URL))
+        Toast.makeText(
+            context,
+            context.getString(R.string.project_repository_copied),
+            Toast.LENGTH_SHORT
+        ).show()
     }
 }

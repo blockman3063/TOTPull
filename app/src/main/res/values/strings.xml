@@ -316,7 +316,34 @@
 
 
     <string name="row_version">Version</string>
+    <string name="row_project_repository">Project repository</string>
+    <string name="row_project_repository_url">https://github.com/blockman3063/TOTPull</string>
+    <string name="project_repository_copied">Repository URL copied</string>
     <string name="row_target">Supported apps</string>
+    <string name="export_count">%1$d entries</string>
+    <string name="export_count_one">1 entry</string>
+    <string name="export_featured_title">TOTPull Encrypted Backup</string>
+    <string name="export_featured_badge">.totpull</string>
+    <string name="export_featured_desc">Lossless scrypt + AES-256-GCM backup with layout, preferences, and Steam.</string>
+    <string name="export_group_backup">Backup files</string>
+    <string name="export_group_migration">Migration / Transfer</string>
+    <string name="export_plain_title">TOTPull Plaintext</string>
+    <string name="export_plain_badge">.totpull.json</string>
+    <string name="export_plain_desc">Same lossless document as the encrypted backup, stored unencrypted.</string>
+    <string name="export_aegis_encrypted_title">Aegis Encrypted Vault</string>
+    <string name="export_aegis_badge">.json</string>
+    <string name="export_aegis_encrypted_desc">Password-protected Aegis vault JSON for restoring in Aegis.</string>
+    <string name="export_aegis_plain_title">Aegis Plaintext JSON</string>
+    <string name="export_aegis_plain_desc">Unencrypted Aegis JSON that Aegis itself can import.</string>
+    <string name="export_otpauth_title">otpauth:// URI list</string>
+    <string name="export_otpauth_badge">.txt</string>
+    <string name="export_otpauth_desc">One otpauth:// URI per line for generic authenticator import.</string>
+    <string name="export_migration_link_title">Google Authenticator Migration Link</string>
+    <string name="export_migration_link_badge">otpauth-migration://</string>
+    <string name="export_migration_link_desc">TOTP/HOTP only. Steam entries are excluded from this mode.</string>
+    <string name="export_migration_qr_title">Google Authenticator Migration QR</string>
+    <string name="export_migration_qr_badge">QR</string>
+    <string name="export_migration_qr_desc">TOTP/HOTP only. Steam entries are excluded from this mode.</string>
 
     <!-- import/export confirmation manager -->
     <string name="transfer_import_title">Import confirmation</string>
@@ -367,6 +394,8 @@
     <string name="language_system">System default</string>
     <string name="language_zh">Simplified Chinese</string>
     <string name="language_en">English</string>
+    <string name="language_search_hint">Search languages</string>
+    <string name="language_no_match">No matching languages</string>
 
     <!-- parse diagnostics -->
     <string name="diag_su_timeout">su did not respond (timeout)</string>

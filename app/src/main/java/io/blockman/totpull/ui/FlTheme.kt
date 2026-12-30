@@ -125,7 +125,6 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import io.blockman.totpull.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -359,18 +358,16 @@ fun FlTheme(
     }
     val context = LocalContext.current
     val view = LocalView.current
-    val colors = remember(context, dark, dynamicColor, amoledDark) {
+    val targetColors = remember(context, dark, dynamicColor, amoledDark) {
         resolveFlColors(context, dark, dynamicColor, amoledDark)
     }
+    val colors = animateFlColors(targetColors)
 
     if (!view.isInEditMode) {
         SideEffect {
             val activity = context.findActivity() ?: return@SideEffect
             val window = activity.window
-            SystemBars.applyTransparent(window)
-            val insetsController = WindowCompat.getInsetsController(window, view)
-            insetsController.isAppearanceLightStatusBars = !dark
-            insetsController.isAppearanceLightNavigationBars = !dark
+            SystemBars.applyTransparent(window, !dark)
         }
     }
 
@@ -381,6 +378,61 @@ fun FlTheme(
             content()
         }
     }
+}
+
+@Composable
+private fun animateFlColors(target: FlColors): FlColors {
+    val spec = tween<Color>(durationMillis = 280)
+    return FlColors(
+        isDark = target.isDark,
+        page = animateColorAsState(target.page, spec, label = "flPage").value,
+        card = animateColorAsState(target.card, spec, label = "flCard").value,
+        block = animateColorAsState(target.block, spec, label = "flBlock").value,
+        inset = animateColorAsState(target.inset, spec, label = "flInset").value,
+        sheet = animateColorAsState(target.sheet, spec, label = "flSheet").value,
+        onSurface = animateColorAsState(target.onSurface, spec, label = "flOnSurface").value,
+        onSurfaceSecondary = animateColorAsState(
+            target.onSurfaceSecondary,
+            spec,
+            label = "flOnSurfaceSecondary"
+        ).value,
+        onSurfaceTertiary = animateColorAsState(
+            target.onSurfaceTertiary,
+            spec,
+            label = "flOnSurfaceTertiary"
+        ).value,
+        primary = animateColorAsState(target.primary, spec, label = "flPrimary").value,
+        onPrimary = animateColorAsState(target.onPrimary, spec, label = "flOnPrimary").value,
+        primaryContainer = animateColorAsState(
+            target.primaryContainer,
+            spec,
+            label = "flPrimaryContainer"
+        ).value,
+        onPrimaryContainer = animateColorAsState(
+            target.onPrimaryContainer,
+            spec,
+            label = "flOnPrimaryContainer"
+        ).value,
+        danger = animateColorAsState(target.danger, spec, label = "flDanger").value,
+        dangerContainer = animateColorAsState(
+            target.dangerContainer,
+            spec,
+            label = "flDangerContainer"
+        ).value,
+        success = animateColorAsState(target.success, spec, label = "flSuccess").value,
+        successContainer = animateColorAsState(
+            target.successContainer,
+            spec,
+            label = "flSuccessContainer"
+        ).value,
+        warning = animateColorAsState(target.warning, spec, label = "flWarning").value,
+        warningContainer = animateColorAsState(
+            target.warningContainer,
+            spec,
+            label = "flWarningContainer"
+        ).value,
+        divider = animateColorAsState(target.divider, spec, label = "flDivider").value
+    )
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -1178,12 +1230,18 @@ fun FlFloatingDock(
     showAdd: Boolean,
     onSelectTab: (Int) -> Unit,
     onAdd: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    dockBarAlpha: Float = 1f,
+    dockBarTranslationY: Float = 0f
 ) {
     val colors = LocalFlColors.current
     val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
+    val view = LocalView.current
     val layoutDirection = LocalLayoutDirection.current
+
+    fun tickDockHaptic() {
+        DockHapticPolicy.perform(view, UiBridge.hapticFeedback.value)
+    }
 
     val clampedTab = if (selectedTab == 1) 1 else 0
     val clampedTabState = rememberUpdatedState(clampedTab)
@@ -1289,6 +1347,7 @@ fun FlFloatingDock(
         label = "flDockAddVisScale"
     )
     val addInteraction = remember { MutableInteractionSource() }
+    val addInteractive = addAlpha > 0.01f
 
     val barPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG) }
     val barPath = remember { Path() }
@@ -1301,7 +1360,7 @@ fun FlFloatingDock(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 21.dp, end = 21.dp, bottom = 14.dp),
+            .padding(start = 21.dp, end = 21.dp, bottom = 4.dp),
         horizontalAlignment = Alignment.End
     ) {
         // Circular primary '+' floats above the dock's right end; slot stays reserved so the bar never jumps
@@ -1309,29 +1368,32 @@ fun FlFloatingDock(
             modifier = Modifier
                 .requiredSize(dockHeight)
                 .graphicsLayer {
-                    alpha = addAlpha
+                    alpha = if (addInteractive) addAlpha else 0f
                     scaleX = addVisibilityScale
                     scaleY = addVisibilityScale
                 }
-                .flElasticPress(enabled = showAdd)
+                .flElasticPress(enabled = addInteractive)
                 .shadow(
-                    elevation = if (showAdd) 18.dp else 0.dp,
+                    elevation = if (addInteractive) 18.dp else 0.dp,
                     shape = CircleShape,
                     ambientColor = shadowColor,
                     spotColor = shadowColor
                 )
                 .clip(CircleShape)
                 .background(colors.primary)
-                .flPressSurface(enabled = showAdd, shape = CircleShape)
+                .flPressSurface(enabled = addInteractive, shape = CircleShape)
                 .clickable(
-                    enabled = showAdd,
+                    enabled = addInteractive,
                     role = Role.Button,
                     interactionSource = addInteraction,
                     indication = null,
-                    onClick = onAdd
+                    onClick = {
+                        tickDockHaptic()
+                        onAdd()
+                    }
                 )
                 .then(
-                    if (showAdd) {
+                    if (addInteractive) {
                         Modifier.semantics { contentDescription = "+" }
                     } else {
                         Modifier.clearAndSetSemantics {}
@@ -1363,12 +1425,26 @@ fun FlFloatingDock(
 
         Spacer(modifier = Modifier.height(addGapAboveDock))
 
-        // Floating 2-tab pill dock with unclipped lifted lens & dual-layer LensContent
+        // Floating 2-tab pill dock with unclipped lifted lens & dual-layer LensContent.
+        // Dock-pill alpha/translation stay on this container so the + FAB can scale in place.
+        val dockInteractive = dockBarAlpha > 0.01f
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(dockHeight)
-                .drawBehind {
+                .graphicsLayer {
+                    alpha = if (dockInteractive) dockBarAlpha else 0f
+                    translationY = dockBarTranslationY
+                }
+                .then(
+                    if (dockInteractive) {
+                        Modifier
+                    } else {
+                        Modifier.clearAndSetSemantics {}
+                    }
+                )
+                    .drawBehind {
+                        if (dockBarAlpha <= 0.01f) return@drawBehind
                         val r = size.height * 0.5f
                         barPath.reset()
                         barPath.addRoundRect(
@@ -1391,7 +1467,8 @@ fun FlFloatingDock(
                             )
                         }
                     }
-                    .pointerInput(layoutDirection) {
+                    .pointerInput(layoutDirection, dockInteractive) {
+                        if (!dockInteractive) return@pointerInput
                         val touchSlop = viewConfiguration.touchSlop
                         val isRtl = layoutDirection == LayoutDirection.Rtl
 
@@ -1458,10 +1535,8 @@ fun FlFloatingDock(
                                     val pos = positionAt(change.position.x)
                                     lensSpring.springTo(pos, DOCK_FOLLOW_STIFFNESS, DOCK_FOLLOW_RATIO)
                                     val idx = indexAt(pos)
-                                    if (idx != pressedIndex) {
-                                        if (UiBridge.hapticFeedback.value) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
+                                    if (DockHapticPolicy.shouldHapticOnDragCross(dragging, idx, pressedIndex)) {
+                                        tickDockHaptic()
                                         pressedIndex = idx
                                     }
                                     wakePhysics()
@@ -1479,10 +1554,14 @@ fun FlFloatingDock(
                                 val flickIndex = (lensSpring.target + lead)
                                     .roundToInt()
                                     .coerceIn(max(0, pressedIndex - 1), min(1, pressedIndex + 1))
-                                if (flickIndex != pressedIndex) {
-                                    if (UiBridge.hapticFeedback.value) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
+                                if (DockHapticPolicy.shouldHapticOnFlick(
+                                        committed,
+                                        dragging,
+                                        flickIndex,
+                                        pressedIndex
+                                    )
+                                ) {
+                                    tickDockHaptic()
                                     pressedIndex = flickIndex
                                 }
                             }
@@ -1499,6 +1578,10 @@ fun FlFloatingDock(
                             }
 
                             wakePhysics()
+
+                            if (DockHapticPolicy.shouldHapticOnTapSelect(committed, dragging)) {
+                                tickDockHaptic()
+                            }
 
                             if (committed && targetIndex != clampedTabState.value) {
                                 onSelectTabState.value(targetIndex)
