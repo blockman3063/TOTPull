@@ -19,6 +19,9 @@ class EditGroupActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         AppCompatDelegate.setDefaultNightMode(AppPrefs.nightMode(this))
         super.onCreate(savedInstanceState)
+        if (AppLockGate.redirectIfLocked(this)) {
+            return
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         installBackDispatcherOwners()
         val pkg = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
@@ -46,6 +49,19 @@ class EditGroupActivity : AppCompatActivity() {
         installBackDispatcherOwners()
         applySecureScreenFromPrefs()
         PredictiveBackWindow.refreshProgressDispatch(window)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (AppLockGate.redirectIfLocked(this)) {
+            return
+        }
+        applySecureScreenFromPrefs()
+    }
+
+    override fun onStop() {
+        AppLockGate.recordBackground()
+        super.onStop()
     }
 
     override fun onAttachedToWindow() {

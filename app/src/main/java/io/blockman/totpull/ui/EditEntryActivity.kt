@@ -15,6 +15,9 @@ class EditEntryActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         AppCompatDelegate.setDefaultNightMode(AppPrefs.nightMode(this))
         super.onCreate(savedInstanceState)
+        if (AppLockGate.redirectIfLocked(this)) {
+            return
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         installBackDispatcherOwners()
         val entryId = intent.getStringExtra(EXTRA_ID)
@@ -29,6 +32,19 @@ class EditEntryActivity : AppCompatActivity() {
         installBackDispatcherOwners()
         applySecureScreenFromPrefs()
         PredictiveBackWindow.refreshProgressDispatch(window)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (AppLockGate.redirectIfLocked(this)) {
+            return
+        }
+        applySecureScreenFromPrefs()
+    }
+
+    override fun onStop() {
+        AppLockGate.recordBackground()
+        super.onStop()
     }
 
     override fun onAttachedToWindow() {

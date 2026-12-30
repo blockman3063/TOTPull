@@ -115,6 +115,9 @@ class ScanActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (AppLockGate.redirectIfLocked(this)) {
+            return
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         SystemBars.applyTransparent(window, lightBars = false)
         installBackDispatcherOwners()
@@ -133,6 +136,19 @@ class ScanActivity : AppCompatActivity() {
         installBackDispatcherOwners()
         applySecureScreenFromPrefs()
         PredictiveBackWindow.refreshProgressDispatch(window)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (AppLockGate.redirectIfLocked(this)) {
+            return
+        }
+        applySecureScreenFromPrefs()
+    }
+
+    override fun onStop() {
+        AppLockGate.recordBackground()
+        super.onStop()
     }
 
     override fun onAttachedToWindow() {

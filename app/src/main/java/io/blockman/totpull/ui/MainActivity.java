@@ -188,9 +188,6 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private TotpStore _store;
     private final List<TotpEntry> _entries = new ArrayList<>();
 
-    /** Cold start locks once per process when app lock is enabled. */
-    private static volatile boolean _appLockColdStarted;
-
     /** Pending undo payload; only one banner is live at a time. */
     private List<DeletedSlot> _undoDeleted;
     private String _undoHotpId;
@@ -269,12 +266,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         AppLockManager.INSTANCE.load(this);
         UiBridge.INSTANCE.setAppLockBiometric(AppPrefs.appLockBiometric(this));
         UiBridge.INSTANCE.setLastEncryptedBackupAt(AppPrefs.lastEncryptedBackupAt(this));
-        if (!_appLockColdStarted) {
-            if (AppLockManager.INSTANCE.isEnabled(this)) {
-                AppLockManager.INSTANCE.lock();
-            }
-            _appLockColdStarted = true;
-        } else if (AppLockManager.INSTANCE.isLocked()) {
+        AppLockManager.INSTANCE.handleUiColdStart(this);
+        if (AppLockManager.INSTANCE.isLocked()) {
             UiBridge.INSTANCE.setVaultLocked(true);
         }
 

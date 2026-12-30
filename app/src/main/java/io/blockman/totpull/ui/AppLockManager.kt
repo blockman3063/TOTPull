@@ -139,6 +139,9 @@ object AppLockManager {
     @Volatile
     private var loaded = false
 
+    @Volatile
+    private var uiColdStartHandled = false
+
     fun load(context: Context) {
         session.enabled = AppPrefs.appLockEnabled(context)
         session.hasPin = AppPrefs.appLockPinHash(context).isNotEmpty()
@@ -178,6 +181,23 @@ object AppLockManager {
 
     fun shouldLockOnResume(nowElapsedMs: Long): Boolean {
         return session.shouldLockOnResume(nowElapsedMs)
+    }
+
+    /**
+     * First UI surface in this process locks the vault when App Lock is enabled,
+     * including a cold deep-link into a secondary activity.
+     */
+    fun handleUiColdStart(context: Context) {
+        ensureLoaded(context)
+        synchronized(this) {
+            if (!uiColdStartHandled) {
+                if (session.enabled && session.hasPin) {
+                    session.lockIfEnabled()
+                }
+                uiColdStartHandled = true
+                publish()
+            }
+        }
     }
 
     fun setPin(context: Context, pin: String): Boolean {
