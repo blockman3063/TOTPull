@@ -30,6 +30,7 @@ fun AppCompatActivity.installUi(host: UiBridge.Host) {
     // Combined with MainActivity adjustNothing, the page stays put and Compose
     // lifts only the focused search chrome.
     WindowCompat.setDecorFitsSystemWindows(window, false)
+    SystemBars.applyTransparent(window)
     installBackDispatcherOwners()
     setContent {
         TOTPullTheme { MainScreen() }

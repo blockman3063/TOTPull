@@ -30,7 +30,13 @@ Legend:
 - `❌` Blocked by the target app: keystore ciphertext cannot be decrypted outside the owning process, or the client has no import or export path.
 - `—` TOTPull has not implemented that path (on-device extraction, or a dedicated export into that app).
 
-Root on Riot, Steam, Google Authenticator, FreeOTP, 2FAS Auth, andOTP, Authy, Stratum, and Bitwarden Authenticator is only a fast transport after the module has already decrypted and written a `.totp_snapshot` (when the fast-path setting is on). Root alone cannot unwrap those keystore- or SQLCipher-bound stores. Standalone root import (no module) is offered for Microsoft Authenticator, Aegis (with the vault password), FreeOTP+ 3.8 (`otp-token-db`), Stratum (`authenticator.db3` when not password-protected), and Bitwarden Authenticator (plaintext `authenticator_database`). Root detection uses **libsu**. Per-app LSPosed scope is detected with `XposedService.getScope()`.
+Root on Riot, Steam, Google Authenticator, FreeOTP, 2FAS Auth, andOTP, Authy, Stratum, and Bitwarden Authenticator is only a fast transport after the module has already decrypted and written a `.totp_snapshot` (when the fast-path setting is on). Root alone cannot unwrap those keystore- or SQLCipher-bound stores. Standalone root import (no module) is offered for Microsoft Authenticator, Aegis (with the vault password), FreeOTP+ 3.8 (`otp-token-db`), Stratum (`authenticator.db3` when not password-protected), and Bitwarden Authenticator (plaintext `authenticator_database`). Root detection uses **libsu**. Per-app Xposed scope is detected with `XposedService.getScope()`.
+
+In **Import -> From an app** and **Settings -> Xposed -> Supported apps & scope**, apps are ordered first by availability (extractable -> installed but blocked -> not installed), then by category tag, then alphabetically by label within each category:
+
+1. **Non-OTP-manager apps**: Riot Mobile, Steam.
+2. **Proprietary / limited-export authenticators**: Authy, FreeOTP, Google Authenticator, Microsoft Authenticator.
+3. **Authenticators with native export capability**: 2FAS, Aegis, andOTP, Bitwarden, Bitwarden Authenticator, FreeOTP+, Stratum.
 
 ## Requirements
 
@@ -56,9 +62,9 @@ Scope only the source packages listed in `app/src/main/resources/META-INF/xposed
 - `com.bitwarden.authenticator`
 - `com.x8bit.bitwarden`
 
-Do **not** add `io.blockman.totpull` itself: LSPosed rejects `module cannot target itself`, and module readiness is detected from a real answer instead. **Proton Authenticator** remains import-from-file only and is not an LSPosed target.
+Do **not** add `io.blockman.totpull` itself: LSPosed rejects `module cannot target itself`, and module readiness is detected from a real answer instead. **Proton Authenticator** remains import-from-file only and is not an Xposed target.
 
-Root detection and file reads go through **libsu** with the mount-master flag so the shell sees every app's private files. Per-app LSPosed scope is read from `XposedService.getScope()`. Standalone root import is limited to Microsoft Authenticator, FreeOTP+ (`otp-token-db`), Stratum and Bitwarden Authenticator (plaintext databases), and the encrypted Aegis vault (with your password); other scoped apps can still use root only to read a module-written `.totp_snapshot` when the fast path is enabled.
+Root detection and file reads go through **libsu** with the mount-master flag so the shell sees every app's private files. Per-app Xposed scope is read from `XposedService.getScope()`. Standalone root import is limited to Microsoft Authenticator, FreeOTP+ (`otp-token-db`), Stratum and Bitwarden Authenticator (plaintext databases), and the encrypted Aegis vault (with your password); other scoped apps can still use root only to read a module-written `.totp_snapshot` when the fast path is enabled.
 
 ## How extraction works
 
@@ -74,7 +80,7 @@ After a successful module read, several sources also leave a `.totp_snapshot` in
 
 **Aegis** offers two transports:
 
-- **Module read** — the module reads the unlocked vault from the Aegis process. No password is needed, but Aegis must be unlocked (vault decrypted in memory) at the moment of import, and the module must be in Aegis's LSPosed scope.
+- **Module read** — the module reads the unlocked vault from the Aegis process. No password is needed, but Aegis must be unlocked (vault decrypted in memory) at the moment of import, and the module must be in Aegis's Xposed scope.
 - **Root file read** — TOTPull copies the encrypted `files/aegis.json` through libsu and decrypts it with the vault password you type in. No Xposed scope is needed. Biometric-only backups cannot be opened this way; re-export from Aegis with a password.
 
 **Microsoft Authenticator** stores OATH seeds in `databases/PhoneFactor` as a plain Base64 blob, with no keystore wrapping. Two transports are offered in **From an app**:
@@ -100,7 +106,7 @@ Both paths decode the raw key from base64, re-encode it to base32, and import 8-
 
 **Bitwarden** (password manager) does not expose TOTP seeds on disk; root cannot import from live storage. With the module in scope and the vault unlocked, TOTPull hooks `com.bitwarden.vault.CipherView` as each decrypted login is constructed, captures `login.totp` values, and writes `.totp_snapshot`. Import still works from exported vault JSON or CSV without root or a module.
 
-**Proton Authenticator** is import-from-file only (JSON). It is not an LSPosed extraction target.
+**Proton Authenticator** is import-from-file only (JSON). It is not an Xposed extraction target.
 
 ## Import and export
 
@@ -171,9 +177,15 @@ On startup the vault is normalised once: secrets that an older build double-enco
 
 ## Import overlay and predictive back
 
-When an Xposed import wakes a scoped source app, that app shows a TOTPull status window while the module reads. The window is hosted as its own `WindowManager` surface (`TYPE_APPLICATION_OVERLAY` when the host can draw overlays, otherwise `TYPE_APPLICATION_ABOVE_SUB_PANEL`) so it stays on top across Activity changes and unlock screens, and it uses the same prism_ui card language as the vault. If the source app still needs an unlock or another user action, the card switches to **Action needed** with the next step instead of a generic read failure, and retry probes do not flicker that card back to **Reading**. That waiting state is also sent back to TOTPull as a live status, not as a failed import: the codes list keeps a pending banner with the same unlock hint, tapping the banner returns to the source app, and heartbeats while the source app stays in the foreground keep the round open. When the vault is finally read, the success payload rides back on the return Intent as well as the result broadcast, and both copies share one `round_id` so ColorOS cannot drop the real entries behind a stale waiting report or import the same batch twice. After the vault consumes the result, the pending import is cancelled, or the round times out, TOTPull sends a round-done signal. The overlay is then dismissed and does not come back the next time the source app is opened, and a late retry probe cannot start a new fallback exit.
+When an Xposed import wakes a scoped source app, that app shows a TOTPull status window while the module reads. The window is hosted as its own `WindowManager` surface (`TYPE_APPLICATION_OVERLAY` when the host can draw overlays, otherwise `TYPE_APPLICATION_ABOVE_SUB_PANEL`) so it stays on top across Activity changes and unlock screens, uses the same prism_ui card language as the vault, and follows TOTPull's per-app language setting even when the device system locale differs. If the source app still needs an unlock or another user action, the card switches to **Action needed** with the next step instead of a generic read failure, and retry probes do not flicker that card back to **Reading**. That waiting state is also sent back to TOTPull as a live status, not as a failed import: the codes list keeps a pending banner with the same unlock hint, tapping the banner returns to the source app, and heartbeats while the source app stays in the foreground keep the round open. When the vault is finally read, the success payload rides back on the return Intent as well as the result broadcast, and both copies share one `round_id` so ColorOS cannot drop the real entries behind a stale waiting report or import the same batch twice. After the vault consumes the result, the pending import is cancelled, or the round times out, TOTPull sends a round-done signal. The overlay is then dismissed and does not come back the next time the source app is opened, and a late retry probe cannot start a new fallback exit.
 
 On ColorOS 17, home-screen predictive back can still play the system return-to-home animation after a cold start, while in-app menus, nested submenus, sheets, dialogs, and editors freeze at the start of the gesture until the window attributes are pushed again. TOTPull re-applies the current window attributes when those activities attach, which restores follow-the-finger progress without toggling **Block screenshots**.
+
+The status and navigation bars stay transparent, including during predictive-back animations, so the gesture pill sits on the page or wallpaper instead of an opaque bar.
+
+## Settings
+
+Settings is a short Level-1 hub: the current-mode card, **Appearance & language**, **Privacy & display**, **Root**, **Xposed**, **Data & backup**, and **Version**. Detailed controls live on prism_ui Level-2 pages with a circular back button and follow-the-finger predictive back. The **Xposed** page shows framework status, API level, and scoped-versus-installed counts, plus scope request, restart scoped apps, fast path, hot reload, and the supported-apps list with scope badges in the same category-then-label order as **From an app**. The floating dock hides while a Level-2 page is open.
 
 ## Build
 

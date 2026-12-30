@@ -88,6 +88,7 @@ public final class HookCore {
     /** Sent by TOTPull once it is back in the foreground and has consumed or cancelled the round. */
     private static final String ACTION_ROUND_DONE = "io.blockman.totpull.action.ROUND_DONE";
     static final String EXTRA_ROUND_ID = "round_id";
+    static final String EXTRA_LOCALE = "app_locale";
     private static final String ACTION_HOT_RELOAD = HotReloadManager.ACTION_HOT_RELOAD;
 
     /** Riot's own TOTP parameters, confirmed by reverse-matching its on-screen code. */
@@ -825,6 +826,21 @@ public final class HookCore {
 
     public static void setRoundPrefs(SharedPreferences prefs) {
         _roundPrefs = prefs;
+        refreshLocaleFromPrefs();
+    }
+
+    static void refreshLocaleFromPrefs() {
+        if (_roundPrefs != null) {
+            ModuleStrings.setLocaleOverride(ProbeRound.localeTag(_roundPrefs));
+        }
+    }
+
+    private static void refreshLocale(Intent intent) {
+        if (intent != null && intent.hasExtra(EXTRA_LOCALE)) {
+            ModuleStrings.setLocaleOverride(intent.getStringExtra(EXTRA_LOCALE));
+            return;
+        }
+        refreshLocaleFromPrefs();
     }
 
     /** Tears down the manifest receiver before the shell loads a new DEX generation. */
@@ -865,6 +881,7 @@ public final class HookCore {
         _package = packageName;
         _label = label;
         _receiverInstalled = true;
+        refreshLocaleFromPrefs();
         try {
             _activityCallbacks = new Application.ActivityLifecycleCallbacks() {
                 @Override
@@ -930,6 +947,7 @@ public final class HookCore {
                         if (decision.invented || extraRound != 0L || _lastProbeReceivedAt == 0L) {
                             _lastProbeReceivedAt = roundId;
                         }
+                        refreshLocale(intent);
                         TargetStatusOverlay.showReading(context, _label, roundId);
                         handleProbe(context);
                     } else if (ACTION_ROUND_DONE.equals(action)) {
@@ -982,6 +1000,7 @@ public final class HookCore {
         if (roundId == 0L || ImportRoundGate.isFinished(roundId, _answeredRound, _lastFinishedRound)) {
             return;
         }
+        refreshLocaleFromPrefs();
         TargetStatusOverlay.showReading(activity, _label, roundId);
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             long current = activeRoundId();
@@ -989,6 +1008,7 @@ public final class HookCore {
                     || ImportRoundGate.isFinished(current, _answeredRound, _lastFinishedRound)) {
                 return;
             }
+            refreshLocaleFromPrefs();
             announce(activity);
             answerOpenRound(activity);
         }, 180L);
@@ -1102,6 +1122,7 @@ public final class HookCore {
             return;
         }
         log("hot reload requested");
+        refreshLocaleFromPrefs();
         _lastSnapshotBody = null;
         _answeredRound = 0L;
         _lastFinishedRound = 0L;
@@ -1169,6 +1190,7 @@ public final class HookCore {
      * ignored on the other side, so the extras cost nothing.
      */
     private static void announceWithRetries(final Context context) {
+        refreshLocaleFromPrefs();
         announce(context);
         long initialRound = activeRoundId();
         if (initialRound != 0L
@@ -1181,6 +1203,7 @@ public final class HookCore {
             handler.postDelayed(new Runnable() {
                 @Override
                 public void run() {
+                    refreshLocaleFromPrefs();
                     announce(context);
                     answerOpenRound(context);
                 }
@@ -1197,6 +1220,7 @@ public final class HookCore {
         if (since == 0L || ImportRoundGate.isFinished(since, _answeredRound, _lastFinishedRound)) {
             return;
         }
+        refreshLocaleFromPrefs();
         log("open round found, answering unasked");
         _unasked = true;
         try {
@@ -2353,6 +2377,7 @@ public final class HookCore {
     }
 
     private static void replyFailure(Context context, String key, ProbeFailureKind.Kind kind) {
+        refreshLocaleFromPrefs();
         String error = ModuleStrings.getOrFallback(
                 context, key, ProbeFailureKind.fallbackZh(key), ProbeFailureKind.fallbackEn(key));
         reply(context, false, null, null, null, error, kind);
@@ -2603,6 +2628,7 @@ public final class HookCore {
         if (context == null) {
             return;
         }
+        refreshLocaleFromPrefs();
         _answeredRound = 0L;
         _lastFinishedRound = 0L;
         _lastDoneRound = 0L;

@@ -206,6 +206,19 @@ class CodesOrderTest {
         assertEquals(setOf(dupFirst.id, dupUnused.id, tieSecond.id), duplicates)
     }
 
+    @Test
+    fun builtInChineseSourceLabelsLocalizeWhileCustomLabelsStayIntact() {
+        val bw = entry("GitHub", "me", "com.bitwarden.authenticator", sourceLabel = "Bitwarden 验证器")
+        val ga = entry("Google", "me", "com.google.android.apps.authenticator2", sourceLabel = "谷歌验证器")
+        val custom = entry("Corp", "me", "com.bitwarden.authenticator", sourceLabel = "Work Auth")
+
+        assertEquals("Bitwarden Authenticator", bw.displaySource())
+        assertEquals("Google Authenticator", ga.displaySource())
+        assertEquals("Work Auth", custom.displaySource())
+        assertEquals("Bitwarden Authenticator", CodesOrder.sourceLabelOf(listOf(bw), bw.sourcePackage))
+        assertEquals("Work Auth", CodesOrder.sourceLabelOf(listOf(custom), custom.sourcePackage))
+    }
+
     private fun entry(
         issuer: String,
         name: String,

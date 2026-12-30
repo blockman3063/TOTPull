@@ -241,7 +241,7 @@ object CodesOrder {
     @JvmStatic
     fun sourceLabelOf(bucket: List<TotpEntry>, packageName: String): String {
         for (entry in bucket) {
-            val label = entry.sourceLabel?.trim().orEmpty()
+            val label = TotpEntry.localizedSourceLabel(entry.sourcePackage, entry.sourceLabel)
             if (label.isNotEmpty()) {
                 return label
             }

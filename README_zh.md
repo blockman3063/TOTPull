@@ -30,7 +30,13 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 - `❌` 受目标应用自身限制：keystore 密文离开所属进程无法解密，或客户端没有导入 / 导出通道。
 - `—` 本软件尚未实现该路径（机内提取，或向该应用的专用导出）。
 
-对 Riot、Steam、Google Authenticator、FreeOTP、2FAS Auth、andOTP、Authy、Stratum 和 Bitwarden 验证器，root（在启用快速通道时）只是模块已经解密并写下 `.totp_snapshot` 之后的快速传输。单靠 root 无法解开这些绑定 keystore 或 SQLCipher 的存储。独立 root 导入（无需模块）提供 Microsoft Authenticator、Aegis（需保险库密码）、FreeOTP+ 3.8（`otp-token-db`）、Stratum（无数据库密码时的 `authenticator.db3`）以及 Bitwarden 验证器（明文 `authenticator_database`）。root 检测使用 **libsu**。按应用的 LSPosed 作用域通过 `XposedService.getScope()` 检测。
+对 Riot、Steam、Google Authenticator、FreeOTP、2FAS Auth、andOTP、Authy、Stratum 和 Bitwarden 验证器，root（在启用快速通道时）只是模块已经解密并写下 `.totp_snapshot` 之后的快速传输。单靠 root 无法解开这些绑定 keystore 或 SQLCipher 的存储。独立 root 导入（无需模块）提供 Microsoft Authenticator、Aegis（需保险库密码）、FreeOTP+ 3.8（`otp-token-db`）、Stratum（无数据库密码时的 `authenticator.db3`）以及 Bitwarden 验证器（明文 `authenticator_database`）。root 检测使用 **libsu**。按应用的 Xposed 作用域通过 `XposedService.getScope()` 检测。
+
+在 **导入 -> 从应用导入** 以及 **设置 -> Xposed -> 支持的应用与作用域** 中，应用列表会先按可用状态分组（可直接提取 -> 已安装但受限 -> 未安装），再按分类标签排序，同一分类内按显示名称字母序：
+
+1. **本身不是 OTP 码管理器的应用**：Riot Mobile、Steam。
+2. **闭源或导出受限的验证器**：Authy、FreeOTP、Google Authenticator、Microsoft Authenticator。
+3. **本身具备原生导出能力的验证器**：2FAS、Aegis、andOTP、Bitwarden、Bitwarden 验证器、FreeOTP+、Stratum。
 
 ## 环境要求
 
@@ -56,9 +62,9 @@ TOTPull 是一个 Android 保险库，用来从其他应用的私有存储中取
 - `com.bitwarden.authenticator`
 - `com.x8bit.bitwarden`
 
-**不要**把 `io.blockman.totpull` 自己加进作用域：LSPosed 会拒绝 `module cannot target itself`，模块是否就绪是靠一次真实应答来判断的。**Proton Authenticator** 仍仅支持从文件导入，不是 LSPosed 目标。
+**不要**把 `io.blockman.totpull` 自己加进作用域：LSPosed 会拒绝 `module cannot target itself`，模块是否就绪是靠一次真实应答来判断的。**Proton Authenticator** 仍仅支持从文件导入，不是 Xposed 目标。
 
-root 检测与文件读取走 **libsu**，并启用 mount-master，这样 shell 才能看到各个应用的私有文件。按应用的 LSPosed 作用域来自 `XposedService.getScope()`。独立 root 导入提供 Microsoft Authenticator、FreeOTP+（`otp-token-db`）、Stratum 与 Bitwarden 验证器（明文数据库），以及需密码的 Aegis 保险库；其他已勾选作用域的应用在启用快速通道时，仍可用 root 读取模块写下的 `.totp_snapshot`。
+root 检测与文件读取走 **libsu**，并启用 mount-master，这样 shell 才能看到各个应用的私有文件。按应用的 Xposed 作用域来自 `XposedService.getScope()`。独立 root 导入提供 Microsoft Authenticator、FreeOTP+（`otp-token-db`）、Stratum 与 Bitwarden 验证器（明文数据库），以及需密码的 Aegis 保险库；其他已勾选作用域的应用在启用快速通道时，仍可用 root 读取模块写下的 `.totp_snapshot`。
 
 ## 提取原理
 
@@ -74,7 +80,7 @@ Riot、Steam 和 Google Authenticator 用 Android keystore 中绑定各自 uid �
 
 **Aegis** 提供两条路径：
 
-- **模块直读** — 模块从 Aegis 进程读取已解锁的保险库。不需要密码，但导入当下 Aegis 必须已解锁（保险库已在内存中解密），且模块必须在 Aegis 的 LSPosed 作用域内。
+- **模块直读** — 模块从 Aegis 进程读取已解锁的保险库。不需要密码，但导入当下 Aegis 必须已解锁（保险库已在内存中解密），且模块必须在 Aegis 的 Xposed 作用域内。
 - **Root 读文件** — TOTPull 通过 libsu 复制加密的 `files/aegis.json`，再用你输入的保险库密码解密。不需要 Xposed 作用域。仅绑定生物识别的备份无法用这种方式打开，请在 Aegis 里改用密码重新导出。
 
 **Microsoft Authenticator** 把 OATH 种子放在 `databases/PhoneFactor`，值为普通 Base64，没有 keystore 包装。**从应用导入**时提供两种通道：
@@ -100,7 +106,7 @@ Riot、Steam 和 Google Authenticator 用 Android keystore 中绑定各自 uid �
 
 **Bitwarden**（密码管理器）不会在磁盘上暴露 TOTP 种子，root 无法从机内存储导入。模块在作用域内且保险库已解锁时，TOTPull 会在每条登录项构造同步的 `com.bitwarden.vault.CipherView` 上 hook，捕获 `login.totp` 并写入 `.totp_snapshot`。仍可从导出的保险库 JSON 或 CSV 导入，无需 root 或模块。
 
-**Proton Authenticator** 仅从 JSON 文件导入，不是 LSPosed 机内提取目标。
+**Proton Authenticator** 仅从 JSON 文件导入，不是 Xposed 机内提取目标。
 
 ## 导入与导出
 
@@ -171,9 +177,15 @@ Steam 的 5 位验证码没有标准 otpauth 表示，各验证器说法不一�
 
 ## 导入浮层与预测性返回
 
-通过 Xposed 导入并唤醒已进入作用域的源应用时，该应用会在模块读取期间显示 TOTPull 状态浮窗。浮窗由独立的 `WindowManager` 窗口承载（宿主允许悬浮窗时用 `TYPE_APPLICATION_OVERLAY`，否则用 `TYPE_APPLICATION_ABOVE_SUB_PANEL`），因此会跨 Activity 切换和解锁界面保持置顶，外观也与保险库的 prism_ui 卡片一致。若源应用还需要先解锁或完成其他操作，卡片会切到 **等待操作** 并写明下一步，而不会只显示笼统的读取失败；重试探测也不会把这张卡片闪回 **正在读取**。这一等待状态也会作为实时同步发回 TOTPull，而不会被记成导入失败：验证码列表会保留待处理横幅并显示同一条解锁提示，点按横幅可回到源应用；源应用仍在前台时的心跳会让本轮保持打开。保险库真正读出后，成功结果会同时附在返回 Intent 和结果广播上，两份副本共用同一个 `round_id`，这样 ColorOS 不会用过期的等待报告盖掉真实条目，也不会把同一批数据导入两次。保险库收下结果、用户取消这次等待，或本轮超时之后，TOTPull 会发出本轮结束信号。浮层随即关闭，下次再打开源应用也不会重新出现，迟到的重试探测也不会再次触发兜底退出。
+通过 Xposed 导入并唤醒已进入作用域的源应用时，该应用会在模块读取期间显示 TOTPull 状态浮窗。浮窗由独立的 `WindowManager` 窗口承载（宿主允许悬浮窗时用 `TYPE_APPLICATION_OVERLAY`，否则用 `TYPE_APPLICATION_ABOVE_SUB_PANEL`），因此会跨 Activity 切换和解锁界面保持置顶，外观也与保险库的 prism_ui 卡片一致，并会跟随 TOTPull 的应用内语言设置（即使与系统语言不同）。若源应用还需要先解锁或完成其他操作，卡片会切到 **等待操作** 并写明下一步，而不会只显示笼统的读取失败；重试探测也不会把这张卡片闪回 **正在读取**。这一等待状态也会作为实时同步发回 TOTPull，而不会被记成导入失败：验证码列表会保留待处理横幅并显示同一条解锁提示，点按横幅可回到源应用；源应用仍在前台时的心跳会让本轮保持打开。保险库真正读出后，成功结果会同时附在返回 Intent 和结果广播上，两份副本共用同一个 `round_id`，这样 ColorOS 不会用过期的等待报告盖掉真实条目，也不会把同一批数据导入两次。保险库收下结果、用户取消这次等待，或本轮超时之后，TOTPull 会发出本轮结束信号。浮层随即关闭，下次再打开源应用也不会重新出现，迟到的重试探测也不会再次触发兜底退出。
 
 在 ColorOS 17 上，冷启动后首页的预测性返回仍可播放系统回到桌面的动画，但应用内菜单、嵌套子菜单、底栏面板、对话框和编辑页会停在手势起点，直到窗口属性被再次提交。TOTPull 会在这些界面附着到窗口时重新提交当前窗口属性，从而恢复跟手进度，不必再靠开关 **禁止截屏** 来恢复。
+
+状态栏和导航栏保持透明，预测性返回过程中也一样，手势小白条会落在页面或壁纸上，而不会垫着一条不透明底栏。
+
+## 设置
+
+设置页是简洁的一级入口：当前模式卡片、**外观与语言**、**隐私与显示**、**Root**、**Xposed**、**数据与备份** 和 **版本**。更细的选项放在 prism_ui 二级页，带圆形返回按钮，并支持跟手预测性返回。**Xposed** 页展示框架状态、API 级别和已勾选/已安装数量，并提供申请作用域、重启作用域应用、快速通道、热重载，以及按与 **从应用导入** 相同的分类再按名称排序并带作用域状态标记的支持应用列表。打开二级页时，底部悬浮坞会隐藏。
 
 ## 构建
 

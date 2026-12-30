@@ -1,5 +1,7 @@
 package io.blockman.totpull
 
+import android.content.SharedPreferences
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -61,5 +63,33 @@ class ProbeRoundTest {
     @Test
     fun `clone in another user does not count`() {
         assertTrue(ProbeRound.needsRestart(listOf(hooked(steam, uid = 99_910_394)), steam, 0))
+    }
+
+    @Test
+    fun `localeTag reads and normalizes remote locale preference`() {
+        assertEquals("", ProbeRound.localeTag(null))
+        assertEquals("", ProbeRound.localeTag(mapPrefs(emptyMap())))
+        assertEquals("en", ProbeRound.localeTag(mapPrefs(mapOf(ProbeRound.KEY_LOCALE to "en"))))
+        assertEquals("en", ProbeRound.localeTag(mapPrefs(mapOf(ProbeRound.KEY_LOCALE to " en "))))
+        assertEquals(
+            "zh-CN",
+            ProbeRound.localeTag(mapPrefs(mapOf(ProbeRound.KEY_LOCALE to "zh-CN")))
+        )
+        assertEquals("", ProbeRound.localeTag(mapPrefs(mapOf(ProbeRound.KEY_LOCALE to ""))))
+    }
+
+    private fun mapPrefs(values: Map<String, Any?>): SharedPreferences = object : SharedPreferences {
+        override fun getAll(): MutableMap<String, *> = values.toMutableMap()
+        override fun getString(key: String?, defValue: String?): String? =
+            (values[key] as? String) ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = (values[key] as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = (values[key] as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = (values[key] as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (values[key] as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = values.containsKey(key)
+        override fun edit(): SharedPreferences.Editor = throw UnsupportedOperationException()
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
     }
 }

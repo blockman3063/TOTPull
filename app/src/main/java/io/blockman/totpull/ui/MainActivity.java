@@ -125,38 +125,47 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private static final String BITWARDEN_PACKAGE = Capabilities.BITWARDEN_PACKAGE;
 
     static final ExtractTarget[] EXTRACT_TARGETS = {
-            new ExtractTarget("com.riotgames.mobile.leagueconnect", "Riot Mobile"),
-            new ExtractTarget("com.valvesoftware.android.steam.community", "Steam"),
-            new ExtractTarget("com.google.android.apps.authenticator2", "Google Authenticator"),
-            new ExtractTarget(AEGIS_PACKAGE, "Aegis"),
-            new ExtractTarget(AZURE_PACKAGE, "Microsoft Authenticator"),
-            new ExtractTarget(FREEOTP_PACKAGE, "FreeOTP"),
-            new ExtractTarget(FREEOTP_PLUS_PACKAGE, "FreeOTP+"),
-            new ExtractTarget(TWOFAS_PACKAGE, "2FAS"),
-            new ExtractTarget(AUTHY_PACKAGE, "Authy"),
-            new ExtractTarget(ANDOTP_PACKAGE, "andOTP"),
-            new ExtractTarget(STRATUM_PACKAGE, "Stratum"),
-            new ExtractTarget(BITWARDEN_AUTH_PACKAGE, R.string.extract_bitwarden_authenticator),
-            new ExtractTarget(BITWARDEN_PACKAGE, R.string.extract_bitwarden),
+            new ExtractTarget("com.valvesoftware.android.steam.community", "Steam",
+                    ExtractTargetCategory.NON_OTP_MANAGER),
+            new ExtractTarget("com.riotgames.mobile.leagueconnect", "Riot Mobile",
+                    ExtractTargetCategory.NON_OTP_MANAGER),
+            new ExtractTarget("com.google.android.apps.authenticator2", "Google Authenticator",
+                    ExtractTargetCategory.LIMITED_EXPORT),
+            new ExtractTarget(AUTHY_PACKAGE, "Authy", ExtractTargetCategory.LIMITED_EXPORT),
+            new ExtractTarget(AZURE_PACKAGE, "Microsoft Authenticator",
+                    ExtractTargetCategory.LIMITED_EXPORT),
+            new ExtractTarget(FREEOTP_PACKAGE, "FreeOTP", ExtractTargetCategory.LIMITED_EXPORT),
+            new ExtractTarget(TWOFAS_PACKAGE, "2FAS", ExtractTargetCategory.EXPORTABLE),
+            new ExtractTarget(AEGIS_PACKAGE, "Aegis", ExtractTargetCategory.EXPORTABLE),
+            new ExtractTarget(ANDOTP_PACKAGE, "andOTP", ExtractTargetCategory.EXPORTABLE),
+            new ExtractTarget(BITWARDEN_PACKAGE, R.string.extract_bitwarden,
+                    ExtractTargetCategory.EXPORTABLE),
+            new ExtractTarget(BITWARDEN_AUTH_PACKAGE, R.string.extract_bitwarden_authenticator,
+                    ExtractTargetCategory.EXPORTABLE),
+            new ExtractTarget(FREEOTP_PLUS_PACKAGE, "FreeOTP+", ExtractTargetCategory.EXPORTABLE),
+            new ExtractTarget(STRATUM_PACKAGE, "Stratum", ExtractTargetCategory.EXPORTABLE),
     };
 
     static final class ExtractTarget {
         final String packageName;
         final String label;
         final int labelRes;
+        final ExtractTargetCategory category;
 
-        ExtractTarget(String packageName, String label) {
-            this(packageName, label, 0);
+        ExtractTarget(String packageName, String label, ExtractTargetCategory category) {
+            this(packageName, label, 0, category);
         }
 
-        ExtractTarget(String packageName, int labelRes) {
-            this(packageName, "", labelRes);
+        ExtractTarget(String packageName, int labelRes, ExtractTargetCategory category) {
+            this(packageName, "", labelRes, category);
         }
 
-        private ExtractTarget(String packageName, String label, int labelRes) {
+        private ExtractTarget(String packageName, String label, int labelRes,
+                ExtractTargetCategory category) {
             this.packageName = packageName;
             this.label = label;
             this.labelRes = labelRes;
+            this.category = category;
         }
 
         /** Resolved display name; use this everywhere instead of the raw field. */
@@ -1050,7 +1059,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 supportsRoot,
                 inScope,
                 supportsRoot && Capabilities.hasRoot(this),
-                HookStatus.isServiceBound());
+                HookStatus.isServiceBound(),
+                target.category);
     }
 
     @Override
@@ -1110,6 +1120,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     String tag = which == 1 ? "zh-CN" : which == 2 ? "en" : "";
                     if (!tag.equals(io.blockman.totpull.LocaleHelper.current(this))) {
                         io.blockman.totpull.LocaleHelper.set(this, tag);
+                        ProbeRound.syncLocale(HookStatus.SERVICE, tag);
                         recreate();
                     }
                 })
@@ -1367,7 +1378,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             set.add(source.isEmpty() ? getString(R.string.local_source) : source);
         }
         return set.isEmpty() ? getString(R.string.local_source)
-                : android.text.TextUtils.join("、", set);
+                : android.text.TextUtils.join(getString(R.string.list_separator), set);
     }
 
     /**
@@ -1437,7 +1448,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     share, entry.displayName()));
         } catch (Exception e) {
             android.util.Log.e("TOTPull", "qr share failed", e);
-            toast(getString(R.string.export_failed) + "：" + e.getMessage());
+            toast(getString(R.string.export_failed_detail, String.valueOf(e.getMessage())));
         }
     }
 
@@ -1555,7 +1566,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             }
         } catch (Exception e) {
             android.util.Log.e("TOTPull", "export failed", e);
-            toast(getString(R.string.export_failed) + "：" + e.getMessage());
+            toast(getString(R.string.export_failed_detail, String.valueOf(e.getMessage())));
         }
     }
 
@@ -1632,8 +1643,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                             subject, body);
                 } else {
                     android.util.Log.e("TOTPull", "encrypted TOTPull export failed", failure);
-                    toast(getString(R.string.export_failed)
-                            + (failure == null ? "" : "：" + failure.getMessage()));
+                    toast(failure == null
+                            ? getString(R.string.export_failed)
+                            : getString(R.string.export_failed_detail, String.valueOf(failure.getMessage())));
                 }
             });
         });
@@ -1688,8 +1700,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                             subject, body);
                 } else {
                     android.util.Log.e("TOTPull", "encrypted export failed", failure);
-                    toast(getString(R.string.export_failed)
-                            + (failure == null ? "" : "：" + failure.getMessage()));
+                    toast(failure == null
+                            ? getString(R.string.export_failed)
+                            : getString(R.string.export_failed_detail, String.valueOf(failure.getMessage())));
                 }
             });
         });
@@ -2920,7 +2933,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             try {
                 long since = _lastProbeRoundId != 0L
                         ? _lastProbeRoundId : ProbeReceiver.pendingSince(this);
-                ProbeRound.arm(HookStatus.SERVICE, target.packageName, since);
+                ProbeRound.arm(HookStatus.SERVICE, target.packageName, since,
+                        io.blockman.totpull.LocaleHelper.current(this));
                 // If the target process is already hooked with an older module generation,
                 // prefer an in-place libxposed API 102 hot reload over killing the process.
                 boolean hotReloaded = HotReloadManager.hotReloadTargetIfStale(
@@ -3019,6 +3033,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (roundId != 0L) {
             probe.putExtra(ProbeReceiver.EXTRA_ROUND_ID, roundId);
         }
+        probe.putExtra(ProbeReceiver.EXTRA_LOCALE, io.blockman.totpull.LocaleHelper.current(this));
         sendBroadcast(probe);
     }
 

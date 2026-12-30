@@ -311,6 +311,7 @@ public final class TransferManagerDialog {
         }
         String text = safe(entry.issuer) + "\n" + safe(entry.name) + "\n" + safe(entry.group)
                 + "\n" + safe(entry.note) + "\n" + safe(entry.sourceLabel) + "\n"
+                + safe(entry.displaySource()) + "\n"
                 + safe(entry.sourcePackage) + "\n" + safe(entry.type);
         text = text.toLowerCase(Locale.ROOT);
         for (String token : query.toLowerCase(Locale.ROOT).split("\\s+")) {

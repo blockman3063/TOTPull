@@ -81,6 +81,9 @@ public class EditGroupActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_edit_group);
+        SystemBars.applyTransparent(
+                getWindow(),
+                getResources().getBoolean(R.bool.light_system_bars));
         initializeViewTreeOwners();
         ViewTreeOnBackPressedDispatcherOwner.set(getWindow().getDecorView(), this);
         ViewTreeNavigationEventDispatcherOwner.set(getWindow().getDecorView(), this);
@@ -177,7 +180,7 @@ public class EditGroupActivity extends AppCompatActivity {
         MainActivity.ExtractTarget target = MainActivity.findTarget(_pkg);
         String source;
         if (target != null) {
-            source = target.label; // The app's real name, even if the group was renamed.
+            source = target.label(this); // The app's real name, even if the group was renamed.
         } else if (_pkg.isEmpty()) {
             source = getString(R.string.local_source);
         } else {

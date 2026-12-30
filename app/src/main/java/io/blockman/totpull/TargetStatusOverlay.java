@@ -69,6 +69,7 @@ final class TargetStatusOverlay {
     private static String sTitle;
     private static String sMessage;
     private static int sSuccessCount;
+    private static String sRenderedLocale;
 
     private static WindowManager sWindowManager;
     private static View sWindowView;
@@ -284,7 +285,7 @@ final class TargetStatusOverlay {
         String title = ModuleStrings.getOrFallback(
                 context, "overlay_title_error", "TOTPull · 读取失败", "TOTPull · Read failed");
         String fallback = ModuleStrings.getOrFallback(
-                context, "overlay_title_error", "读取失败，请稍后重试。", "Read failed. Try again in a moment.");
+                context, "overlay_msg_error", "读取失败，请稍后重试。", "Read failed. Try again in a moment.");
         String msg = (detail != null && !detail.isEmpty()) ? detail : fallback;
         update(roundId, State.ERROR, title, msg, 0);
     }
@@ -360,10 +361,12 @@ final class TargetStatusOverlay {
                     return;
                 }
             }
+            String activeLocale = ModuleStrings.getLocaleOverride();
             boolean unchanged = sState == state
                     && sRoundId == id
                     && TextUtils.equals(sTitle, title)
                     && TextUtils.equals(sMessage, message)
+                    && TextUtils.equals(sRenderedLocale, activeLocale)
                     && sWindowView != null;
             boolean isNew = sState == null || sRoundId != id || sWindowView == null;
             sRoundId = id;
@@ -417,6 +420,7 @@ final class TargetStatusOverlay {
         if (h != null) {
             h.removeCallbacks(sRestrictedCheckTask);
         }
+        HookCore.refreshLocaleFromPrefs();
         sState = State.RESTRICTED;
         sTitle = ModuleStrings.getOrFallback(
                 ctx, "overlay_title_restricted",
@@ -923,6 +927,7 @@ final class TargetStatusOverlay {
         sTitleView = titleView;
         sMessageView = msgView;
         sRetryView = retryBtn;
+        sRenderedLocale = ModuleStrings.getLocaleOverride();
         return card;
     }
 
@@ -950,6 +955,11 @@ final class TargetStatusOverlay {
             sMessageView.setText(sMessage == null ? "" : sMessage);
             sMessageView.setTextColor(palette.onSurfaceSecondary);
         }
+        if (sRetryView != null) {
+            sRetryView.setText(ModuleStrings.getOrFallback(
+                    activity, "overlay_btn_retry", "重试", "Retry"));
+        }
+        sRenderedLocale = ModuleStrings.getLocaleOverride();
         boolean needRetry = sState == State.WAITING || sState == State.ERROR;
         if (needRetry != (sRetryView != null)) {
             // Retry row appeared or disappeared; rebuild the hosted card in place.

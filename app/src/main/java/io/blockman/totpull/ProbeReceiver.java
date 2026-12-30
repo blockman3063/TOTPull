@@ -48,6 +48,7 @@ public class ProbeReceiver extends BroadcastReceiver {
      */
     public static final String ACTION_ROUND_DONE = "io.blockman.totpull.action.ROUND_DONE";
     public static final String EXTRA_ROUND_ID = "round_id";
+    public static final String EXTRA_LOCALE = "app_locale";
 
     /** Binder-safe UTF-8 cap for attaching a success payload to the return Intent. */
     public static final int MAX_DIRECT_PAYLOAD_BYTES = 192 * 1024;
@@ -224,7 +225,7 @@ public class ProbeReceiver extends BroadcastReceiver {
         TotpEntry entry = uri == null ? null : TotpEntry.fromOtpauth(uri);
         if (entry == null) {
             writeReport(context, false, null, null,
-                    context.getString(R.string.probe_parse_failed), false, resultRoundId);
+                    LocaleHelper.wrap(context).getString(R.string.probe_parse_failed), false, resultRoundId);
             return false;
         }
 
@@ -279,12 +280,12 @@ public class ProbeReceiver extends BroadcastReceiver {
         } catch (Throwable t) {
             Log.w(TAG, "bad entries payload", t);
             writeReport(context, false, null, null,
-                    context.getString(R.string.probe_parse_failed), false, resultRoundId);
+                    LocaleHelper.wrap(context).getString(R.string.probe_parse_failed), false, resultRoundId);
             return false;
         }
         if (incoming.isEmpty()) {
             writeReport(context, false, null, null,
-                    context.getString(R.string.probe_parse_failed), false, resultRoundId);
+                    LocaleHelper.wrap(context).getString(R.string.probe_parse_failed), false, resultRoundId);
             return false;
         }
 
@@ -329,6 +330,7 @@ public class ProbeReceiver extends BroadcastReceiver {
             Intent probe = new Intent(ACTION_PROBE);
             probe.setPackage(claimed);
             probe.putExtra(EXTRA_ROUND_ID, since);
+            probe.putExtra(EXTRA_LOCALE, LocaleHelper.current(context));
             context.sendBroadcast(probe);
             Log.i(TAG, "module is up in " + claimed + ", asked for the seed");
         } catch (Throwable t) {
@@ -605,9 +607,10 @@ public class ProbeReceiver extends BroadcastReceiver {
             if (nm == null) {
                 return false;
             }
+            Context localized = LocaleHelper.wrap(context);
             if (Build.VERSION.SDK_INT >= 26) {
                 NotificationChannel channel = new NotificationChannel(
-                        CHANNEL, context.getString(R.string.notif_channel),
+                        CHANNEL, localized.getString(R.string.notif_channel),
                         NotificationManager.IMPORTANCE_HIGH);
                 channel.setShowBadge(false);
                 nm.createNotificationChannel(channel);
@@ -625,8 +628,8 @@ public class ProbeReceiver extends BroadcastReceiver {
                     ? new Notification.Builder(context, CHANNEL)
                     : new Notification.Builder(context);
             builder.setSmallIcon(R.drawable.ic_nav_codes)
-                    .setContentTitle(context.getString(R.string.notif_title))
-                    .setContentText(context.getString(R.string.notif_text))
+                    .setContentTitle(localized.getString(R.string.notif_title))
+                    .setContentText(localized.getString(R.string.notif_text))
                     .setAutoCancel(true)
                     .setContentIntent(pi);
             nm.notify(1, builder.build());

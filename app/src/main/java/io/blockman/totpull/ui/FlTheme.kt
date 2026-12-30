@@ -367,11 +367,7 @@ fun FlTheme(
         SideEffect {
             val activity = context.findActivity() ?: return@SideEffect
             val window = activity.window
-            val barColor = colors.page.toArgb()
-            @Suppress("DEPRECATION")
-            window.statusBarColor = barColor
-            @Suppress("DEPRECATION")
-            window.navigationBarColor = barColor
+            SystemBars.applyTransparent(window)
             val insetsController = WindowCompat.getInsetsController(window, view)
             insetsController.isAppearanceLightStatusBars = !dark
             insetsController.isAppearanceLightNavigationBars = !dark

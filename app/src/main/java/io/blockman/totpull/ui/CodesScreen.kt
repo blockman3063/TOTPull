@@ -256,6 +256,8 @@ fun MainScreen() {
     if (activeSheet != CodesSheet.IMPORT) {
         importNestedBack = false
     }
+    var settingsSubPageOpen by remember { mutableStateOf(false) }
+    val settingsSubPageOpenState = rememberUpdatedState(settingsSubPageOpen)
     // Read only inside drawBehind / graphicsLayer / snapshotFlow so sheet animation never recomposes MainScreen.
     val sheetCoverProgress = remember { mutableFloatStateOf(0f) }
 
@@ -314,6 +316,9 @@ fun MainScreen() {
             if (activeSheet != CodesSheet.FOLDERS) {
                 activeSheet = null
             }
+        }
+        if (tab != 1) {
+            settingsSubPageOpen = false
         }
         val target = if (tab == 1) 1f else 0f
         if (!isDraggingSettingsBack) {
@@ -600,7 +605,8 @@ fun MainScreen() {
                                     if (UiBridge.tab.intValue != 1 ||
                                         activeSheetState.value != null ||
                                         activeConfirmState.value != null ||
-                                        menuExpandedState.value
+                                        menuExpandedState.value ||
+                                        settingsSubPageOpenState.value
                                     ) {
                                         return@awaitEachGesture
                                     }
@@ -720,7 +726,10 @@ fun MainScreen() {
                                 onRequestClearVault = {
                                     activeConfirm = CodesConfirmDialog.ClearVault
                                 },
-                                onRequestDeduplicate = requestDeduplicate
+                                onRequestDeduplicate = requestDeduplicate,
+                                tabActive = tab == 1,
+                                overlayBlockingBack = activeSheet != null || activeConfirm != null,
+                                onSubPageChanged = { open -> settingsSubPageOpen = open }
                             )
                         }
                     }
@@ -729,24 +738,38 @@ fun MainScreen() {
 
             // FlClash floating 62dp pill NavigationDock with '+' floating above its right end
             val effectiveDockTab = dockPreviewTab ?: tab
-            FlFloatingDock(
-                selectedTab = effectiveDockTab,
-                codesLabel = stringResource(R.string.nav_codes),
-                settingsLabel = stringResource(R.string.nav_settings),
-                showAdd = effectiveDockTab == 0 && selectedIds.isEmpty() && !UiBridge.drag.fabGone,
-                onSelectTab = { nextTab ->
-                    dragSettleJob?.cancel()
-                    dragSettleJob = null
-                    if (isDraggingSettingsBack) {
-                        isDraggingSettingsBack = false
-                        scope.launch { settingsDragX.snapTo(0f) }
-                    }
-                    dockPreviewTab = null
-                    UiBridge.showTab(nextTab)
-                },
-                onAdd = { activeSheet = CodesSheet.IMPORT },
-                modifier = Modifier.align(Alignment.BottomCenter)
+            val dockHiddenForSettingsL2 = settingsSubPageOpen && tab == 1
+            val dockAlpha by animateFloatAsState(
+                targetValue = if (dockHiddenForSettingsL2) 0f else 1f,
+                animationSpec = tween(durationMillis = 180),
+                label = "settingsL2DockAlpha"
             )
+            if (dockAlpha > 0.02f) {
+                FlFloatingDock(
+                    selectedTab = effectiveDockTab,
+                    codesLabel = stringResource(R.string.nav_codes),
+                    settingsLabel = stringResource(R.string.nav_settings),
+                    showAdd = effectiveDockTab == 0 && selectedIds.isEmpty() && !UiBridge.drag.fabGone,
+                    onSelectTab = { nextTab ->
+                        if (dockHiddenForSettingsL2) return@FlFloatingDock
+                        dragSettleJob?.cancel()
+                        dragSettleJob = null
+                        if (isDraggingSettingsBack) {
+                            isDraggingSettingsBack = false
+                            scope.launch { settingsDragX.snapTo(0f) }
+                        }
+                        dockPreviewTab = null
+                        UiBridge.showTab(nextTab)
+                    },
+                    onAdd = { activeSheet = CodesSheet.IMPORT },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer {
+                            alpha = dockAlpha
+                            translationY = (1f - dockAlpha) * 28.dp.toPx()
+                        }
+                )
+            }
 
             // Floating drag-reorder overlay above the dock
             DragOverlay()
@@ -1850,8 +1873,8 @@ private fun matches(
     return query.split(Regex("\\s+")).all { token ->
         token.isNotEmpty() && (contains(entry.issuer, token) || contains(entry.name, token) ||
             contains(entry.group, token) || contains(entry.note, token) ||
-            contains(entry.sourceLabel, token) || contains(entry.sourcePackage, token) ||
-            contains(entry.type, token))
+            contains(entry.sourceLabel, token) || contains(entry.displaySource(), token) ||
+            contains(entry.sourcePackage, token) || contains(entry.type, token))
     }
 }
 
@@ -2023,7 +2046,7 @@ private fun QuickControlStrip(
         for (e in entries) {
             val pkg = e.sourcePackage ?: ""
             if (pkg.isNotEmpty() && !map.containsKey(pkg)) {
-                val label = e.sourceLabel?.trim().orEmpty()
+                val label = TotpEntry.localizedSourceLabel(e.sourcePackage, e.sourceLabel)
                 if (label.isNotEmpty()) {
                     map[pkg] = label
                 }
@@ -2517,7 +2540,7 @@ private fun FilterSheetContent(onDismiss: () -> Unit) {
         val pkg = entry.sourcePackage ?: ""
         sourceCounts[pkg] = (sourceCounts[pkg] ?: 0) + 1
         if (pkg.isNotEmpty() && !sourceLabels.containsKey(pkg)) {
-            val label = entry.sourceLabel?.trim().orEmpty()
+            val label = TotpEntry.localizedSourceLabel(entry.sourcePackage, entry.sourceLabel)
             if (label.isNotEmpty()) {
                 sourceLabels[pkg] = label
             }

@@ -120,6 +120,9 @@ public class EditEntryActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_edit);
+        SystemBars.applyTransparent(
+                getWindow(),
+                getResources().getBoolean(R.bool.light_system_bars));
         initializeViewTreeOwners();
         ViewTreeOnBackPressedDispatcherOwner.set(getWindow().getDecorView(), this);
         ViewTreeNavigationEventDispatcherOwner.set(getWindow().getDecorView(), this);
@@ -454,9 +457,10 @@ public class EditEntryActivity extends AppCompatActivity {
         _counter.setText(String.valueOf(_entry.counter));
 
         if (_entry.sourcePackage != null && _entry.sourcePackage.length() > 0) {
-            String label = _entry.sourceLabel == null || _entry.sourceLabel.isEmpty()
+            String displaySource = _entry.displaySource();
+            String label = displaySource.isEmpty() || displaySource.equals(_entry.sourcePackage)
                     ? _entry.sourcePackage
-                    : _entry.sourceLabel + "\n" + _entry.sourcePackage;
+                    : displaySource + "\n" + _entry.sourcePackage;
             _source.setText(label);
         } else {
             _source.setText(getString(R.string.local_source));

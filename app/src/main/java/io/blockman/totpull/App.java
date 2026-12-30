@@ -24,6 +24,7 @@ public class App extends Application {
             @Override
             public void onServiceBind(XposedService service) {
                 HookStatus.onServiceBind(service);
+                ProbeRound.syncLocale(service, LocaleHelper.current(App.this));
                 Capabilities.setModuleReady(App.this, Boolean.TRUE);
                 new Handler(Looper.getMainLooper()).post(() -> {
                     UiBridge.INSTANCE.setModuleReady(Boolean.TRUE);

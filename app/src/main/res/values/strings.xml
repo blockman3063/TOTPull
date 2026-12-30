@@ -235,7 +235,7 @@
 
     <!-- info page -->
     <string name="info_badge">Current mode</string>
-    <string name="info_section_perm">Permissions</string>
+    <string name="info_section_perm">Capabilities</string>
     <string name="info_section_feature">Features</string>
     <string name="info_section_about">About</string>
 
@@ -251,13 +251,14 @@
     <string name="row_root_denied">Not granted</string>
     <string name="row_root_timeout">No response</string>
     <string name="row_root_unknown">Undetected</string>
-    <string name="row_lsposed">LSPosed</string>
+    <string name="row_lsposed">Xposed</string>
     <string name="row_lsposed_on">Ready</string>
     <string name="row_lsposed_off">Not ready</string>
-    <string name="row_lsposed_detail">%1$s API %2$d · scope: %3$d</string>
+    <string name="row_lsposed_detail">Xposed API %1$d · scope: %2$d</string>
+    <string name="row_xposed_ready_scoped">Ready · %1$d scoped</string>
     <string name="scope_request_action">Request scope for installed apps</string>
     <string name="scope_restart_action">Restart scoped apps</string>
-    <string name="scope_service_unbound">LSPosed service not connected</string>
+    <string name="scope_service_unbound">Xposed service not connected</string>
     <string name="scope_all_scoped">All installed target apps are already scoped</string>
     <string name="scope_request_ok">Requested scope for %1$d app(s)</string>
     <string name="scope_request_failed">Scope request failed: %1$s</string>
@@ -292,6 +293,8 @@
     <string name="export_subject">TOTPull export (%1$d entries)</string>
     <string name="export_empty">Nothing to export</string>
     <string name="export_failed">Export failed</string>
+    <string name="export_failed_detail">Export failed: %1$s</string>
+    <string name="list_separator">,\u0020</string>
     <string name="deeplink_shared">Migration links generated. Tap one on a device with this app installed to import</string>
     <string name="deeplink_pick_title">Choose an authenticator to import</string>
     <string name="deeplink_batch_title">Choose batches to send</string>
@@ -419,6 +422,29 @@
     <!-- navigation & settings -->
     <string name="nav_settings">Settings</string>
     <string name="settings_appearance">Appearance</string>
+    <string name="settings_appearance_language">Appearance &amp; language</string>
+    <string name="settings_group_preferences">Preferences</string>
+    <string name="settings_group_capabilities">Capabilities</string>
+    <string name="settings_privacy_on_count">%1$d on</string>
+    <string name="settings_privacy_none">Off</string>
+    <string name="settings_entries_count">%1$d entries</string>
+    <string name="settings_entries_count_one">1 entry</string>
+    <string name="settings_dynamic_color_hint">Use wallpaper colors on Android 12 and later.</string>
+    <string name="settings_amoled_hint">Use a pure black page background in dark mode.</string>
+    <string name="settings_secure_screen_hint">Hide this app from screenshots, recents, and screen recording.</string>
+    <string name="settings_hide_codes_hint">Codes stay masked until you tap a card.</string>
+    <string name="settings_next_code_hint">Show the upcoming code under the current one.</string>
+    <string name="settings_haptic_hint">Vibrate when copying, toggling, or switching tabs.</string>
+    <string name="settings_fast_path_hint">With root, copy a module snapshot without waking the source app.</string>
+    <string name="settings_xposed_status">Framework status</string>
+    <string name="settings_xposed_api">API %1$d</string>
+    <string name="settings_xposed_scope_count">%1$d / %2$d installed apps scoped</string>
+    <string name="settings_supported_scope">Supported apps &amp; scope</string>
+    <string name="settings_badge_scoped">Scoped</string>
+    <string name="settings_badge_not_scoped">Not scoped</string>
+    <string name="settings_badge_supports_root">Supports Root</string>
+    <string name="settings_actions">Actions</string>
+    <string name="settings_danger">Danger zone</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_light">Light</string>
@@ -449,7 +475,7 @@
     <string name="tool_deduplicate">Find &amp; remove duplicates</string>
     <string name="tool_manage_folders">Manage folders</string>
     <string name="hot_reload">Hot reload</string>
-    <string name="hot_reload_hint">Re-check root, LSPosed scope, vault, and module caches without restarting.</string>
+    <string name="hot_reload_hint">Re-check root, Xposed scope, vault, and module caches without restarting.</string>
     <string name="hot_reload_done">Hot reload complete</string>
     <string name="hot_reload_done_detail">Hot reload complete — %1$d of %2$d scoped apps reloaded without restart</string>
     <string name="dedup_none">No duplicate entries found</string>
@@ -473,8 +499,8 @@
     <string name="app_not_installed">Not installed</string>
     <string name="app_requires_xposed">Requires Xposed</string>
     <string name="app_requires_xposed_or_root">Requires Xposed or Root</string>
-    <string name="app_not_in_scope">Not enabled in LSPosed scope</string>
-    <string name="app_not_in_scope_or_root">Not in LSPosed scope (or grant Root)</string>
+    <string name="app_not_in_scope">Not enabled in Xposed scope</string>
+    <string name="app_not_in_scope_or_root">Not in Xposed scope (or grant Root)</string>
     <string name="folders_empty">No folders yet</string>
     <string name="folder_new">New folder</string>
     <string name="folder_dissolve">Dissolve folder</string>
@@ -498,6 +524,8 @@
     <string name="overlay_title_restricted">TOTPull · Jump restricted</string>
     <string name="overlay_title_error">TOTPull · Read failed</string>
     <string name="overlay_msg_reading">Reading codes from %1$s…</string>
+    <string name="overlay_msg_waiting">Unlock the app to continue importing…</string>
+    <string name="overlay_msg_error">Read failed. Try again in a moment.</string>
     <string name="overlay_msg_success">Read %1$d code(s). Returning to TOTPull…</string>
     <string name="overlay_msg_success_manual">Read %1$d code(s). Auto-jump is restricted by the system; exiting this app to return to TOTPull.</string>
     <string name="overlay_btn_retry">Retry</string>

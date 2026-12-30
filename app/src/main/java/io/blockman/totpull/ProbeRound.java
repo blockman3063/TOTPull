@@ -27,6 +27,7 @@ public final class ProbeRound {
     private static final String KEY_PACKAGE = "package";
     private static final String KEY_SINCE = "since";
     private static final String KEY_HEARTBEAT = "heartbeat";
+    static final String KEY_LOCALE = "locale";
 
     /** How long an opened round may still be answered. Heartbeats extend this window. */
     public static final long TTL_MS = 180_000L;
@@ -91,20 +92,52 @@ public final class ProbeRound {
      * {@code pendingSince}, and {@link #openSince} share one id.
      */
     public static void arm(XposedService service, String packageName, long since) {
+        arm(service, packageName, since, null);
+    }
+
+    /**
+     * Publishes the round and optionally syncs TOTPull's per-app locale tag ({@code ""},
+     * {@code "en"}, {@code "zh-CN"}) in the same remote preferences transaction.
+     */
+    public static void arm(
+            XposedService service, String packageName, long since, String localeTag) {
         if (service == null) {
             return;
         }
         long stamp = since > 0L ? since : System.currentTimeMillis();
         try {
-            boolean written = service.getRemotePreferences(GROUP).edit()
+            SharedPreferences.Editor editor = service.getRemotePreferences(GROUP).edit()
                     .putString(KEY_PACKAGE, packageName)
                     .putLong(KEY_SINCE, stamp)
-                    .putLong(KEY_HEARTBEAT, stamp)
-                    .commit();
+                    .putLong(KEY_HEARTBEAT, stamp);
+            if (localeTag != null) {
+                editor.putString(KEY_LOCALE, normalizeLocaleTag(localeTag));
+            }
+            boolean written = editor.commit();
             Log.i(TAG, "armed=" + written + " for " + packageName + " since=" + stamp);
         } catch (Throwable t) {
             Log.w(TAG, "arm failed", t);
         }
+    }
+
+    /** Publishes TOTPull's per-app language override so scoped-app overlays match immediately. */
+    public static void syncLocale(XposedService service, String localeTag) {
+        if (service == null) {
+            return;
+        }
+        try {
+            String normalized = normalizeLocaleTag(localeTag);
+            boolean written = service.getRemotePreferences(GROUP).edit()
+                    .putString(KEY_LOCALE, normalized)
+                    .commit();
+            Log.i(TAG, "synced locale=" + normalized + " written=" + written);
+        } catch (Throwable t) {
+            Log.w(TAG, "syncLocale failed", t);
+        }
+    }
+
+    static String normalizeLocaleTag(String tag) {
+        return tag == null ? "" : tag.trim();
     }
 
     public static void disarm(XposedService service) {
@@ -195,6 +228,18 @@ public final class ProbeRound {
                     System.currentTimeMillis()) ? since : 0L;
         } catch (Throwable t) {
             return 0L;
+        }
+    }
+
+    /** Per-app locale tag persisted by TOTPull ("" = follow system, "en", "zh-CN"). */
+    static String localeTag(SharedPreferences remote) {
+        if (remote == null) {
+            return "";
+        }
+        try {
+            return normalizeLocaleTag(remote.getString(KEY_LOCALE, ""));
+        } catch (Throwable t) {
+            return "";
         }
     }
 }

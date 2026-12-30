@@ -25,8 +25,10 @@ public final class LocaleHelper {
     }
 
     public static void set(Context context, String tag) {
+        String normalized = tag == null ? "" : tag.trim();
         context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE).edit()
-                .putString(KEY, tag).apply();
+                .putString(KEY, normalized).apply();
+        AppStrings.refresh();
     }
 
     public static Context wrap(Context base) {

@@ -1,5 +1,6 @@
 package io.blockman.totpull.ui
 
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -35,47 +38,83 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import io.blockman.totpull.Capabilities
 import io.blockman.totpull.HookStatus
 import io.blockman.totpull.LocaleHelper
 import io.blockman.totpull.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 private sealed class SettingsLocalConfirm {
     data object ClearVault : SettingsLocalConfirm()
     data class Deduplicate(val duplicateCount: Int) : SettingsLocalConfirm()
 }
 
+private enum class SettingsL2Page {
+    APPEARANCE,
+    PRIVACY,
+    XPOSED,
+    DATA
+}
+
+private const val SETTINGS_PUSH_STIFFNESS = 438.65f
+private const val SETTINGS_PUSH_SPEED = 9f
+private const val SETTINGS_COVERED_SLIDE = 0.18f
+
 /**
- * Pure Compose FlClash-style Settings & status page replacing the legacy XML InfoPage.
+ * Pure Compose FlClash-style Settings hub: a concise L1 overview plus prism_ui L2 subpages.
  */
 @Composable
 fun SettingsScreen(
     onOpenFolderManager: () -> Unit,
     scrollState: ScrollState = rememberScrollState(),
     onRequestClearVault: (() -> Unit)? = null,
-    onRequestDeduplicate: (() -> Unit)? = null
+    onRequestDeduplicate: (() -> Unit)? = null,
+    tabActive: Boolean = true,
+    overlayBlockingBack: Boolean = false,
+    onSubPageChanged: (Boolean) -> Unit = {}
 ) {
     val colors = FlTheme.colors
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val layoutDirection = LocalLayoutDirection.current
+    val ltr = layoutDirection == LayoutDirection.Ltr
+    val dir = if (ltr) 1f else -1f
 
     var localConfirm by remember { mutableStateOf<SettingsLocalConfirm?>(null) }
     var displayedLocalConfirm by remember { mutableStateOf<SettingsLocalConfirm?>(null) }
@@ -83,15 +122,13 @@ fun SettingsScreen(
         displayedLocalConfirm = localConfirm
     }
 
-    // Read infoVersion so capability updates trigger recomposition.
     val infoVersion = UiBridge.infoVersion.intValue
+    val dataVersion = UiBridge.dataVersion.intValue
     val setupDone = UiBridge.setupDone.value
 
     val hasRoot = remember(infoVersion) { Capabilities.hasRoot(context) }
     val rootState = remember(infoVersion) { Capabilities.cachedRootState(context) }
     val rootDecided = remember(infoVersion) { Capabilities.isRootDecided(context) }
-    // The live framework binding, not the remembered probe result: it has to agree with what
-    // the import sheet enables.
     val moduleOk = HookStatus.isActive()
     val scopedCount = remember(infoVersion) { HookStatus.getScopedPackages().size }
     val scopeActionBusy = UiBridge.scopeActionBusy.value
@@ -104,265 +141,388 @@ fun SettingsScreen(
     val hideCodes = UiBridge.hideCodes.value
     val nextCodePreview = UiBridge.nextCodePreview.value
     val hapticFeedback = UiBridge.hapticFeedback.value
+    val entryCount = remember(dataVersion) { UiBridge.host?.entries()?.size ?: 0 }
+    val extractTargets = remember(infoVersion) {
+        ExtractTargetInfo.sortForPicker(UiBridge.host?.extractTargets() ?: emptyList())
+    }
+    val installedTargetCount = remember(extractTargets) {
+        SettingsScopeStatus.installedCount(extractTargets)
+    }
+    val scopedInstalledCount = remember(extractTargets) {
+        SettingsScopeStatus.scopedInstalledCount(extractTargets)
+    }
 
-    Box(Modifier.fillMaxSize()) {
+    var activeSubPage by remember { mutableStateOf<SettingsL2Page?>(null) }
+    var displayedSubPage by remember { mutableStateOf<SettingsL2Page?>(null) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var navJob by remember { mutableStateOf<Job?>(null) }
+    var backCommitInFlight by remember { mutableStateOf(false) }
+    val appearanceScroll = rememberScrollState()
+    val privacyScroll = rememberScrollState()
+    val xposedScroll = rememberScrollState()
+    val dataScroll = rememberScrollState()
+
+    val onSubPageChangedState = rememberUpdatedState(onSubPageChanged)
+    val subPageOpen = displayedSubPage != null
+    SideEffect {
+        onSubPageChangedState.value(subPageOpen)
+    }
+
+    suspend fun animateProgress(to: Float, initialVelocity: Float) {
+        val from = progress
+        if (abs(from - to) < 0.0005f) {
+            progress = to
+            return
+        }
+        val motion = AnalyticalSpring(
+            stiffness = SETTINGS_PUSH_STIFFNESS,
+            dampingRatio = 1f,
+            from = from,
+            to = to,
+            initialVelocity = initialVelocity
+        )
+        var lastNanos = 0L
+        var elapsed = 0f
+        while (!motion.isDone(elapsed) && elapsed < 1.2f) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    elapsed += (now - lastNanos) / 1_000_000_000f
+                }
+                lastNanos = now
+                progress = motion.x(elapsed)
+            }
+        }
+        progress = to
+    }
+
+    fun settleClosed() {
+        activeSubPage = null
+        displayedSubPage = null
+        progress = 0f
+        backCommitInFlight = false
+    }
+
+    fun openSubPage(page: SettingsL2Page) {
+        if (activeSubPage == page && progress >= 0.999f) return
+        navJob?.cancel()
+        activeSubPage = page
+        displayedSubPage = page
+        progress = 0f
+        navJob = scope.launch {
+            animateProgress(1f, SETTINGS_PUSH_SPEED)
+        }
+    }
+
+    fun popSubPage() {
+        if (displayedSubPage == null) return
+        navJob?.cancel()
+        navJob = scope.launch {
+            val from = progress
+            animateProgress(0f, -SETTINGS_PUSH_SPEED * from)
+            settleClosed()
+        }
+    }
+
+    LaunchedEffect(tabActive) {
+        if (!tabActive) {
+            navJob?.cancel()
+            settleClosed()
+            localConfirm = null
+        }
+    }
+
+    PredictiveBackHandler(
+        enabled = tabActive &&
+            displayedSubPage != null &&
+            !overlayBlockingBack &&
+            localConfirm == null &&
+            !backCommitInFlight
+    ) { progressFlow ->
+        navJob?.cancel()
+        var committed = false
+        try {
+            progressFlow.collect { event ->
+                progress = (1f - event.progress).coerceIn(0f, 1f)
+            }
+            committed = true
+            backCommitInFlight = true
+            navJob = scope.launch {
+                try {
+                    val from = progress
+                    animateProgress(0f, -SETTINGS_PUSH_SPEED * from)
+                    settleClosed()
+                } finally {
+                    backCommitInFlight = false
+                }
+            }
+        } catch (_: CancellationException) {
+            if (!committed) {
+                withContext(NonCancellable) {
+                    animateProgress(1f, 0f)
+                }
+            }
+        }
+    }
+
+    val langTag = LocaleHelper.current(context)
+    val langLabel = when (langTag) {
+        "zh-CN" -> stringResource(R.string.language_zh)
+        "en" -> stringResource(R.string.language_en)
+        else -> stringResource(R.string.language_system)
+    }
+    val themeSummary = when (themeMode) {
+        AppPrefs.THEME_LIGHT -> stringResource(R.string.settings_theme_light)
+        AppPrefs.THEME_DARK -> stringResource(R.string.settings_theme_dark)
+        else -> stringResource(R.string.settings_theme_system)
+    }
+    val privacyOnCount = listOf(secureScreen, hideCodes, nextCodePreview, hapticFeedback).count { it }
+    val privacySummary = if (privacyOnCount == 0) {
+        stringResource(R.string.settings_privacy_none)
+    } else {
+        stringResource(R.string.settings_privacy_on_count, privacyOnCount)
+    }
+    val entriesSummary = if (entryCount == 1) {
+        stringResource(R.string.settings_entries_count_one)
+    } else {
+        stringResource(R.string.settings_entries_count, entryCount)
+    }
+    val xposedSummary = if (moduleOk) {
+        stringResource(R.string.row_xposed_ready_scoped, scopedCount)
+    } else {
+        stringResource(R.string.row_lsposed_off)
+    }
+
+    val rootDetecting = UiBridge.rootDetecting.value
+    val rootValueText: String
+    val rootValueColor: Color
+    when {
+        rootDetecting -> {
+            rootValueText = stringResource(R.string.cap_detecting)
+            rootValueColor = colors.onSurfaceSecondary
+        }
+        rootState == Capabilities.ROOT_GRANTED -> {
+            rootValueText = stringResource(R.string.row_root_granted)
+            rootValueColor = colors.success
+        }
+        rootState == Capabilities.ROOT_TIMEOUT -> {
+            rootValueText = stringResource(R.string.row_root_timeout)
+            rootValueColor = colors.danger
+        }
+        rootDecided -> {
+            rootValueText = stringResource(R.string.row_root_denied)
+            rootValueColor = colors.onSurfaceSecondary
+        }
+        else -> {
+            rootValueText = stringResource(R.string.row_root_unknown)
+            rootValueColor = colors.onSurfaceSecondary
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(colors.page)) {
+        val covered = progress.coerceIn(0f, 1f)
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    val p = covered
+                    translationX = -dir * SETTINGS_COVERED_SLIDE * size.width * p
+                    val scale = 1f - 0.04f * p
+                    scaleX = scale
+                    scaleY = scale
+                    transformOrigin = TransformOrigin.Center
+                }
                 .background(colors.page)
                 .verticalScroll(scrollState)
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp)
         ) {
-        // Page title
-        BasicText(
-            text = stringResource(R.string.nav_settings),
-            style = TextStyle(
-                color = colors.onSurface,
-                fontSize = 27.sp,
-                lineHeight = 34.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.sp
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 12.dp, bottom = 14.dp, start = 4.dp)
-        )
-
-        // 1. Status Card (6 modes matching InfoPage.java)
-        StatusModeCard(
-            hasRoot = hasRoot,
-            rootState = rootState,
-            rootDecided = rootDecided,
-            moduleOk = moduleOk,
-            setupDone = setupDone,
-            onSetupStart = { UiBridge.host?.onSetupStart() }
-        )
-
-        Spacer(Modifier.height(18.dp))
-
-        // 2. Appearance
-        FlSectionGroup(title = stringResource(R.string.settings_appearance)) {
-            ThemeModeRow(
-                selectedMode = themeMode,
-                onSelectMode = { mode -> UiBridge.host?.onThemeModeChanged(mode) }
+            BasicText(
+                text = stringResource(R.string.nav_settings),
+                style = TextStyle(
+                    color = colors.onSurface,
+                    fontSize = 27.sp,
+                    lineHeight = 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 12.dp, bottom = 14.dp, start = 4.dp)
             )
-            if (AppPrefs.supportsDynamicColor()) {
+
+            StatusModeCard(
+                hasRoot = hasRoot,
+                rootState = rootState,
+                rootDecided = rootDecided,
+                moduleOk = moduleOk,
+                setupDone = setupDone,
+                onSetupStart = { UiBridge.host?.onSetupStart() }
+            )
+
+            Spacer(Modifier.height(18.dp))
+
+            FlSectionGroup(title = stringResource(R.string.settings_group_preferences)) {
+                SettingsClickableRow(
+                    title = stringResource(R.string.settings_appearance_language),
+                    value = themeSummary,
+                    onClick = { openSubPage(SettingsL2Page.APPEARANCE) }
+                )
                 FlSectionDivider()
-                SettingsSwitchRow(
-                    title = stringResource(R.string.settings_dynamic_color),
-                    checked = dynamicColor,
-                    onCheckedChange = { UiBridge.host?.onDynamicColorChanged(it) }
+                SettingsClickableRow(
+                    title = stringResource(R.string.settings_privacy),
+                    value = privacySummary,
+                    onClick = { openSubPage(SettingsL2Page.PRIVACY) }
                 )
             }
-            FlSectionDivider()
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings_amoled_dark),
-                checked = amoledDark,
-                onCheckedChange = { UiBridge.host?.onAmoledDarkChanged(it) }
-            )
-            FlSectionDivider()
-            val langTag = LocaleHelper.current(context)
-            val langLabel = when (langTag) {
-                "zh-CN" -> stringResource(R.string.language_zh)
-                "en" -> stringResource(R.string.language_en)
-                else -> stringResource(R.string.language_system)
+
+            Spacer(Modifier.height(18.dp))
+
+            FlSectionGroup(title = stringResource(R.string.settings_group_capabilities)) {
+                SettingsValueRow(
+                    iconRes = R.drawable.ic_root_hash,
+                    title = stringResource(R.string.row_root),
+                    value = rootValueText,
+                    valueColor = rootValueColor,
+                    iconTint = if (hasRoot) colors.success else colors.onSurfaceTertiary.copy(alpha = 0.35f),
+                    onClickLabel = stringResource(R.string.cap_detect),
+                    onClick = { if (!rootDetecting) UiBridge.host?.onRedetectRoot() }
+                )
+                FlSectionDivider()
+                SettingsClickableRow(
+                    iconRes = R.drawable.ic_lsposed,
+                    title = stringResource(R.string.row_lsposed),
+                    value = xposedSummary,
+                    valueColor = if (moduleOk) colors.success else colors.onSurfaceSecondary,
+                    iconTint = if (moduleOk) colors.success else colors.onSurfaceTertiary.copy(alpha = 0.35f),
+                    onClick = { openSubPage(SettingsL2Page.XPOSED) }
+                )
             }
-            SettingsClickableRow(
-                title = stringResource(R.string.language),
-                value = langLabel,
-                onClick = { UiBridge.host?.onPickLanguage() }
-            )
-        }
 
-        Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(18.dp))
 
-        // 3. Privacy & display
-        FlSectionGroup(title = stringResource(R.string.settings_privacy)) {
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings_secure_screen),
-                checked = secureScreen,
-                onCheckedChange = { UiBridge.host?.onSecureScreenChanged(it) }
-            )
-            FlSectionDivider()
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings_hide_codes),
-                checked = hideCodes,
-                onCheckedChange = { UiBridge.host?.onHideCodesChanged(it) }
-            )
-            FlSectionDivider()
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings_next_code),
-                checked = nextCodePreview,
-                onCheckedChange = { UiBridge.host?.onNextCodePreviewChanged(it) }
-            )
-            FlSectionDivider()
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings_haptic),
-                checked = hapticFeedback,
-                onCheckedChange = { UiBridge.host?.onHapticFeedbackChanged(it) }
-            )
-        }
-
-        Spacer(Modifier.height(18.dp))
-
-        // 4. Permissions (tap the Root row to re-detect)
-        FlSectionGroup(title = stringResource(R.string.info_section_perm)) {
-            val rootDetecting = UiBridge.rootDetecting.value
-            val rootValueText: String
-            val rootValueColor: Color
-            when {
-                rootDetecting -> {
-                    rootValueText = stringResource(R.string.cap_detecting)
-                    rootValueColor = colors.onSurfaceSecondary
-                }
-                rootState == Capabilities.ROOT_GRANTED -> {
-                    rootValueText = stringResource(R.string.row_root_granted)
-                    rootValueColor = colors.success
-                }
-                rootState == Capabilities.ROOT_TIMEOUT -> {
-                    rootValueText = stringResource(R.string.row_root_timeout)
-                    rootValueColor = colors.danger
-                }
-                rootDecided -> {
-                    rootValueText = stringResource(R.string.row_root_denied)
-                    rootValueColor = colors.onSurfaceSecondary
-                }
-                else -> {
-                    rootValueText = stringResource(R.string.row_root_unknown)
-                    rootValueColor = colors.onSurfaceSecondary
-                }
+            FlSectionGroup(title = stringResource(R.string.settings_data_backup)) {
+                SettingsClickableRow(
+                    title = stringResource(R.string.settings_data_backup),
+                    value = entriesSummary,
+                    onClick = { openSubPage(SettingsL2Page.DATA) }
+                )
             }
-            SettingsValueRow(
-                iconRes = R.drawable.ic_root_hash,
-                title = stringResource(R.string.row_root),
-                value = rootValueText,
-                valueColor = rootValueColor,
-                iconTint = if (hasRoot) colors.success else colors.onSurfaceTertiary.copy(alpha = 0.35f),
-                onClickLabel = stringResource(R.string.cap_detect),
-                onClick = { if (!rootDetecting) UiBridge.host?.onRedetectRoot() }
-            )
-            FlSectionDivider()
-            SettingsValueRow(
-                iconRes = R.drawable.ic_lsposed,
-                title = stringResource(R.string.row_lsposed),
-                value = if (moduleOk) {
-                    stringResource(
-                        R.string.row_lsposed_detail,
-                        HookStatus.FRAMEWORK, HookStatus.API, scopedCount
-                    )
-                } else {
-                    stringResource(R.string.row_lsposed_off)
-                },
-                valueColor = if (moduleOk) colors.success else colors.onSurfaceSecondary,
-                iconTint = if (moduleOk) colors.success else colors.onSurfaceTertiary.copy(alpha = 0.35f)
-            )
-            FlSectionDivider()
-            SettingsClickableRow(
-                iconRes = R.drawable.ic_lsposed,
-                title = stringResource(R.string.scope_request_action),
-                enabled = moduleOk && !scopeActionBusy,
-                onClick = { UiBridge.host?.onRequestModuleScope() }
-            )
-            FlSectionDivider()
-            SettingsClickableRow(
-                iconRes = R.drawable.ic_root_hash,
-                title = stringResource(R.string.scope_restart_action),
-                enabled = hasRoot && moduleOk && !scopeActionBusy,
-                onClick = { UiBridge.host?.onRestartScopedApps() }
-            )
-            FlSectionDivider()
-            SettingsSwitchRow(
-                title = stringResource(R.string.row_fast),
-                checked = fastPath && hasRoot,
-                enabled = hasRoot,
-                onCheckedChange = { enabled ->
-                    fastPath = enabled
-                    UiBridge.host?.onFastPathChanged(enabled)
-                }
-            )
-            FlSectionDivider()
-            SettingsClickableRow(
-                iconRes = R.drawable.ic_tools,
-                title = stringResource(R.string.hot_reload),
-                onClick = { UiBridge.host?.onHotReload() }
+
+            Spacer(Modifier.height(18.dp))
+
+            FlSectionGroup(title = stringResource(R.string.info_section_about)) {
+                val version = remember { UiBridge.host?.appVersionName() ?: "1.0" }
+                SettingsValueRow(
+                    title = stringResource(R.string.row_version),
+                    value = version,
+                    valueColor = colors.onSurfaceSecondary
+                )
+            }
+
+            Spacer(Modifier.height(116.dp))
+            Spacer(Modifier.navigationBarsPadding())
+        }
+
+        if (covered > 0.002f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.10f * covered))
             )
         }
 
-        Spacer(Modifier.height(18.dp))
-
-        // 5. Data & backup
-        FlSectionGroup(title = stringResource(R.string.settings_data_backup)) {
-            SettingsClickableRow(
-                iconRes = R.drawable.ic_export,
-                title = stringResource(R.string.row_export),
-                onClick = { UiBridge.host?.onExportAll() }
-            )
-            FlSectionDivider()
-            SettingsClickableRow(
-                iconRes = R.drawable.ic_tools,
-                title = stringResource(R.string.tool_deduplicate),
-                onClick = {
-                    if (onRequestDeduplicate != null) {
-                        onRequestDeduplicate()
-                    } else {
-                        val dups = CodesOrder.findDuplicateIds(UiBridge.host?.entries() ?: emptyList())
-                        if (dups.isEmpty()) {
-                            UiBridge.host?.onDeduplicateVault()
-                        } else {
-                            localConfirm = SettingsLocalConfirm.Deduplicate(dups.size)
-                        }
+        val page = displayedSubPage
+        if (page != null) {
+            val pageScroll = when (page) {
+                SettingsL2Page.APPEARANCE -> appearanceScroll
+                SettingsL2Page.PRIVACY -> privacyScroll
+                SettingsL2Page.XPOSED -> xposedScroll
+                SettingsL2Page.DATA -> dataScroll
+            }
+            val pageTitle = when (page) {
+                SettingsL2Page.APPEARANCE -> stringResource(R.string.settings_appearance_language)
+                SettingsL2Page.PRIVACY -> stringResource(R.string.settings_privacy)
+                SettingsL2Page.XPOSED -> stringResource(R.string.row_lsposed)
+                SettingsL2Page.DATA -> stringResource(R.string.settings_data_backup)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(1f)
+                    .graphicsLayer {
+                        translationX = dir * size.width * (1f - covered)
                     }
-                }
-            )
-            FlSectionDivider()
-            SettingsClickableRow(
-                iconRes = R.drawable.ic_folder,
-                title = stringResource(R.string.tool_manage_folders),
-                onClick = onOpenFolderManager
-            )
-            FlSectionDivider()
-            SettingsClickableRow(
-                iconRes = R.drawable.ic_delete,
-                title = stringResource(R.string.row_clear_vault),
-                titleColor = colors.danger,
-                iconTint = colors.danger,
-                onClick = {
-                    if (onRequestClearVault != null) {
-                        onRequestClearVault()
-                    } else {
-                        localConfirm = SettingsLocalConfirm.ClearVault
+                    .background(colors.page)
+            ) {
+                SettingsL2Header(
+                    title = pageTitle,
+                    onBack = { popSubPage() }
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(pageScroll)
+                        .padding(horizontal = 16.dp)
+                ) {
+                    when (page) {
+                        SettingsL2Page.APPEARANCE -> AppearanceL2(
+                            themeMode = themeMode,
+                            dynamicColor = dynamicColor,
+                            amoledDark = amoledDark,
+                            langLabel = langLabel
+                        )
+                        SettingsL2Page.PRIVACY -> PrivacyL2(
+                            secureScreen = secureScreen,
+                            hideCodes = hideCodes,
+                            nextCodePreview = nextCodePreview,
+                            hapticFeedback = hapticFeedback
+                        )
+                        SettingsL2Page.XPOSED -> XposedL2(
+                            moduleOk = moduleOk,
+                            apiLevel = HookStatus.API,
+                            scopedCount = scopedCount,
+                            scopedInstalledCount = scopedInstalledCount,
+                            installedTargetCount = installedTargetCount,
+                            hasRoot = hasRoot,
+                            scopeActionBusy = scopeActionBusy,
+                            fastPath = fastPath,
+                            onFastPathChange = { enabled ->
+                                fastPath = enabled
+                                UiBridge.host?.onFastPathChanged(enabled)
+                            },
+                            targets = extractTargets
+                        )
+                        SettingsL2Page.DATA -> DataBackupL2(
+                            onOpenFolderManager = onOpenFolderManager,
+                            onRequestDeduplicate = {
+                                if (onRequestDeduplicate != null) {
+                                    onRequestDeduplicate()
+                                } else {
+                                    val dups = CodesOrder.findDuplicateIds(
+                                        UiBridge.host?.entries() ?: emptyList()
+                                    )
+                                    if (dups.isEmpty()) {
+                                        UiBridge.host?.onDeduplicateVault()
+                                    } else {
+                                        localConfirm = SettingsLocalConfirm.Deduplicate(dups.size)
+                                    }
+                                }
+                            },
+                            onRequestClearVault = {
+                                if (onRequestClearVault != null) {
+                                    onRequestClearVault()
+                                } else {
+                                    localConfirm = SettingsLocalConfirm.ClearVault
+                                }
+                            }
+                        )
                     }
+                    Spacer(Modifier.height(28.dp))
+                    Spacer(Modifier.navigationBarsPadding())
                 }
-            )
-        }
-
-        Spacer(Modifier.height(18.dp))
-
-        // 6. About
-        FlSectionGroup(title = stringResource(R.string.info_section_about)) {
-            val version = remember { UiBridge.host?.appVersionName() ?: "1.0" }
-            val targets = remember(infoVersion) {
-                (UiBridge.host?.supportedAppLabels() ?: emptyList()).joinToString(" · ")
             }
-            SettingsValueRow(
-                title = stringResource(R.string.row_version),
-                value = version,
-                valueColor = colors.onSurfaceSecondary
-            )
-            FlSectionDivider()
-            SettingsStackedRow(
-                title = stringResource(R.string.row_target),
-                value = targets
-            )
         }
 
-        // Scroll clearance for floating FlFloatingDock
-        Spacer(Modifier.height(116.dp))
-        Spacer(Modifier.navigationBarsPadding())
-    }
-
-        // Fallback local FlAlertDialog when SettingsScreen is hosted standalone outside MainScreen
         if (onRequestClearVault == null || onRequestDeduplicate == null) {
             val titleText: String
             val messageText: String?
@@ -409,6 +569,390 @@ fun SettingsScreen(
                 onDismiss = { localConfirm = null }
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsL2Header(
+    title: String,
+    onBack: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val backDesc = stringResource(R.string.import_back)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .flElasticPress()
+                .clip(CircleShape)
+                .background(colors.card)
+                .flPressSurface(shape = CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onBack
+                )
+                .semantics { contentDescription = backDesc },
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.onSurface),
+                modifier = Modifier
+                    .size(22.dp)
+                    .graphicsLayer { rotationZ = 180f }
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        BasicText(
+            text = title,
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 22.sp,
+                lineHeight = 28.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.sp
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun AppearanceL2(
+    themeMode: String,
+    dynamicColor: Boolean,
+    amoledDark: Boolean,
+    langLabel: String
+) {
+    FlSectionGroup {
+        ThemeModeRow(
+            selectedMode = themeMode,
+            onSelectMode = { mode -> UiBridge.host?.onThemeModeChanged(mode) }
+        )
+        if (AppPrefs.supportsDynamicColor()) {
+            FlSectionDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_dynamic_color),
+                subtitle = stringResource(R.string.settings_dynamic_color_hint),
+                checked = dynamicColor,
+                onCheckedChange = { UiBridge.host?.onDynamicColorChanged(it) }
+            )
+        }
+        FlSectionDivider()
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings_amoled_dark),
+            subtitle = stringResource(R.string.settings_amoled_hint),
+            checked = amoledDark,
+            onCheckedChange = { UiBridge.host?.onAmoledDarkChanged(it) }
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            title = stringResource(R.string.language),
+            value = langLabel,
+            onClick = { UiBridge.host?.onPickLanguage() }
+        )
+    }
+}
+
+@Composable
+private fun PrivacyL2(
+    secureScreen: Boolean,
+    hideCodes: Boolean,
+    nextCodePreview: Boolean,
+    hapticFeedback: Boolean
+) {
+    FlSectionGroup {
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings_secure_screen),
+            subtitle = stringResource(R.string.settings_secure_screen_hint),
+            checked = secureScreen,
+            onCheckedChange = { UiBridge.host?.onSecureScreenChanged(it) }
+        )
+        FlSectionDivider()
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings_hide_codes),
+            subtitle = stringResource(R.string.settings_hide_codes_hint),
+            checked = hideCodes,
+            onCheckedChange = { UiBridge.host?.onHideCodesChanged(it) }
+        )
+        FlSectionDivider()
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings_next_code),
+            subtitle = stringResource(R.string.settings_next_code_hint),
+            checked = nextCodePreview,
+            onCheckedChange = { UiBridge.host?.onNextCodePreviewChanged(it) }
+        )
+        FlSectionDivider()
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings_haptic),
+            subtitle = stringResource(R.string.settings_haptic_hint),
+            checked = hapticFeedback,
+            onCheckedChange = { UiBridge.host?.onHapticFeedbackChanged(it) }
+        )
+    }
+}
+
+@Composable
+private fun XposedL2(
+    moduleOk: Boolean,
+    apiLevel: Int,
+    scopedCount: Int,
+    scopedInstalledCount: Int,
+    installedTargetCount: Int,
+    hasRoot: Boolean,
+    scopeActionBusy: Boolean,
+    fastPath: Boolean,
+    onFastPathChange: (Boolean) -> Unit,
+    targets: List<ExtractTargetInfo>
+) {
+    val colors = FlTheme.colors
+    val statusTitle = if (moduleOk) {
+        stringResource(R.string.row_lsposed_on)
+    } else {
+        stringResource(R.string.row_lsposed_off)
+    }
+    val statusDetail = if (moduleOk) {
+        stringResource(R.string.row_lsposed_detail, apiLevel, scopedCount)
+    } else {
+        stringResource(R.string.scope_service_unbound)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(FlCorners.Section))
+            .background(if (moduleOk) colors.successContainer else colors.warningContainer)
+            .padding(horizontal = 20.dp, vertical = 16.dp)
+    ) {
+        BasicText(
+            text = stringResource(R.string.settings_xposed_status),
+            style = TextStyle(
+                color = (if (moduleOk) colors.success else colors.warning).copy(alpha = 0.85f),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            text = statusTitle,
+            style = TextStyle(
+                color = if (moduleOk) colors.success else colors.warning,
+                fontSize = 22.sp,
+                lineHeight = 28.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(6.dp))
+        BasicText(
+            text = statusDetail,
+            style = TextStyle(
+                color = colors.onSurfaceSecondary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            text = stringResource(
+                R.string.settings_xposed_scope_count,
+                scopedInstalledCount,
+                installedTargetCount
+            ),
+            style = TextStyle(
+                color = colors.onSurfaceSecondary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            )
+        )
+    }
+
+    Spacer(Modifier.height(18.dp))
+
+    FlSectionGroup(title = stringResource(R.string.settings_actions)) {
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_lsposed,
+            title = stringResource(R.string.scope_request_action),
+            enabled = moduleOk && !scopeActionBusy,
+            onClick = { UiBridge.host?.onRequestModuleScope() }
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_root_hash,
+            title = stringResource(R.string.scope_restart_action),
+            enabled = hasRoot && moduleOk && !scopeActionBusy,
+            onClick = { UiBridge.host?.onRestartScopedApps() }
+        )
+        FlSectionDivider()
+        SettingsSwitchRow(
+            title = stringResource(R.string.row_fast),
+            subtitle = stringResource(R.string.settings_fast_path_hint),
+            checked = fastPath && hasRoot,
+            enabled = hasRoot,
+            onCheckedChange = onFastPathChange
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_tools,
+            title = stringResource(R.string.hot_reload),
+            subtitle = stringResource(R.string.hot_reload_hint),
+            onClick = { UiBridge.host?.onHotReload() }
+        )
+    }
+
+    Spacer(Modifier.height(18.dp))
+
+    FlSectionGroup(title = stringResource(R.string.settings_supported_scope)) {
+        targets.forEachIndexed { index, target ->
+            if (index > 0) {
+                FlSectionDivider()
+            }
+            SettingsTargetScopeRow(target = target)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsTargetScopeRow(target: ExtractTargetInfo) {
+    val colors = FlTheme.colors
+    val badges = SettingsScopeStatus.badges(target)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        BasicText(
+            text = target.label,
+            style = TextStyle(
+                color = if (target.installed) colors.onSurface else colors.onSurfaceTertiary,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(2.dp))
+        BasicText(
+            text = target.packageName,
+            style = TextStyle(
+                color = colors.onSurfaceTertiary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = 0.sp
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            badges.forEach { badge ->
+                SettingsScopePill(badge = badge)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScopePill(badge: SettingsScopeBadge) {
+    val colors = FlTheme.colors
+    val label: String
+    val bg: Color
+    val fg: Color
+    when (badge) {
+        SettingsScopeBadge.SCOPED -> {
+            label = stringResource(R.string.settings_badge_scoped)
+            bg = colors.successContainer
+            fg = colors.success
+        }
+        SettingsScopeBadge.NOT_SCOPED -> {
+            label = stringResource(R.string.settings_badge_not_scoped)
+            bg = colors.warningContainer
+            fg = colors.warning
+        }
+        SettingsScopeBadge.SUPPORTS_ROOT -> {
+            label = stringResource(R.string.settings_badge_supports_root)
+            bg = colors.primaryContainer
+            fg = colors.primary
+        }
+        SettingsScopeBadge.NOT_INSTALLED -> {
+            label = stringResource(R.string.app_not_installed)
+            bg = colors.block
+            fg = colors.onSurfaceTertiary
+        }
+    }
+    BasicText(
+        text = label,
+        style = TextStyle(
+            color = fg,
+            fontSize = 11.5.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.sp
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(FlCorners.Pill))
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        maxLines = 1
+    )
+}
+
+@Composable
+private fun DataBackupL2(
+    onOpenFolderManager: () -> Unit,
+    onRequestDeduplicate: () -> Unit,
+    onRequestClearVault: () -> Unit
+) {
+    val colors = FlTheme.colors
+    FlSectionGroup {
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_export,
+            title = stringResource(R.string.row_export),
+            onClick = { UiBridge.host?.onExportAll() }
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_tools,
+            title = stringResource(R.string.tool_deduplicate),
+            onClick = onRequestDeduplicate
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_folder,
+            title = stringResource(R.string.tool_manage_folders),
+            onClick = onOpenFolderManager
+        )
+    }
+    Spacer(Modifier.height(18.dp))
+    FlSectionGroup(title = stringResource(R.string.settings_danger)) {
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_delete,
+            title = stringResource(R.string.row_clear_vault),
+            titleColor = colors.danger,
+            iconTint = colors.danger,
+            onClick = onRequestClearVault
+        )
     }
 }
 
@@ -640,6 +1184,7 @@ private fun SettingsSwitchRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null,
     enabled: Boolean = true
 ) {
     val colors = FlTheme.colors
@@ -674,19 +1219,33 @@ private fun SettingsSwitchRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        BasicText(
-            text = title,
-            style = TextStyle(
-                color = if (enabled) colors.onSurface else colors.onSurfaceTertiary,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.sp
-            ),
-            modifier = Modifier.weight(1f),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            BasicText(
+                text = title,
+                style = TextStyle(
+                    color = if (enabled) colors.onSurface else colors.onSurfaceTertiary,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrEmpty()) {
+                Spacer(Modifier.height(3.dp))
+                BasicText(
+                    text = subtitle,
+                    style = TextStyle(
+                        color = colors.onSurfaceSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = 0.sp
+                    )
+                )
+            }
+        }
         Spacer(Modifier.width(12.dp))
         FlSwitch(
             checked = checked,
@@ -773,6 +1332,8 @@ private fun SettingsClickableRow(
     title: String,
     onClick: () -> Unit,
     value: String? = null,
+    valueColor: Color? = null,
+    subtitle: String? = null,
     @DrawableRes iconRes: Int? = null,
     titleColor: Color? = null,
     iconTint: Color? = null,
@@ -822,25 +1383,39 @@ private fun SettingsClickableRow(
             )
             Spacer(Modifier.width(12.dp))
         }
-        BasicText(
-            text = title,
-            style = TextStyle(
-                color = titleColor ?: colors.onSurface,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.sp
-            ),
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            BasicText(
+                text = title,
+                style = TextStyle(
+                    color = titleColor ?: colors.onSurface,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrEmpty()) {
+                Spacer(Modifier.height(3.dp))
+                BasicText(
+                    text = subtitle,
+                    style = TextStyle(
+                        color = colors.onSurfaceSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = 0.sp
+                    )
+                )
+            }
+        }
         if (!value.isNullOrEmpty()) {
             Spacer(Modifier.width(8.dp))
             BasicText(
                 text = value,
                 style = TextStyle(
-                    color = colors.onSurfaceSecondary,
+                    color = valueColor ?: colors.onSurfaceSecondary,
                     fontSize = 14.sp,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.Normal,
@@ -857,42 +1432,5 @@ private fun SettingsClickableRow(
             colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
             modifier = Modifier.size(18.dp)
         )
-    }
-}
-
-@Composable
-private fun SettingsStackedRow(
-    title: String,
-    value: String
-) {
-    val colors = FlTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 13.dp)
-    ) {
-        BasicText(
-            text = title,
-            style = TextStyle(
-                color = colors.onSurface,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.sp
-            )
-        )
-        if (value.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            BasicText(
-                text = value,
-                style = TextStyle(
-                    color = colors.onSurfaceSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    fontWeight = FontWeight.Normal,
-                    letterSpacing = 0.sp
-                )
-            )
-        }
     }
 }

@@ -25,6 +25,23 @@ enum class ExtractBlock(@param:StringRes @get:StringRes val hintRes: Int) {
 }
 
 /**
+ * Picker category, declared in display priority order.
+ *
+ * Within an availability tier, apps are grouped as [NON_OTP_MANAGER], then
+ * [LIMITED_EXPORT], then [EXPORTABLE], and alphabetically inside each group.
+ */
+enum class ExtractTargetCategory {
+    /** Apps that are not OTP managers, such as Steam and Riot Mobile. */
+    NON_OTP_MANAGER,
+
+    /** Proprietary or limited-export authenticators. */
+    LIMITED_EXPORT,
+
+    /** Authenticators with native export capability; default for unknown packages. */
+    EXPORTABLE
+}
+
+/**
  * Metadata about an app TOTPull can extract codes from, for UI pickers.
  *
  * [xposedAvailable] is about this very app being in the module's scope, while
@@ -37,7 +54,8 @@ data class ExtractTargetInfo @JvmOverloads constructor(
     val supportsRoot: Boolean,
     val xposedAvailable: Boolean = false,
     val rootAvailable: Boolean = false,
-    val xposedServiceActive: Boolean = false
+    val xposedServiceActive: Boolean = false,
+    val category: ExtractTargetCategory = ExtractTargetCategory.EXPORTABLE
 ) {
     /** True when the app is present and at least one extraction transport is usable. */
     val canExtract: Boolean
@@ -56,9 +74,11 @@ data class ExtractTargetInfo @JvmOverloads constructor(
 
     companion object {
         /**
-         * Picker order: extractable apps first, then installed-but-blocked, then missing.
-         * Within each tier, labels sort alphabetically (case-insensitive); equal labels keep
-         * the original relative order.
+         * Picker order:
+         * 1. Availability tier: extractable apps first, then installed-but-blocked, then missing.
+         * 2. [ExtractTargetCategory] in declaration order.
+         * 3. Case-insensitive alphabetical order by label, preserving original relative
+         *    order when labels match.
          */
         @JvmStatic
         fun sortForPicker(targets: List<ExtractTargetInfo>): List<ExtractTargetInfo> {
@@ -69,7 +89,9 @@ data class ExtractTargetInfo @JvmOverloads constructor(
                         target.installed -> 1
                         else -> 2
                     }
-                }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.label }
+                }
+                    .thenBy { it.category }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label }
             )
         }
     }

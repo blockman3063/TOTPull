@@ -116,6 +116,7 @@ class ScanActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        SystemBars.applyTransparent(window, lightBars = false)
         installBackDispatcherOwners()
         setContent {
             QrScanScreen(

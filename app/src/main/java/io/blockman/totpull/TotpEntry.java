@@ -91,13 +91,40 @@ public class TotpEntry {
 
     /** App label when known, package name otherwise. */
     public String displaySource() {
-        if (sourceLabel != null && sourceLabel.length() > 0) {
-            return sourceLabel;
+        String label = localizedSourceLabel(sourcePackage, sourceLabel);
+        if (!label.isEmpty()) {
+            return label;
         }
         if (sourcePackage != null && sourcePackage.length() > 0) {
             return sourcePackage;
         }
         return "";
+    }
+
+    /**
+     * Maps known built-in source labels (including legacy Chinese labels persisted in older
+     * vaults) to the active app locale while preserving custom user-renamed labels.
+     */
+    public static String localizedSourceLabel(String sourcePackage, String sourceLabel) {
+        String trimmed = sourceLabel == null ? "" : sourceLabel.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        String pkg = sourcePackage == null ? "" : sourcePackage.trim();
+        if ("谷歌验证器".equals(trimmed) || "Google 验证器".equals(trimmed)) {
+            return "Google Authenticator";
+        }
+        if ("Bitwarden 验证器".equals(trimmed)
+                || ("com.bitwarden.authenticator".equals(pkg)
+                        && "Bitwarden Authenticator".equals(trimmed))) {
+            String localized = AppStrings.get(R.string.extract_bitwarden_authenticator);
+            return localized.isEmpty() ? "Bitwarden Authenticator" : localized;
+        }
+        if (pkg.isEmpty() && ("本地添加".equals(trimmed) || "Local".equals(trimmed))) {
+            String localized = AppStrings.get(R.string.local_source);
+            return localized.isEmpty() ? trimmed : localized;
+        }
+        return trimmed;
     }
 
     public String toOtpauthUri() {
