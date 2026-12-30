@@ -131,6 +131,8 @@ class ScanActivity : AppCompatActivity() {
             )
         }
         installBackDispatcherOwners()
+        applySecureScreenFromPrefs()
+        PredictiveBackWindow.refreshProgressDispatch(window)
     }
 
     override fun onAttachedToWindow() {

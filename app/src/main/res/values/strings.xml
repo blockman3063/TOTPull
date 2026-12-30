@@ -114,6 +114,7 @@
     <string name="field_period">Period (seconds)</string>
     <string name="field_digits">Digits</string>
     <string name="field_counter">Counter</string>
+    <string name="field_pin">PIN</string>
     <string name="field_source">Source app</string>
     <string name="field_usage">Usage count</string>
     <string name="field_last_used">Last used</string>

@@ -114,6 +114,7 @@
     <string name="field_period">时间间隔（秒）</string>
     <string name="field_digits">位数</string>
     <string name="field_counter">计数器</string>
+    <string name="field_pin">PIN</string>
     <string name="field_source">来源应用</string>
     <string name="field_usage">使用计数</string>
     <string name="field_last_used">上次使用</string>
