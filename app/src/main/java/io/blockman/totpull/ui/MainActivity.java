@@ -272,6 +272,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         UiBridge.INSTANCE.setLastEncryptedBackupAt(AppPrefs.lastEncryptedBackupAt(this));
         UiBridge.INSTANCE.notifyAutoBackupChanged();
         io.blockman.totpull.icons.IconPackManager.INSTANCE.publish(this);
+        syncAutoBackupEnabled();
         AutoBackupManager.INSTANCE.reschedule(this);
         UiBridge.INSTANCE.getOnboardingDismissed().setValue(AppPrefs.onboardingDismissed(this));
         cleanupShareQrCache();
@@ -612,12 +613,16 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     @Override
     public void onExportAll() {
-        exportAll();
+        if (_entries.isEmpty()) {
+            toast(getString(R.string.export_empty));
+            return;
+        }
+        requireAppLockThen(R.string.app_lock_reauth_export, this::exportAll);
     }
 
     @Override
     public void onClearVault() {
-        confirmClearVault();
+        requireAppLockThen(R.string.app_lock_reauth_clear, this::confirmClearVault);
     }
 
     @Override
@@ -817,7 +822,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             toast(getString(R.string.export_empty));
             return;
         }
-        requestExportSheet(new ArrayList<>(entries));
+        final List<TotpEntry> snapshot = new ArrayList<>(entries);
+        requireAppLockThen(R.string.app_lock_reauth_export, () -> requestExportSheet(snapshot));
     }
 
     @Override
@@ -1209,36 +1215,103 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     @Override
     public void onRunAutoBackupNow() {
-        if (!AutoBackupPrefs.enabled(this)
-                || AutoBackupPrefs.intervalDays(this) <= AutoBackupPolicy.INTERVAL_OFF
-                || AutoBackupPrefs.treeUri(this) == null
-                || !AutoBackupPrefs.hasWrappedPassword(this)) {
+        if (!AutoBackupPrefs.hasWrappedPassword(this)) {
             toast(getString(R.string.auto_backup_need_setup));
             return;
         }
+        requireAppLockThen(R.string.app_lock_reauth_backup, this::runAutoBackupNowAfterAuth);
+    }
+
+    private void runAutoBackupNowAfterAuth() {
         showWorking(R.string.import_aegis_working);
         _importIo.execute(() -> {
-            AutoBackupManager.RunResult result = AutoBackupManager.INSTANCE.runBackupIfDue(this);
+            AutoBackupManager.RunResult result = AutoBackupManager.INSTANCE.runBackupNow(this);
             runOnUiThread(() -> {
                 hideWorking();
                 UiBridge.INSTANCE.notifyAutoBackupChanged();
                 refreshBackupReminder();
-                if (result.getSuccess()) {
-                    toast(getString(R.string.auto_backup_ok));
-                } else if (result.getSkipped()) {
-                    toast(getString(R.string.auto_backup_skipped));
-                } else {
-                    toast(getString(R.string.auto_backup_failed));
-                }
+                toastAutoBackupResult(result);
             });
         });
     }
 
+    @Override
+    public void onResetAutoBackupFolder() {
+        Uri previous = AutoBackupPrefs.treeUri(this);
+        if (previous != null) {
+            try {
+                getContentResolver().releasePersistableUriPermission(previous,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (SecurityException e) {
+                Log.w("TOTPull", "release auto-backup folder permission failed", e);
+            }
+        }
+        AutoBackupPrefs.setTreeUri(this, null);
+        syncAutoBackupEnabled();
+        AutoBackupManager.INSTANCE.reschedule(this);
+        UiBridge.INSTANCE.notifyAutoBackupChanged();
+        toast(getString(R.string.auto_backup_folder_reset));
+    }
+
+    @Override
+    public void onAutoBackupRetentionChanged(int count) {
+        AutoBackupPrefs.setRetentionCount(this, count);
+        UiBridge.INSTANCE.notifyAutoBackupChanged();
+        toast(getString(R.string.auto_backup_saved));
+    }
+
+    @Override
+    public void onClearAutoBackupPassphrase() {
+        AutoBackupPrefs.clearWrappedBackupPassword(this);
+        syncAutoBackupEnabled();
+        AutoBackupManager.INSTANCE.reschedule(this);
+        UiBridge.INSTANCE.notifyAutoBackupChanged();
+        toast(getString(R.string.auto_backup_passphrase_cleared));
+    }
+
+    private void toastAutoBackupResult(AutoBackupManager.RunResult result) {
+        if (result.getSuccess()) {
+            toast(getString(R.string.auto_backup_ok));
+            return;
+        }
+        AutoBackupManager.ErrorCode code = result.getErrorCode();
+        if (code == AutoBackupManager.ErrorCode.KEYSTORE_INVALIDATED) {
+            toast(getString(R.string.auto_backup_error_keystore));
+        } else if (code == AutoBackupManager.ErrorCode.SAF_PERMISSION_REVOKED) {
+            toast(getString(R.string.auto_backup_error_saf));
+        } else if (code == AutoBackupManager.ErrorCode.EMPTY_VAULT) {
+            toast(getString(R.string.auto_backup_error_empty));
+        } else if (code == AutoBackupManager.ErrorCode.NO_PASSWORD) {
+            toast(getString(R.string.auto_backup_error_no_password));
+        } else if (code == AutoBackupManager.ErrorCode.VAULT_READ_FAILED) {
+            toast(getString(R.string.auto_backup_error_vault_read));
+        } else if (code == AutoBackupManager.ErrorCode.IO_ERROR) {
+            toast(getString(R.string.auto_backup_error_io));
+        } else if (result.getSkipped()) {
+            toast(getString(R.string.auto_backup_skipped));
+        } else {
+            toast(getString(R.string.auto_backup_failed));
+        }
+    }
+
     private void syncAutoBackupEnabled() {
         boolean ready = AutoBackupPrefs.intervalDays(this) > AutoBackupPolicy.INTERVAL_OFF
-                && AutoBackupPrefs.treeUri(this) != null
                 && AutoBackupPrefs.hasWrappedPassword(this);
         AutoBackupPrefs.setEnabled(this, ready);
+    }
+
+    private void requireAppLockThen(int subtitleRes, Runnable action) {
+        if (!AppLockManager.INSTANCE.isEnabled(this)) {
+            action.run();
+            return;
+        }
+        UiBridge.INSTANCE.requestAppLockReauth(new AppLockReauthRequest(
+                getString(R.string.app_lock_reauth_title),
+                getString(subtitleRes),
+                action::run,
+                () -> { /* cancelled */ }
+        ));
     }
 
     private void applySecureScreen(boolean enabled) {
@@ -3806,6 +3879,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         UiBridge.INSTANCE.requestPasswordPrompt(new PasswordPromptRequest(
                 getString(titleRes),
                 getString(hintRes),
+                requireNonEmpty,
                 requireNonEmpty,
                 typed -> {
                     String value = typed == null ? "" : typed;

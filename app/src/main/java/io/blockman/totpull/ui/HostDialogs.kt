@@ -24,7 +24,15 @@ class PasswordPromptRequest(
     val title: String,
     val hint: String,
     val requireNonEmpty: Boolean,
+    val confirm: Boolean,
     val onSubmit: PasswordSubmit,
+    val onCancel: HostAction
+)
+
+class AppLockReauthRequest(
+    val title: String,
+    val subtitle: String,
+    val onAuthenticated: HostAction,
     val onCancel: HostAction
 )
 

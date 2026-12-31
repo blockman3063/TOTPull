@@ -593,6 +593,13 @@
     <string name="settings_app_lock_change_pin">Change PIN</string>
     <string name="settings_app_lock_biometric">Biometric unlock</string>
     <string name="settings_app_lock_biometric_hint">Use fingerprint or face unlock when the device supports it.</string>
+    <string name="settings_app_lock_biometric_enable_title">Confirm biometrics</string>
+    <string name="settings_app_lock_biometric_enable_subtitle">Verify it is you before turning on biometric unlock</string>
+    <string name="settings_app_lock_biometric_enable_failed">Biometric unlock was not enabled</string>
+    <string name="app_lock_reauth_title">Confirm it is you</string>
+    <string name="app_lock_reauth_export">Enter your PIN or use biometrics to export the vault</string>
+    <string name="app_lock_reauth_clear">Enter your PIN or use biometrics to clear the vault</string>
+    <string name="app_lock_reauth_backup">Enter your PIN or use biometrics to write a backup</string>
     <string name="settings_app_lock_timeout">Auto-lock</string>
     <string name="settings_app_lock_timeout_immediate">Immediately</string>
     <string name="settings_app_lock_timeout_30s">After 30 seconds</string>
@@ -634,7 +641,7 @@
     <string name="widget_empty_body">No codes yet. Tap to open TOTPull.</string>
     <string name="tile_totpull">TOTPull</string>
     <string name="auto_backup_title">Local auto-backup</string>
-    <string name="auto_backup_hint">Write encrypted .totpull files to a folder on this device. No network is used.</string>
+    <string name="auto_backup_hint">Write encrypted .totpull files to the default folder or a folder you choose. No network is used.</string>
     <string name="auto_backup_schedule">Schedule</string>
     <string name="auto_backup_off">Off</string>
     <string name="auto_backup_daily">Daily</string>
@@ -643,9 +650,21 @@
     <string name="auto_backup_folder">Backup folder</string>
     <string name="auto_backup_folder_none">Not set</string>
     <string name="auto_backup_folder_set">Folder selected</string>
+    <string name="auto_backup_folder_default">Default folder</string>
+    <string name="auto_backup_choose_folder">Choose custom folder</string>
+    <string name="auto_backup_reset_folder">Reset to default folder</string>
+    <string name="auto_backup_folder_reset">Auto-backup will use the default folder</string>
     <string name="auto_backup_passphrase">Backup passphrase</string>
     <string name="auto_backup_passphrase_set">Set</string>
     <string name="auto_backup_passphrase_none">Not set</string>
+    <string name="auto_backup_clear_passphrase">Clear passphrase</string>
+    <string name="auto_backup_passphrase_cleared">Backup passphrase cleared</string>
+    <string name="auto_backup_retention">Keep backups</string>
+    <string name="auto_backup_retention_count">%1$d backups</string>
+    <string name="auto_backup_last_status">Last auto-backup</string>
+    <string name="auto_backup_status_ok">Succeeded</string>
+    <string name="auto_backup_status_failed">Failed</string>
+    <string name="auto_backup_status_skipped">Skipped</string>
     <string name="auto_backup_run_now">Back up now</string>
     <string name="auto_backup_password_title">Auto-backup passphrase</string>
     <string name="auto_backup_password_hint">Used to encrypt local auto-backups</string>
@@ -653,7 +672,17 @@
     <string name="auto_backup_ok">Local auto-backup saved</string>
     <string name="auto_backup_skipped">Auto-backup is not due yet</string>
     <string name="auto_backup_failed">Auto-backup failed</string>
-    <string name="auto_backup_need_setup">Choose a schedule, folder, and passphrase first</string>
+    <string name="auto_backup_need_setup">Set a backup passphrase first</string>
+    <string name="auto_backup_error_keystore">The saved backup key is no longer valid. Set the backup passphrase again.</string>
+    <string name="auto_backup_error_saf">Folder access was revoked. Choose the folder again or reset to the default folder.</string>
+    <string name="auto_backup_error_empty">The vault is empty, so nothing was backed up</string>
+    <string name="auto_backup_error_no_password">Set a backup passphrase first</string>
+    <string name="auto_backup_error_vault_read">Could not read the vault for auto-backup</string>
+    <string name="auto_backup_error_io">Could not write the auto-backup file</string>
+    <string name="backup_password_strength_weak">Weak passphrase</string>
+    <string name="backup_password_strength_fair">Fair passphrase</string>
+    <string name="backup_password_strength_strong">Strong passphrase</string>
+    <string name="backup_password_strength_hint">Recommend 8+ characters with mixed types</string>
 
     <!-- optional Aegis icon pack -->
     <string name="icon_pack_title">Icon pack</string>

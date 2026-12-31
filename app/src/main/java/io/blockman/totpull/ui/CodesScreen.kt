@@ -209,6 +209,7 @@ private sealed class CodesSheet {
     data object ICON_PACK : CodesSheet()
     data class TRANSFER(val request: TransferSheetRequest) : CodesSheet()
     data class APP_LOCK_SETUP(val mode: AppLockSetupMode) : CodesSheet()
+    data object APP_LOCK_REAUTH : CodesSheet()
 }
 
 private sealed class CodesConfirmDialog {
@@ -348,7 +349,8 @@ fun MainScreen() {
                 activeSheet == CodesSheet.LANGUAGE ||
                 activeSheet == CodesSheet.ICON_PACK ||
                 activeSheet is CodesSheet.TRANSFER ||
-                activeSheet is CodesSheet.APP_LOCK_SETUP
+                activeSheet is CodesSheet.APP_LOCK_SETUP ||
+                activeSheet == CodesSheet.APP_LOCK_REAUTH
             if (!keepSheet) {
                 activeSheet = null
             }
@@ -400,6 +402,12 @@ fun MainScreen() {
         val mode = appLockSheetRequest ?: return@LaunchedEffect
         UiBridge.appLockSheetRequest.value = null
         activeSheet = CodesSheet.APP_LOCK_SETUP(mode)
+    }
+    val appLockReauthRequest = UiBridge.appLockReauthRequest.value
+    LaunchedEffect(appLockReauthRequest) {
+        if (appLockReauthRequest != null) {
+            activeSheet = CodesSheet.APP_LOCK_REAUTH
+        }
     }
     val languageSheetRequest = UiBridge.languageSheetRequest.value
     LaunchedEffect(languageSheetRequest) {
@@ -911,6 +919,11 @@ fun MainScreen() {
                 sheetNestedBack = false
                 if (activeSheet is CodesSheet.TRANSFER) {
                     UiBridge.transferSheetRequest.value = null
+                }
+                if (activeSheet == CodesSheet.APP_LOCK_REAUTH) {
+                    val pending = UiBridge.appLockReauthRequest.value
+                    UiBridge.appLockReauthRequest.value = null
+                    pending?.onCancel?.run()
                 }
                 activeSheet = null
             },
@@ -2817,6 +2830,25 @@ private fun CodesSheetOverlay(
                     onDismiss = onDismiss,
                     onFinished = onDismiss
                 )
+                CodesSheet.APP_LOCK_REAUTH -> {
+                    val request = UiBridge.appLockReauthRequest.value
+                    if (request != null) {
+                        AppLockReauthSheet(
+                            title = request.title,
+                            subtitle = request.subtitle,
+                            onDismiss = {
+                                UiBridge.appLockReauthRequest.value = null
+                                request.onCancel.run()
+                                onDismiss()
+                            },
+                            onAuthenticated = {
+                                UiBridge.appLockReauthRequest.value = null
+                                onDismiss()
+                                request.onAuthenticated.run()
+                            }
+                        )
+                    }
+                }
                 null -> Unit
             }
         }
