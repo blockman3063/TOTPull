@@ -95,4 +95,70 @@ class AppLockManagerTest {
         assertFalse(session.locked)
         assertEquals(0L, session.lastBackgroundAt)
     }
+
+    @Test
+    fun lockoutCooldownThresholdsMatchFailureCounts() {
+        listOf(-1, 0, 1, 2, 3, 4).forEach { failures ->
+            assertEquals(
+                "Expected 0ms cooldown for $failures failures",
+                0L,
+                AppLockLockoutPolicy.cooldownForFailures(failures),
+            )
+        }
+        listOf(5, 6, 7).forEach { failures ->
+            assertEquals(
+                "Expected 30s cooldown for $failures failures",
+                30_000L,
+                AppLockLockoutPolicy.cooldownForFailures(failures),
+            )
+        }
+        listOf(8, 9).forEach { failures ->
+            assertEquals(
+                "Expected 120s cooldown for $failures failures",
+                120_000L,
+                AppLockLockoutPolicy.cooldownForFailures(failures),
+            )
+        }
+        listOf(10, 11, 50).forEach { failures ->
+            assertEquals(
+                "Expected 300s cooldown for $failures failures",
+                300_000L,
+                AppLockLockoutPolicy.cooldownForFailures(failures),
+            )
+        }
+    }
+
+    @Test
+    fun remainingLockoutMsHandlesCountdownExpiryAndClockRollbackClamp() {
+        val max = AppLockLockoutPolicy.MAX_LOCKOUT_MS
+        assertEquals(300_000L, max)
+
+        // Zero or negative target timestamp means no lockout
+        assertEquals(0L, AppLockLockoutPolicy.remainingLockoutMs(0L, nowMs = 1_000_000L))
+        assertEquals(0L, AppLockLockoutPolicy.remainingLockoutMs(-500L, nowMs = 1_000_000L))
+
+        // Expired lockout returns 0
+        assertEquals(0L, AppLockLockoutPolicy.remainingLockoutMs(1_000_000L, nowMs = 1_000_000L))
+        assertEquals(0L, AppLockLockoutPolicy.remainingLockoutMs(1_000_000L, nowMs = 1_000_001L))
+
+        // Active countdown returns exact remaining duration up to MAX_LOCKOUT_MS
+        assertEquals(25_000L, AppLockLockoutPolicy.remainingLockoutMs(1_000_000L, nowMs = 975_000L))
+        assertEquals(max, AppLockLockoutPolicy.remainingLockoutMs(1_000_000L, nowMs = 1_000_000L - max))
+
+        // Backward wall-clock rollback clamps remaining time to MAX_LOCKOUT_MS instead of locking indefinitely
+        assertEquals(max, AppLockLockoutPolicy.remainingLockoutMs(1_000_000_000L, nowMs = 1_000L))
+        assertEquals(max, AppLockLockoutPolicy.remainingLockoutMs(1_000_000L, nowMs = 1_000_000L - max - 1L))
+        assertEquals(max, AppLockLockoutPolicy.remainingLockoutMs(Long.MAX_VALUE, nowMs = 1_000L))
+    }
+
+    @Test
+    fun pinVerifyResultVariantsExposeExpectedState() {
+        val success: PinVerifyResult = PinVerifyResult.Success
+        val wrong: PinVerifyResult = PinVerifyResult.WrongPin(failedAttempts = 5, cooldownMs = 30_000L)
+        val lockedOut: PinVerifyResult = PinVerifyResult.LockedOut(remainingMs = 120_000L)
+
+        assertTrue(success is PinVerifyResult.Success)
+        assertEquals(PinVerifyResult.WrongPin(5, 30_000L), wrong)
+        assertEquals(PinVerifyResult.LockedOut(120_000L), lockedOut)
+    }
 }
