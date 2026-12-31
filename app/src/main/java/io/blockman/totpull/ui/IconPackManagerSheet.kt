@@ -20,7 +20,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -469,6 +468,7 @@ internal fun IconPackManagerOverlays(
                 anchorRect = state.menuAnchorRect,
                 onDismiss = { state.dismissMenu() },
                 onVisibilityChanged = { visible -> state.onMenuVisibilityChanged(visible) },
+                anchorIconRes = R.drawable.ic_menu,
                 items = if (currentMeta != null) {
                     iconPackRowMenuItems(
                         meta = currentMeta,
@@ -1066,6 +1066,9 @@ private fun InstalledPackCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(FlCorners.Card))
             .background(colors.card)
+            .clickable(enabled = !dragActive) {
+                onMenuClickState.value(handleCoords)
+            }
             .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1136,8 +1139,9 @@ private fun InstalledPackCard(
             }
         }
         val handleDesc = stringResource(R.string.icon_pack_drag_handle_desc)
-        // Single merged trailing handle mirroring CodesScreen's MenuDragHandle:
-        // tap opens the anchored FlPopoverMenu, long-press + drag reorders priority.
+        // Trailing ≡ handle anchors the card's FlPopoverMenu and handles long-press + drag
+        // reordering. Tapping anywhere on the card (including this handle) opens the menu via
+        // the enclosing Row's clickable modifier.
         Box(
             modifier = Modifier
                 .size(44.dp)
@@ -1153,37 +1157,6 @@ private fun InstalledPackCard(
                             onMenuClickState.value(handleCoords)
                         }
                         true
-                    }
-                }
-                .pointerInput(meta.id) {
-                    val slop = viewConfiguration.touchSlop
-                    awaitPointerEventScope {
-                        while (true) {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            if (dragActiveState.value) continue
-                            val downPos = down.position
-                            val tapped = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                                var validTap = false
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id }
-                                    if (dragActiveState.value || change == null) break
-                                    val pos = change.position
-                                    val outOfBounds = pos.x < 0f || pos.x > size.width.toFloat() ||
-                                        pos.y < 0f || pos.y > size.height.toFloat()
-                                    val movedTooFar = (pos - downPos).getDistance() > slop
-                                    if (change.isConsumed || outOfBounds || movedTooFar) break
-                                    if (!change.pressed) {
-                                        validTap = true
-                                        break
-                                    }
-                                }
-                                validTap
-                            }
-                            if (tapped == true && !dragActiveState.value) {
-                                onMenuClickState.value(handleCoords)
-                            }
-                        }
                     }
                 }
                 .pointerInput(meta.id) {
@@ -1258,25 +1231,16 @@ private fun iconPackRowMenuItems(
                     onClick = if (isChecking || downloading) null else onCheckUpdate
                 )
             )
-            val updateLabel = when (checkState) {
-                UpdateCheckState.CHECKING -> stringResource(R.string.icon_pack_action_checking)
-                UpdateCheckState.UP_TO_DATE -> stringResource(R.string.icon_pack_action_up_to_date)
-                else -> stringResource(R.string.icon_pack_action_update)
-            }
-            val updateIcon = if (checkState == UpdateCheckState.UP_TO_DATE) {
-                R.drawable.ic_check
-            } else {
-                R.drawable.ic_download
-            }
-            val updateEnabled = checkState == UpdateCheckState.UPDATE_AVAILABLE && !downloading
-            add(
-                FlMenuEntry(
-                    id = "update",
-                    label = updateLabel,
-                    iconRes = updateIcon,
-                    onClick = if (updateEnabled) onUpdateNow else null
+            if (checkState == UpdateCheckState.UPDATE_AVAILABLE) {
+                add(
+                    FlMenuEntry(
+                        id = "update",
+                        label = stringResource(R.string.icon_pack_action_update),
+                        iconRes = R.drawable.ic_download,
+                        onClick = if (!downloading) onUpdateNow else null
+                    )
                 )
-            )
+            }
         }
         if (isNotEmpty()) {
             add(FlMenuDivider)
