@@ -490,6 +490,23 @@ fun MainScreen() {
         return
     }
 
+    if (UiBridge.showFirstLaunchGuide.value) {
+        val guideContext = LocalContext.current
+        FirstLaunchOnboardingScreen(
+            onComplete = {
+                AppPrefs.setFirstLaunchGuideDone(guideContext, true)
+                UiBridge.showFirstLaunchGuide.value = false
+            },
+            onStartImport = {
+                AppPrefs.setFirstLaunchGuideDone(guideContext, true)
+                UiBridge.showFirstLaunchGuide.value = false
+                UiBridge.clearPendingImportOrigin()
+                activeSheet = CodesSheet.IMPORT()
+            }
+        )
+        return
+    }
+
     // Predictive back for open bottom sheets (do not snap sheetBackProgress to 0f until closed).
     // Nested import pages own back while they are showing so this handler only dismisses the sheet.
     PredictiveBackHandler(

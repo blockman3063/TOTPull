@@ -273,6 +273,13 @@
     <string name="scope_restart_needs_root">Root is required to restart scoped apps</string>
     <string name="scope_restart_none">No installed apps are in scope to restart</string>
     <string name="scope_restart_ok">Restarted %1$d scoped app(s)</string>
+    <string name="scope_request_one">Request</string>
+    <string name="scope_remove_one">Remove</string>
+    <string name="scope_request_one_ok">Requested scope for %1$s</string>
+    <string name="scope_request_one_already">%1$s is already in scope</string>
+    <string name="scope_remove_one_ok">Removed scope for %1$s</string>
+    <string name="scope_remove_one_failed">Could not remove scope for %1$s</string>
+    <string name="probe_cancelled">Import cancelled in target app.</string>
 
 
 
@@ -720,4 +727,7 @@
     <string name="icon_pack_installed">Icon pack installed</string>
     <string name="icon_pack_removed">Icon pack removed</string>
     <string name="icon_pack_hint">Optional. Download or import an Aegis icon pack ZIP. Nothing is fetched unless you tap Download.</string>
+    <string name="icon_pack_progress_downloading">Downloading… %1$d%% (%2$s / %3$s)</string>
+    <string name="icon_pack_progress_downloading_unknown">Downloading… %1$s</string>
+    <string name="icon_pack_progress_extracting">Extracting icon pack…</string>
 </resources>

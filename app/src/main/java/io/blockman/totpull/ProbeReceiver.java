@@ -164,6 +164,10 @@ public class ProbeReceiver extends BroadcastReceiver {
         }
 
         if (!intent.getBooleanExtra("ok", false)) {
+            if (isOverlayCancelled(intent)) {
+                handleOverlayCancel(context, intent);
+                return;
+            }
             handleFailure(context, intent);
             return;
         }
@@ -185,6 +189,37 @@ public class ProbeReceiver extends BroadcastReceiver {
             return false;
         }
         return acceptSuccess(context.getApplicationContext(), intent);
+    }
+
+    /** Overlay Cancel from {@code HookCore.cancelRoundFromOverlay}: {@code cancelled} / {@code phase=cancelled}. */
+    static boolean isOverlayCancelled(Intent intent) {
+        if (intent == null) {
+            return false;
+        }
+        if (intent.getBooleanExtra("cancelled", false)) {
+            return true;
+        }
+        return "cancelled".equals(intent.getStringExtra("phase"));
+    }
+
+    /**
+     * User cancelled the round in the target-app overlay. Drop the waiting heartbeat so
+     * {@link #takeReport} is not ignored as a live round, then wake the UI if it is in front.
+     */
+    private static void handleOverlayCancel(Context context, Intent intent) {
+        if (hasIncoming(context)) {
+            Log.i(TAG, "overlay cancel ignored, entries already buffered");
+            return;
+        }
+        String error = intent.getStringExtra("error");
+        if (error == null || error.isEmpty()) {
+            error = LocaleHelper.wrap(context).getString(R.string.probe_cancelled);
+        }
+        writeReport(context, false, null, null, error, false,
+                intent.getLongExtra(EXTRA_ROUND_ID, 0L));
+        clearPending(context);
+        Log.i(TAG, "overlay cancel closed pending round");
+        notifyForeground();
     }
 
     private static void handleFailure(Context context, Intent intent) {

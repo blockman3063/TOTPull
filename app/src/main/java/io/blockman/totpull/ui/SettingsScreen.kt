@@ -13,8 +13,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -89,7 +94,10 @@ import io.blockman.totpull.R
 import io.blockman.totpull.backup.AutoBackupManager
 import io.blockman.totpull.backup.AutoBackupPolicy
 import io.blockman.totpull.backup.AutoBackupPrefs
+import io.blockman.totpull.icons.DownloadProgress
+import io.blockman.totpull.icons.DownloadStage
 import io.blockman.totpull.icons.IconPackManager
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -865,8 +873,10 @@ internal fun IconPackSheetContent(onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val downloadProgress = UiBridge.iconPackDownloadProgress.value
+    val downloading = downloadProgress.stage != DownloadStage.IDLE
+    val actionsEnabled = !busy && !downloading
     val importFailed = stringResource(R.string.icon_pack_import_failed)
-    val downloadFailed = stringResource(R.string.icon_pack_download_failed)
     val installedToast = stringResource(R.string.icon_pack_installed)
     val removedToast = stringResource(R.string.icon_pack_removed)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -964,39 +974,31 @@ internal fun IconPackSheetContent(onDismiss: () -> Unit) {
             )
             Spacer(Modifier.height(8.dp))
         }
+        if (downloading) {
+            IconPackProgressCard(progress = downloadProgress)
+            Spacer(Modifier.height(10.dp))
+        }
         IconPackActionRow(
             iconRes = R.drawable.ic_download,
             label = stringResource(R.string.icon_pack_download),
-            enabled = !busy,
+            enabled = actionsEnabled,
             onClick = {
-                busy = true
                 errorMessage = null
-                statusMessage = context.getString(R.string.icon_pack_downloading)
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        IconPackManager.downloadOfficialPack(context)
-                    }
-                    busy = false
-                    statusMessage = null
-                    if (result.ok) {
-                        Toast.makeText(context, installedToast, Toast.LENGTH_SHORT).show()
-                    } else {
-                        errorMessage = downloadFailed
-                    }
-                }
+                statusMessage = null
+                UiBridge.host?.onDownloadIconPack()
             }
         )
         IconPackActionRow(
             iconRes = R.drawable.ic_folder,
             label = stringResource(R.string.icon_pack_import),
-            enabled = !busy,
+            enabled = actionsEnabled,
             onClick = { picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) }
         )
         if (meta != null) {
             IconPackActionRow(
                 iconRes = R.drawable.ic_delete,
                 label = stringResource(R.string.icon_pack_remove),
-                enabled = !busy,
+                enabled = actionsEnabled,
                 danger = true,
                 onClick = {
                     IconPackManager.clearPack(context)
@@ -1048,6 +1050,104 @@ private fun IconPackActionRow(
             overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+@Composable
+private fun IconPackProgressCard(progress: DownloadProgress) {
+    val colors = FlTheme.colors
+    val extracting = progress.stage == DownloadStage.EXTRACTING
+    val fraction = progress.fraction
+    val determinate = !extracting && fraction != null
+    val animatedFraction by animateFloatAsState(
+        targetValue = fraction ?: 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "iconPackDownloadFraction"
+    )
+    val infinite = rememberInfiniteTransition(label = "iconPackDownloadIndeterminate")
+    val indeterminateShift by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "iconPackDownloadShift"
+    )
+    val label = when {
+        extracting -> stringResource(R.string.icon_pack_progress_extracting)
+        progress.percent != null && progress.totalBytes > 0L -> stringResource(
+            R.string.icon_pack_progress_downloading,
+            progress.percent ?: 0,
+            formatIconPackBytes(progress.bytesRead),
+            formatIconPackBytes(progress.totalBytes)
+        )
+        else -> stringResource(
+            R.string.icon_pack_progress_downloading_unknown,
+            formatIconPackBytes(progress.bytesRead)
+        )
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.block)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        BasicText(
+            text = label,
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(FlCorners.Pill))
+                .background(colors.inset)
+        ) {
+            if (determinate) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animatedFraction.coerceIn(0f, 1f))
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(FlCorners.Pill))
+                        .background(colors.primary)
+                )
+            } else {
+                val barFraction = 0.34f
+                val start = (indeterminateShift * (1f + barFraction)) - barFraction
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(barFraction)
+                        .height(6.dp)
+                        .align(Alignment.CenterStart)
+                        .graphicsLayer {
+                            translationX = start * size.width / barFraction
+                        }
+                        .clip(RoundedCornerShape(FlCorners.Pill))
+                        .background(colors.primary)
+                )
+            }
+        }
+    }
+}
+
+private fun formatIconPackBytes(bytes: Long): String {
+    val safe = if (bytes < 0L) 0L else bytes
+    if (safe < 1024L) {
+        return "$safe B"
+    }
+    val kb = safe / 1024.0
+    if (kb < 1024.0) {
+        return String.format(Locale.US, "%.1f KB", kb)
+    }
+    return String.format(Locale.US, "%.1f MB", kb / 1024.0)
 }
 
 @Composable
@@ -1433,16 +1533,19 @@ private fun XposedL2(
             if (index > 0) {
                 FlSectionDivider()
             }
-            SettingsTargetScopeRow(target = target)
+            SettingsTargetScopeRow(target = target, moduleReady = moduleOk)
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsTargetScopeRow(target: ExtractTargetInfo) {
+private fun SettingsTargetScopeRow(target: ExtractTargetInfo, moduleReady: Boolean) {
     val colors = FlTheme.colors
     val badges = SettingsScopeStatus.badges(target)
+    val hapticFeedback = UiBridge.hapticFeedback.value
+    val haptics = LocalHapticFeedback.current
+    val scopeActionBusy = UiBridge.scopeActionBusy.value
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1481,8 +1584,57 @@ private fun SettingsTargetScopeRow(target: ExtractTargetInfo) {
             badges.forEach { badge ->
                 SettingsScopePill(badge = badge)
             }
+            if (target.installed && moduleReady) {
+                val inScope = target.xposedAvailable
+                SettingsScopeActionPill(
+                    label = stringResource(
+                        if (inScope) R.string.scope_remove_one else R.string.scope_request_one
+                    ),
+                    enabled = !scopeActionBusy,
+                    danger = inScope,
+                    onClick = {
+                        if (hapticFeedback) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        if (inScope) {
+                            UiBridge.host?.onRemoveSingleScope(target.packageName)
+                        } else {
+                            UiBridge.host?.onRequestSingleScope(target.packageName)
+                        }
+                    }
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun SettingsScopeActionPill(
+    label: String,
+    enabled: Boolean,
+    danger: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val bg = if (danger) colors.dangerContainer else colors.primaryContainer
+    val fg = if (danger) colors.danger else colors.primary
+    BasicText(
+        text = label,
+        style = TextStyle(
+            color = fg,
+            fontSize = 11.5.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.sp
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(FlCorners.Pill))
+            .background(bg)
+            .alpha(if (enabled) 1f else 0.52f)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        maxLines = 1
+    )
 }
 
 @Composable

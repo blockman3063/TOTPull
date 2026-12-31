@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.backup.AutoBackupManager
+import io.blockman.totpull.icons.DownloadProgress
 
 /** Why an app cannot be imported from right now, with the hint shown for it. */
 enum class ExtractBlock(@param:StringRes @get:StringRes val hintRes: Int) {
@@ -202,6 +203,12 @@ object UiBridge {
         /** Open LSPosed scope for every installed hook target that is not ticked yet. */
         fun onRequestModuleScope()
 
+        /** Ask the framework to add one installed app to this module's scope. */
+        fun onRequestSingleScope(packageName: String)
+
+        /** Drop one app from this module's LSPosed scope. */
+        fun onRemoveSingleScope(packageName: String)
+
         /** Force-stop every installed hook target that is already in LSPosed scope (needs root). */
         fun onRestartScopedApps()
 
@@ -255,6 +262,9 @@ object UiBridge {
 
         /** Delete a local or SAF auto-backup restore point. */
         fun onDeleteAutoBackup(snapshot: AutoBackupManager.BackupSnapshot)
+
+        /** User-triggered HTTPS download of the official Aegis icon pack, with live progress. */
+        fun onDownloadIconPack()
     }
 
     @Volatile
@@ -289,6 +299,9 @@ object UiBridge {
 
     /** Installed pack summary (`name · count`), or empty when none is installed. */
     val iconPackSummary = mutableStateOf("")
+
+    /** Live download/extract progress for the Icon Pack sheet. */
+    val iconPackDownloadProgress = mutableStateOf(DownloadProgress())
 
     /**
      * Pending prism_ui transfer-manager sheet. Java callers keep using
@@ -444,6 +457,9 @@ object UiBridge {
     val deeplinkBatchRequest = mutableStateOf<DeeplinkBatchRequest?>(null)
     val hostAlertRequest = mutableStateOf<HostAlertRequest?>(null)
     val onboardingDismissed = mutableStateOf(false)
+
+    /** Full-screen first-launch guide; vault lock still takes priority in Compose. */
+    val showFirstLaunchGuide = mutableStateOf(false)
 
     /** Non-null while waiting for an external app broadcast probe to answer. */
     val pendingProbeLabel = mutableStateOf<String?>(null)
