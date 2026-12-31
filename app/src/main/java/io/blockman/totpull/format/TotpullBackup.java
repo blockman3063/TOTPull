@@ -128,6 +128,7 @@ public final class TotpullBackup {
                     if (e == null) {
                         continue;
                     }
+                    // TotpEntry.toJson() writes every vault field, including iconKey.
                     JSONObject o = e.toJson();
                     o.put("secret", TotpGenerator.canonicalSecret(e.secret));
                     out.put(o);
@@ -290,6 +291,7 @@ public final class TotpullBackup {
                     if (o == null) {
                         continue;
                     }
+                    // TotpEntry.fromJson() restores iconKey; missing keys stay empty.
                     decoded.entries.add(TotpEntry.fromJson(o));
                 }
             }

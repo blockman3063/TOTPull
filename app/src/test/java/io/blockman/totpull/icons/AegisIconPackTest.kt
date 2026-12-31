@@ -1,5 +1,8 @@
 package io.blockman.totpull.icons
 
+import io.blockman.totpull.TotpEntry
+import io.blockman.totpull.format.TotpullBackup
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -324,6 +327,137 @@ class AegisIconPackTest {
         } finally {
             dest.deleteRecursively()
         }
+    }
+
+    @Test
+    fun findByFilenameExactMatchAfterSafeNormalization() {
+        val pack = sampleSearchPack()
+        assertEquals("GitHub", AegisIconPack.findByFilename(pack, "SVG/github.svg")?.name)
+        assertEquals("GitHub", AegisIconPack.findByFilename(pack, "  SVG\\github.svg  ")?.name)
+        assertEquals("GitHub", AegisIconPack.findByFilename(pack, "/SVG/github.svg")?.name)
+        assertNull(AegisIconPack.findByFilename(pack, "svg/github.svg"))
+        assertNull(AegisIconPack.findByFilename(pack, "SVG/missing.svg"))
+        assertNull(AegisIconPack.findByFilename(pack, null))
+        assertNull(AegisIconPack.findByFilename(pack, "   "))
+        assertNull(AegisIconPack.findByFilename(pack, "../SVG/github.svg"))
+    }
+
+    @Test
+    fun searchIconsEmptyQueryReturnsAllSortedByName() {
+        val pack = sampleSearchPack()
+        val results = AegisIconPack.searchIcons(pack, "  ")
+        assertEquals(listOf("Blizzard", "GitHub", "Google"), results.map { it.name })
+    }
+
+    @Test
+    fun searchIconsMatchesNameCategoryIssuerAndFilenameTokens() {
+        val pack = sampleSearchPack()
+        assertEquals(listOf("GitHub"), AegisIconPack.searchIcons(pack, "github").map { it.name })
+        assertEquals(listOf("Google"), AegisIconPack.searchIcons(pack, "services").map { it.name })
+        assertEquals(listOf("Blizzard"), AegisIconPack.searchIcons(pack, "battle.net").map { it.name })
+        assertEquals(listOf("GitHub"), AegisIconPack.searchIcons(pack, "svg/github").map { it.name })
+        assertEquals(
+            listOf("GitHub"),
+            AegisIconPack.searchIcons(pack, "git  devel").map { it.name }
+        )
+        assertTrue(AegisIconPack.searchIcons(pack, "no-such-icon").isEmpty())
+    }
+
+    @Test
+    fun totpEntryIconKeyJsonRoundTripAndBackwardCompatibility() {
+        val entry = TotpEntry()
+        entry.id = "id-icon"
+        entry.name = "octocat"
+        entry.issuer = "GitHub"
+        entry.secret = "JBSWY3DPEHPK3PXP"
+        entry.iconKey = "  SVG/github.svg  "
+
+        val encoded = entry.toJson()
+        assertEquals("SVG/github.svg", encoded.getString("iconKey"))
+        val restored = TotpEntry.fromJson(encoded)
+        assertEquals("SVG/github.svg", restored.iconKey)
+        assertEquals("GitHub", restored.issuer)
+
+        val legacy = JSONObject()
+        legacy.put("id", "legacy")
+        legacy.put("name", "alice")
+        legacy.put("issuer", "Example")
+        legacy.put("secret", "JBSWY3DPEHPK3PXP")
+        val fromLegacy = TotpEntry.fromJson(legacy)
+        assertEquals("", fromLegacy.iconKey)
+
+        val emptyKey = TotpEntry.fromJson(JSONObject().put("iconKey", ""))
+        assertEquals("", emptyKey.iconKey)
+    }
+
+    @Test
+    fun totpullBackupPlainAndEncryptedRoundTripPreservesIconKey() {
+        val withIcon = TotpEntry()
+        withIcon.id = "id-custom"
+        withIcon.name = "octocat"
+        withIcon.issuer = "GitHub"
+        withIcon.secret = "JBSWY3DPEHPK3PXP"
+        withIcon.iconKey = "SVG/github.svg"
+
+        val autoIcon = TotpEntry()
+        autoIcon.id = "id-auto"
+        autoIcon.name = "alice"
+        autoIcon.issuer = "Example"
+        autoIcon.secret = "JBSWY3DPEHPK3PXP"
+        autoIcon.iconKey = ""
+
+        val plain = TotpullBackup.encodePlain(listOf(withIcon, autoIcon), null, null, "1.0")
+        val decodedPlain = TotpullBackup.decodePlain(plain)
+        assertEquals(2, decodedPlain.entries.size)
+        assertEquals("SVG/github.svg", decodedPlain.entries[0].iconKey)
+        assertEquals("", decodedPlain.entries[1].iconKey)
+        assertTrue(JSONObject(plain).getJSONArray("entries").getJSONObject(0).has("iconKey"))
+
+        val password = "correct horse battery staple".toCharArray()
+        val encrypted = TotpullBackup.encodeEncrypted(
+            listOf(withIcon, autoIcon),
+            null,
+            null,
+            "1.0",
+            password
+        )
+        val decodedEncrypted = TotpullBackup.decodeEncrypted(encrypted, password)
+        assertEquals("SVG/github.svg", decodedEncrypted.entries[0].iconKey)
+        assertEquals("", decodedEncrypted.entries[1].iconKey)
+        assertEquals("id-custom", decodedEncrypted.entries[0].id)
+        assertEquals("id-auto", decodedEncrypted.entries[1].id)
+    }
+
+    private fun sampleSearchPack(): AegisIconPack.ParsedPack {
+        return AegisIconPack.parsePackJson(
+            """
+            {
+              "uuid": "search-uuid",
+              "name": "Search Pack",
+              "version": 1,
+              "icons": [
+                {
+                  "name": "GitHub",
+                  "filename": "SVG/github.svg",
+                  "category": "Development",
+                  "issuer": [ "GitHub", "github.com" ]
+                },
+                {
+                  "name": "Google",
+                  "filename": "SVG/google.svg",
+                  "category": "Services",
+                  "issuer": [ "Google" ]
+                },
+                {
+                  "name": "Blizzard",
+                  "filename": "SVG/blizzard.svg",
+                  "category": "Gaming",
+                  "issuer": [ "blizzard", "battle.net" ]
+                }
+              ]
+            }
+            """.trimIndent()
+        )
     }
 
     private fun packJson(filename: String): String {
