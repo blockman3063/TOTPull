@@ -39,6 +39,8 @@ public final class AppPrefs {
     private static final String KEY_APP_LOCK_PIN_SALT = "app_lock_pin_salt";
     private static final String KEY_APP_LOCK_BIOMETRIC = "app_lock_biometric";
     private static final String KEY_APP_LOCK_TIMEOUT_MS = "app_lock_timeout_ms";
+    private static final String KEY_APP_LOCK_FAILED_ATTEMPTS = "app_lock_failed_attempts";
+    private static final String KEY_APP_LOCK_LOCKOUT_UNTIL_MS = "app_lock_lockout_until_ms";
     private static final String KEY_LAST_ENCRYPTED_BACKUP_AT = "last_encrypted_backup_at";
     private static final String KEY_BACKUP_REMINDER_SNOOZED_UNTIL = "backup_reminder_snoozed_until";
     private static final String KEY_CLIPBOARD_CLEAR_TIMEOUT_MS = "clipboard_clear_timeout_ms";
@@ -160,6 +162,22 @@ public final class AppPrefs {
 
     public static void setAppLockTimeoutMs(Context context, long timeoutMs) {
         prefs(context).edit().putLong(KEY_APP_LOCK_TIMEOUT_MS, sanitizeAppLockTimeout(timeoutMs)).apply();
+    }
+
+    public static int appLockFailedAttempts(Context context) {
+        return Math.max(0, prefs(context).getInt(KEY_APP_LOCK_FAILED_ATTEMPTS, 0));
+    }
+
+    public static void setAppLockFailedAttempts(Context context, int attempts) {
+        prefs(context).edit().putInt(KEY_APP_LOCK_FAILED_ATTEMPTS, Math.max(0, attempts)).apply();
+    }
+
+    public static long appLockLockoutUntilMs(Context context) {
+        return Math.max(0L, prefs(context).getLong(KEY_APP_LOCK_LOCKOUT_UNTIL_MS, 0L));
+    }
+
+    public static void setAppLockLockoutUntilMs(Context context, long untilMs) {
+        prefs(context).edit().putLong(KEY_APP_LOCK_LOCKOUT_UNTIL_MS, Math.max(0L, untilMs)).apply();
     }
 
     public static long lastEncryptedBackupAt(Context context) {
