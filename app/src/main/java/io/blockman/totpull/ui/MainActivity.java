@@ -67,6 +67,8 @@ import io.github.libxposed.service.XposedService;
 import io.blockman.totpull.TotpEntry;
 import io.blockman.totpull.TotpGenerator;
 import io.blockman.totpull.TotpStore;
+import io.blockman.totpull.TrashEntry;
+import io.blockman.totpull.TrashStore;
 import io.blockman.totpull.backup.AutoBackupManager;
 import io.blockman.totpull.backup.AutoBackupPolicy;
 import io.blockman.totpull.backup.AutoBackupPrefs;
@@ -196,6 +198,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private TotpStore _store;
+    private TrashStore _trash;
     private final List<TotpEntry> _entries = new ArrayList<>();
 
     /** Pending undo payload; only one banner is live at a time. */
@@ -256,6 +259,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         super.onCreate(savedInstanceState);
 
         _store = new TotpStore(this);
+        _trash = new TrashStore(this);
+        _trash.purgeExpired();
         // One-off repair of legacy Google Authenticator secrets, before the list is built.
         _store.migrateCanonicalSecrets();
 
@@ -971,6 +976,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             toast(getString(R.string.probe_save_failed));
             return;
         }
+        moveDeletedToTrash(deleted);
         UiBridge.INSTANCE.notifyDataChanged();
         showDeleteUndo(deleted);
         refreshBackupReminder();
@@ -1061,6 +1067,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             toast(getString(R.string.probe_save_failed));
             return;
         }
+        moveDeletedToTrash(deleted);
         UiBridge.INSTANCE.notifyDataChanged();
         showDeleteUndo(deleted);
         refreshBackupReminder();
@@ -1335,6 +1342,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 UiBridge.INSTANCE.notifyDataChanged();
                 return;
             }
+            removeUndoIdsFromTrash(_undoDeleted);
             _undoDeleted = null;
             UiBridge.INSTANCE.clearUndoBanner();
             UiBridge.INSTANCE.notifyDataChanged();
@@ -2237,6 +2245,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 offerSaveOrShare("text/plain", "totpull-otpauth.txt", subject, text);
             } else if (which == 5) {
                 shareDeeplink(selected);
+            } else if (which == ExportFormats.TWOFAS_ENCRYPTED) {
+                promptEncryptedTwoFasExport(selected, subject);
+            } else if (which == ExportFormats.TWOFAS_PLAIN) {
+                String json = ExportEngine.toTwoFasPlain(selected);
+                offerSaveOrShare("application/json", "totpull-2fas.2fas", subject, json);
             } else {
                 showMigrationQrDialog(selected);
             }
@@ -2310,6 +2323,42 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     private void promptEncryptedAegisExport(List<TotpEntry> selected, String subject) {
         promptPassword(R.string.export_password_title, R.string.export_password_hint, true, typed -> {
             encryptAndExportAegis(selected, typed.toCharArray(), subject);
+        });
+    }
+
+    private void promptEncryptedTwoFasExport(List<TotpEntry> selected, String subject) {
+        promptPassword(R.string.export_password_title, R.string.export_password_hint, true, typed -> {
+            encryptAndExportTwoFas(selected, typed.toCharArray(), subject);
+        });
+    }
+
+    private void encryptAndExportTwoFas(List<TotpEntry> selected, char[] password, String subject) {
+        showWorking(R.string.import_aegis_working);
+
+        _importIo.execute(() -> {
+            String encrypted = null;
+            Exception error = null;
+            try {
+                encrypted = ExportEngine.toTwoFasEncrypted(selected, password);
+            } catch (Exception e) {
+                error = e;
+            } finally {
+                Arrays.fill(password, '\0');
+            }
+            final String body = encrypted;
+            final Exception failure = error;
+            runOnUiThread(() -> {
+                hideWorking();
+                if (body != null) {
+                    offerSaveOrShare("application/json", "totpull-2fas-encrypted.2fas",
+                            subject, body);
+                } else {
+                    android.util.Log.e("TOTPull", "encrypted 2FAS export failed", failure);
+                    toast(failure == null
+                            ? getString(R.string.export_failed)
+                            : getString(R.string.export_failed_detail, String.valueOf(failure.getMessage())));
+                }
+            });
         });
     }
 
@@ -3880,7 +3929,8 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 if (groupEntries.isEmpty()) {
                     toast(getString(R.string.group_export_empty));
                 } else {
-                    requestExportSheet(groupEntries);
+                    requireAppLockThen(R.string.app_lock_reauth_export,
+                            () -> requestExportSheet(groupEntries));
                 }
                 return;
             }
@@ -4371,7 +4421,133 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             copy.pinned = entry.pinned;
             copy.sourcePackage = entry.sourcePackage;
             copy.sourceLabel = entry.sourceLabel;
+            copy.iconKey = entry.iconKey;
             return copy;
+        }
+    }
+
+    @Override
+    public List<TrashEntry> trashEntries() {
+        if (_trash == null) {
+            return new ArrayList<>();
+        }
+        _trash.purgeExpired();
+        List<TrashEntry> loaded = _trash.load();
+        return TrashStore.purgeExpired(loaded, System.currentTimeMillis());
+    }
+
+    @Override
+    public int trashCount() {
+        if (_trash == null) {
+            return 0;
+        }
+        return _trash.count();
+    }
+
+    @Override
+    public void onRestoreTrash(String id) {
+        if (_trash == null || id == null || id.isEmpty()) {
+            return;
+        }
+        Set<String> ids = new HashSet<>();
+        ids.add(id);
+        List<TotpEntry> restored = _trash.restoreByIds(ids);
+        if (restored.isEmpty()) {
+            UiBridge.INSTANCE.notifyTrashChanged();
+            return;
+        }
+        List<TotpEntry> previous = copyVault(_entries);
+        Set<String> existingIds = new HashSet<>();
+        for (TotpEntry entry : _entries) {
+            if (entry != null && entry.id != null) {
+                existingIds.add(entry.id);
+            }
+        }
+        for (TotpEntry entry : restored) {
+            if (entry == null) {
+                continue;
+            }
+            if (entry.id != null && existingIds.contains(entry.id)) {
+                continue;
+            }
+            _entries.add(entry);
+            if (entry.id != null) {
+                existingIds.add(entry.id);
+            }
+        }
+        if (!_store.save(_entries)) {
+            _entries.clear();
+            _entries.addAll(previous);
+            _trash.moveToTrash(restored);
+            toast(getString(R.string.probe_save_failed));
+            UiBridge.INSTANCE.notifyDataChanged();
+            UiBridge.INSTANCE.notifyTrashChanged();
+            return;
+        }
+        UiBridge.INSTANCE.notifyDataChanged();
+        UiBridge.INSTANCE.notifyTrashChanged();
+        refreshBackupReminder();
+        toast(getString(R.string.trash_restored));
+    }
+
+    @Override
+    public void onPermanentlyDeleteTrash(String id) {
+        if (_trash == null || id == null || id.isEmpty()) {
+            return;
+        }
+        Set<String> ids = new HashSet<>();
+        ids.add(id);
+        _trash.deletePermanently(ids);
+        UiBridge.INSTANCE.notifyTrashChanged();
+        toast(getString(R.string.trash_deleted));
+    }
+
+    @Override
+    public void onEmptyTrash() {
+        requireAppLockThen(R.string.app_lock_reauth_empty_trash, this::emptyTrashAfterAuth);
+    }
+
+    private void emptyTrashAfterAuth() {
+        if (_trash == null || !_trash.clearAll()) {
+            toast(getString(R.string.probe_save_failed));
+            return;
+        }
+        UiBridge.INSTANCE.notifyTrashChanged();
+        toast(getString(R.string.trash_emptied));
+    }
+
+    @Override
+    public void onReplayOnboarding() {
+        UiBridge.INSTANCE.getShowFirstLaunchGuide().setValue(true);
+    }
+
+    private void moveDeletedToTrash(List<DeletedSlot> deleted) {
+        if (_trash == null || deleted == null || deleted.isEmpty()) {
+            return;
+        }
+        List<TotpEntry> copies = new ArrayList<>(deleted.size());
+        for (DeletedSlot slot : deleted) {
+            if (slot != null && slot.getEntry() != null) {
+                copies.add(slot.getEntry());
+            }
+        }
+        _trash.moveToTrash(copies);
+        UiBridge.INSTANCE.notifyTrashChanged();
+    }
+
+    private void removeUndoIdsFromTrash(List<DeletedSlot> deleted) {
+        if (_trash == null || deleted == null || deleted.isEmpty()) {
+            return;
+        }
+        Set<String> ids = new HashSet<>();
+        for (DeletedSlot slot : deleted) {
+            if (slot != null && slot.getEntry() != null && slot.getEntry().id != null) {
+                ids.add(slot.getEntry().id);
+            }
+        }
+        if (!ids.isEmpty()) {
+            _trash.deletePermanently(ids);
+            UiBridge.INSTANCE.notifyTrashChanged();
         }
     }
 }

@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.os.Build
 import android.os.PersistableBundle
 import android.view.WindowManager
+import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
@@ -44,6 +45,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -54,8 +56,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -72,8 +76,12 @@ import androidx.compose.ui.unit.sp
 import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.TotpStore
+import io.blockman.totpull.TrashStore
+import io.blockman.totpull.icons.IconPackManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -190,6 +198,10 @@ fun EditEntryScreen(
     var secretRevealed by remember { mutableStateOf(false) }
     var showDiscard by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
+    var showIconPicker by remember { mutableStateOf(false) }
+    var iconPickerBackProgress by remember { mutableFloatStateOf(0f) }
+    val packVersion = UiBridge.iconPackVersion.intValue
+    val iconPackInstalled = remember(packVersion) { IconPackManager.meta(context) != null }
     val backProgress = remember { Animatable(0f) }
     val onFinishedState = rememberUpdatedState(onFinished)
 
@@ -210,12 +222,31 @@ fun EditEntryScreen(
         }
     }
 
-    BackHandler(enabled = hasUnsaved && !showDiscard && !showDelete) {
+    BackHandler(enabled = showIconPicker) {
+        showIconPicker = false
+        iconPickerBackProgress = 0f
+    }
+
+    BackHandler(enabled = hasUnsaved && !showDiscard && !showDelete && !showIconPicker) {
         showDiscard = true
     }
 
     PredictiveBackHandler(
-        enabled = hasUnsaved && !showDiscard && !showDelete
+        enabled = showIconPicker && !showDiscard && !showDelete
+    ) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                iconPickerBackProgress = event.progress.coerceIn(0f, 1f)
+            }
+            showIconPicker = false
+            iconPickerBackProgress = 0f
+        } catch (_: CancellationException) {
+            iconPickerBackProgress = 0f
+        }
+    }
+
+    PredictiveBackHandler(
+        enabled = hasUnsaved && !showDiscard && !showDelete && !showIconPicker
     ) { progressFlow ->
         try {
             progressFlow.collect { event ->
@@ -248,8 +279,12 @@ fun EditEntryScreen(
 
     fun deleteEntry() {
         val list = store.load().toMutableList()
+        val removed = list.filter { it.id == entry.id }
         list.removeAll { it.id == entry.id }
         store.save(list)
+        if (removed.isNotEmpty()) {
+            TrashStore(context).moveToTrash(removed)
+        }
         onFinishedState.value()
     }
 
@@ -267,6 +302,7 @@ fun EditEntryScreen(
     val hotp = form.type == EditEntryTypeOption.HOTP
     val steam = form.type == EditEntryTypeOption.STEAM
 
+    Box(Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -339,6 +375,18 @@ fun EditEntryScreen(
                     EditTextFieldRow(
                         value = form.issuer,
                         onValueChange = { form = form.copy(issuer = it) }
+                    )
+                }
+                if (iconPackInstalled) {
+                    FlSectionDivider()
+                    EditIconSelectorRow(
+                        iconKey = form.iconKey,
+                        issuer = form.issuer.ifBlank { form.name },
+                        packVersion = packVersion,
+                        onClick = {
+                            iconPickerBackProgress = 0f
+                            showIconPicker = true
+                        }
                     )
                 }
                 FlSectionDivider()
@@ -706,6 +754,138 @@ fun EditEntryScreen(
         },
         onDismiss = { showDelete = false }
     )
+
+    IconPickerSheet(
+        visible = showIconPicker,
+        currentIconKey = form.iconKey,
+        issuer = form.issuer.ifBlank { form.name },
+        labels = IconPickerLabels(
+            title = stringResource(R.string.icon_picker_title),
+            searchHint = stringResource(R.string.icon_picker_search),
+            autoMatch = stringResource(R.string.icon_picker_auto),
+            autoMatchSubtitle = stringResource(R.string.icon_picker_auto_subtitle),
+            empty = stringResource(R.string.icon_picker_empty),
+            noPack = stringResource(R.string.icon_picker_no_pack),
+            uncategorized = stringResource(R.string.icon_picker_uncategorized)
+        ),
+        backProgress = iconPickerBackProgress,
+        onSelect = { key -> form = form.copy(iconKey = key.trim()) },
+        onDismiss = {
+            showIconPicker = false
+            iconPickerBackProgress = 0f
+        }
+    )
+    }
+}
+
+@Composable
+private fun EditIconSelectorRow(
+    iconKey: String,
+    issuer: String,
+    packVersion: Int,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = FlTheme.colors
+    val auto = iconKey.isBlank()
+    val sizePx = with(LocalDensity.current) { 36.dp.roundToPx() }
+    var bitmap by remember(iconKey, issuer, packVersion, sizePx) {
+        mutableStateOf<Bitmap?>(null)
+    }
+    LaunchedEffect(iconKey, issuer, packVersion, sizePx) {
+        bitmap = withContext(Dispatchers.IO) {
+            IconPackManager.loadIconBitmap(context, issuer, iconKey, sizePx)
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val loaded = bitmap
+        if (loaded != null && !loaded.isRecycled) {
+            Image(
+                bitmap = loaded.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+        } else {
+            val letter = issuer.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.inset),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = letter,
+                    style = TextStyle(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurfaceSecondary,
+                        letterSpacing = 0.sp
+                    )
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            BasicText(
+                text = stringResource(R.string.field_icon),
+                style = TextStyle(
+                    color = colors.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp
+                )
+            )
+            BasicText(
+                text = if (auto) {
+                    stringResource(R.string.icon_picker_auto)
+                } else {
+                    iconKey
+                },
+                style = TextStyle(
+                    color = colors.onSurfaceTertiary,
+                    fontSize = 12.sp,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (auto) {
+            BasicText(
+                text = stringResource(R.string.icon_auto_badge),
+                style = TextStyle(
+                    color = colors.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(FlCorners.Pill))
+                    .background(colors.primaryContainer)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Image(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
+            modifier = Modifier.size(16.dp)
+        )
+    }
 }
 
 data class EditGroupUiState(

@@ -6,6 +6,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.WindowCompat
 import io.blockman.totpull.LocaleHelper
+import io.blockman.totpull.icons.IconPackManager
 
 class EditEntryActivity : AppCompatActivity() {
     override fun attachBaseContext(base: android.content.Context) {
@@ -20,6 +21,7 @@ class EditEntryActivity : AppCompatActivity() {
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         installBackDispatcherOwners()
+        IconPackManager.publish(this)
         val entryId = intent.getStringExtra(EXTRA_ID)
         setContent {
             EditorTheme {
