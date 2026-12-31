@@ -85,6 +85,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -118,9 +119,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -303,13 +306,15 @@ internal fun ImportSheetContent(
     var fileQuery by remember { mutableStateOf("") }
     var appQuery by remember { mutableStateOf("") }
     var rootHeightPx by remember { mutableFloatStateOf(0f) }
-    var routeHeightPx by remember { mutableFloatStateOf(0f) }
     var transferHeightPx by remember { mutableFloatStateOf(0f) }
     var progress by remember { mutableFloatStateOf(1f) }
     var navJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
+    val routeHeightsPx = remember(density.density, density.fontScale) {
+        mutableStateMapOf<String, Float>()
+    }
     val nestedBack = isSheetOpen && (topPage != ImportSubPage.ROOT || underPage != null)
     val nestedBackState = rememberUpdatedState(onNestedBackChanged)
     // Keep parent sheet-back gating in the same frame as this page, and always
@@ -366,12 +371,13 @@ internal fun ImportSheetContent(
             }
             if (previous != ImportSubPage.TRANSFER) {
                 transferRequest = null
+                transferHeightPx = 0f
             }
         }
     }
 
     fun pushPage(next: ImportSubPage) {
-        if (next == topPage) return
+        if (next == topPage || backCommitInFlight) return
         focusManager.clearFocus()
         navJob?.cancel()
         Snapshot.withMutableSnapshot {
@@ -390,7 +396,11 @@ internal fun ImportSheetContent(
         focusManager.clearFocus()
         navJob?.cancel()
         val alreadyOnTransfer = topPage == ImportSubPage.TRANSFER
+        val sameRequest = transferRequest === request
         Snapshot.withMutableSnapshot {
+            if (!sameRequest) {
+                transferHeightPx = 0f
+            }
             transferRequest = request
             if (!alreadyOnTransfer) {
                 transferParentPage = topPage
@@ -408,6 +418,7 @@ internal fun ImportSheetContent(
     }
 
     fun popPage() {
+        if (backCommitInFlight) return
         val previous = previousPage() ?: return
         focusManager.clearFocus()
         navJob?.cancel()
@@ -463,30 +474,36 @@ internal fun ImportSheetContent(
     }
 
     val level2Px = with(density) { IMPORT_LEVEL2_HEIGHT.toPx() }
+    val activeRoutePkg = routeTarget?.packageName
     fun heightOf(page: ImportSubPage): Float = when (page) {
         ImportSubPage.ROOT -> rootHeightPx
         ImportSubPage.FILE_FORMATS, ImportSubPage.FROM_APP -> level2Px
-        ImportSubPage.FROM_APP_ROUTE -> routeHeightPx
+        ImportSubPage.FROM_APP_ROUTE -> activeRoutePkg?.let { routeHeightsPx[it] } ?: 0f
         ImportSubPage.TRANSFER -> transferHeightPx
     }
     val rawTopHeight = heightOf(topPage)
     val rawUnderHeight = underPage?.let { heightOf(it) } ?: rawTopHeight
-    val topHeight = if (rawTopHeight > 1f) rawTopHeight else rawUnderHeight
-    val underHeight = if (rawUnderHeight > 1f) rawUnderHeight else topHeight
-    val displayHeightPx = if (underPage != null && topHeight > 1f && underHeight > 1f) {
-        flLerp(underHeight, topHeight, progress)
-    } else {
-        topHeight
-    }
+    val displayHeightPx = resolveImportDisplayHeightPx(
+        topHeightPx = rawTopHeight,
+        underHeightPx = rawUnderHeight,
+        hasUnderPage = underPage != null,
+        progress = progress
+    )
 
     val showing = buildList {
         underPage?.let { add(it) }
         add(topPage)
     }.distinct()
 
-    val measuringTransfer = (topPage == ImportSubPage.TRANSFER || underPage == ImportSubPage.TRANSFER) &&
+    val measuringTransfer = topPage == ImportSubPage.TRANSFER &&
+        underPage == null &&
         transferHeightPx <= 1f
     val wrapTransfer = topPage == ImportSubPage.TRANSFER && underPage == null
+    val fillContainer = shouldFillImportCardContainer(
+        measuringTransfer = measuringTransfer,
+        wrapTransfer = wrapTransfer,
+        displayHeightPx = displayHeightPx
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -510,10 +527,13 @@ internal fun ImportSheetContent(
                     progress = progress,
                     fillHeight = page == ImportSubPage.FILE_FORMATS ||
                         page == ImportSubPage.FROM_APP,
+                    fillContainer = fillContainer,
                     onMeasuredHeight = { measured ->
                         when (page) {
                             ImportSubPage.ROOT -> if (measured > 1f) rootHeightPx = measured
-                            ImportSubPage.FROM_APP_ROUTE -> if (measured > 1f) routeHeightPx = measured
+                            ImportSubPage.FROM_APP_ROUTE -> if (measured > 1f && activeRoutePkg != null) {
+                                routeHeightsPx[activeRoutePkg] = measured
+                            }
                             ImportSubPage.TRANSFER -> if (measured > 1f) transferHeightPx = measured
                             else -> Unit
                         }
@@ -582,18 +602,26 @@ internal fun ImportCardLayer(
     progress: Float,
     fillHeight: Boolean,
     onMeasuredHeight: (Float) -> Unit,
+    fillContainer: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colors = FlTheme.colors
+    val density = LocalDensity.current
+    val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.roundToPx() }
+    val maxMeasureHeightPx = with(density) {
+        min(TRANSFER_SHEET_MAX_HEIGHT.roundToPx(), screenHeightPx).coerceAtLeast(1)
+    }
     val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val dir = if (ltr) 1f else -1f
     val covered = (1f - progress).coerceIn(0f, 1f)
     val underCover = progress.coerceIn(0f, 1f)
     val moving = progress < 0.999f
+    val shadowAlpha = importCardShadowAlpha(progress)
+    val cardFillsHeight = fillHeight || fillContainer
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
+            .then(if (cardFillsHeight) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
             .zIndex(if (isTop) 1f else 0f)
             .graphicsLayer {
                 translationX = when {
@@ -603,13 +631,15 @@ internal fun ImportCardLayer(
                 }
             }
             .then(
-                if (isTop && moving) {
+                if (isTop && shadowAlpha > 0f) {
                     Modifier.drawBehind {
                         val sigma = 12.dp.toPx()
                         val shadowW = 3f * sigma
                         val shares = floatArrayOf(0.5f, 0.3085f, 0.1587f, 0.0668f, 0.0228f, 0f)
                         val stops = floatArrayOf(0f, 1f / 6f, 1f / 3f, 0.5f, 2f / 3f, 1f)
-                        val shadowColors = shares.map { Color.Black.copy(alpha = 0.04f * it) }
+                        val shadowColors = shares.map {
+                            Color.Black.copy(alpha = 0.04f * shadowAlpha * it)
+                        }
                         if (ltr) {
                             drawRect(
                                 brush = Brush.horizontalGradient(
@@ -639,15 +669,40 @@ internal fun ImportCardLayer(
                     Modifier
                 }
             )
-            .onSizeChanged { size ->
-                if (!fillHeight) onMeasuredHeight(size.height.toFloat())
-            }
             .background(colors.sheet)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
+                .then(
+                    when {
+                        fillHeight -> Modifier.fillMaxHeight()
+                        fillContainer -> Modifier.layout { measurable, constraints ->
+                            // Use a finite maxHeight so nested verticalScroll pages (e.g. ROOT)
+                            // never receive Constraints.Infinity while still reporting natural height.
+                            val maxH = if (constraints.hasBoundedHeight) {
+                                maxOf(constraints.maxHeight, maxMeasureHeightPx)
+                            } else {
+                                maxMeasureHeightPx
+                            }
+                            val placeable = measurable.measure(
+                                constraints.copy(minHeight = 0, maxHeight = maxH)
+                            )
+                            val reportedHeight = if (constraints.hasBoundedHeight) {
+                                min(placeable.height, constraints.maxHeight)
+                            } else {
+                                placeable.height
+                            }
+                            layout(placeable.width, reportedHeight) {
+                                placeable.placeRelative(0, 0)
+                            }
+                        }
+                        else -> Modifier.wrapContentHeight()
+                    }
+                )
+                .onSizeChanged { size ->
+                    if (!fillHeight) onMeasuredHeight(size.height.toFloat())
+                }
                 .padding(horizontal = 20.dp)
         ) {
             content()
