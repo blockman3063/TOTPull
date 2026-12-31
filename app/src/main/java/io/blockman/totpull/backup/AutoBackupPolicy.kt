@@ -15,7 +15,10 @@ object AutoBackupPolicy {
     const val INTERVAL_EVERY_3_DAYS = 3
     const val INTERVAL_WEEKLY = 7
 
-    const val DEFAULT_RETENTION_COUNT = 5
+    const val RETENTION_3 = 3
+    const val RETENTION_5 = 5
+    const val RETENTION_10 = 10
+    const val DEFAULT_RETENTION_COUNT = RETENTION_5
     const val AUTO_BACKUP_PREFIX = "totpull-auto-"
     const val AUTO_BACKUP_SUFFIX = ".totpull"
 
@@ -48,6 +51,17 @@ object AutoBackupPolicy {
             INTERVAL_WEEKLY,
             -> days
             else -> INTERVAL_OFF
+        }
+    }
+
+    @JvmStatic
+    fun sanitizeRetentionCount(count: Int): Int {
+        return when (count) {
+            RETENTION_3,
+            RETENTION_5,
+            RETENTION_10,
+            -> count
+            else -> DEFAULT_RETENTION_COUNT
         }
     }
 

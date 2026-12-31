@@ -4,9 +4,15 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.InvalidKeyException;
 import java.security.KeyStore;
+import java.security.UnrecoverableKeyException;
+import java.util.Arrays;
 
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -29,10 +35,17 @@ final class AutoBackupPasswordCipher {
         if (password == null || password.length == 0) {
             return "";
         }
-        byte[] plain = new String(password).getBytes(StandardCharsets.UTF_8);
-        byte[] blob = encrypt(plain);
-        clear(plain);
-        return Base64.encodeToString(blob, Base64.NO_WRAP);
+        ByteBuffer encoded = StandardCharsets.UTF_8.encode(CharBuffer.wrap(password));
+        byte[] plain = null;
+        try {
+            plain = new byte[encoded.remaining()];
+            encoded.get(plain);
+            byte[] blob = encrypt(plain);
+            return Base64.encodeToString(blob, Base64.NO_WRAP);
+        } finally {
+            clear(plain);
+            clear(encoded);
+        }
     }
 
     static char[] unwrap(String wrappedB64) throws Exception {
@@ -40,10 +53,19 @@ final class AutoBackupPasswordCipher {
             return new char[0];
         }
         byte[] blob = Base64.decode(wrappedB64, Base64.NO_WRAP);
-        byte[] plain = decrypt(blob);
-        char[] out = new String(plain, StandardCharsets.UTF_8).toCharArray();
-        clear(plain);
-        return out;
+        byte[] plain = null;
+        CharBuffer decoded = null;
+        try {
+            plain = decrypt(blob);
+            decoded = StandardCharsets.UTF_8.decode(ByteBuffer.wrap(plain));
+            char[] out = new char[decoded.remaining()];
+            decoded.get(out);
+            return out;
+        } finally {
+            clear(blob);
+            clear(plain);
+            clear(decoded);
+        }
     }
 
     private static byte[] encrypt(byte[] plain) throws Exception {
@@ -67,9 +89,13 @@ final class AutoBackupPasswordCipher {
         System.arraycopy(data, 0, iv, 0, IV_LEN);
         byte[] ct = new byte[data.length - IV_LEN];
         System.arraycopy(data, IV_LEN, ct, 0, ct.length);
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
-        return cipher.doFinal(ct);
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
+            return cipher.doFinal(ct);
+        } catch (InvalidKeyException | AEADBadTagException e) {
+            throw new KeyInvalidatedException("auto-backup key invalidated or unwrap failed", e);
+        }
     }
 
     private static SecretKey getOrCreateKey() throws Exception {
@@ -95,20 +121,55 @@ final class AutoBackupPasswordCipher {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (!ks.containsAlias(KEY_ALIAS)) {
-            throw new IllegalStateException("auto-backup key missing");
+            throw new KeyInvalidatedException("auto-backup key missing");
         }
-        SecretKey key = (SecretKey) ks.getKey(KEY_ALIAS, null);
+        final SecretKey key;
+        try {
+            key = (SecretKey) ks.getKey(KEY_ALIAS, null);
+        } catch (UnrecoverableKeyException e) {
+            throw new KeyInvalidatedException("auto-backup key unrecoverable", e);
+        }
         if (key == null) {
-            throw new IllegalStateException("auto-backup key unreadable");
+            throw new KeyInvalidatedException("auto-backup key unreadable");
         }
         return key;
     }
 
     private static void clear(byte[] bytes) {
         if (bytes != null) {
-            for (int i = 0; i < bytes.length; i++) {
-                bytes[i] = 0;
+            Arrays.fill(bytes, (byte) 0);
+        }
+    }
+
+    private static void clear(ByteBuffer buf) {
+        if (buf == null) {
+            return;
+        }
+        if (buf.hasArray() && !buf.isReadOnly()) {
+            Arrays.fill(buf.array(), buf.arrayOffset(), buf.arrayOffset() + buf.capacity(), (byte) 0);
+        } else if (!buf.isReadOnly()) {
+            int pos = buf.position();
+            buf.clear();
+            while (buf.hasRemaining()) {
+                buf.put((byte) 0);
             }
+            buf.position(pos);
+        }
+    }
+
+    private static void clear(CharBuffer buf) {
+        if (buf == null) {
+            return;
+        }
+        if (buf.hasArray() && !buf.isReadOnly()) {
+            Arrays.fill(buf.array(), buf.arrayOffset(), buf.arrayOffset() + buf.capacity(), '\0');
+        } else if (!buf.isReadOnly()) {
+            int pos = buf.position();
+            buf.clear();
+            while (buf.hasRemaining()) {
+                buf.put('\0');
+            }
+            buf.position(pos);
         }
     }
 }

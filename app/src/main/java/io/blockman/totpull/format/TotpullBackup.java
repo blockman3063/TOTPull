@@ -154,11 +154,13 @@ public final class TotpullBackup {
         byte[] salt = new byte[SALT_LEN];
         byte[] iv = new byte[IV_LEN];
         byte[] key = null;
+        byte[] plainBytes = null;
         try {
             rng.nextBytes(salt);
             rng.nextBytes(iv);
             key = Scrypt.derive(password, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P, KEY_LEN);
-            byte[] encrypted = gcmEncrypt(key, iv, plain.getBytes(StandardCharsets.UTF_8));
+            plainBytes = plain.getBytes(StandardCharsets.UTF_8);
+            byte[] encrypted = gcmEncrypt(key, iv, plainBytes);
             byte[] cipherText = Arrays.copyOfRange(encrypted, 0, encrypted.length - TAG_LEN);
             byte[] tag = Arrays.copyOfRange(encrypted, encrypted.length - TAG_LEN, encrypted.length);
 
@@ -187,6 +189,9 @@ public final class TotpullBackup {
         } catch (Exception e) {
             throw new TotpullException(Reason.BAD_FORMAT, "failed to encrypt TOTPull backup", e);
         } finally {
+            if (plainBytes != null) {
+                Arrays.fill(plainBytes, (byte) 0);
+            }
             if (key != null) {
                 Arrays.fill(key, (byte) 0);
             }
@@ -232,6 +237,7 @@ public final class TotpullBackup {
         }
 
         byte[] key = null;
+        byte[] plain = null;
         try {
             byte[] salt = fromHex(kdf.optString("salt", ""));
             int n = kdf.optInt("n", 0);
@@ -245,7 +251,7 @@ public final class TotpullBackup {
                 throw new TotpullException(Reason.BAD_FORMAT, "invalid cipher parameters", null);
             }
             key = Scrypt.derive(password, salt, n, r, p, KEY_LEN);
-            byte[] plain = gcmDecrypt(key, iv, concat(cipherText, tag));
+            plain = gcmDecrypt(key, iv, concat(cipherText, tag));
             return decodePlain(new String(plain, StandardCharsets.UTF_8));
         } catch (TotpullException e) {
             throw e;
@@ -256,6 +262,9 @@ public final class TotpullBackup {
         } catch (Exception e) {
             throw new TotpullException(Reason.BAD_FORMAT, "failed to decrypt TOTPull backup", e);
         } finally {
+            if (plain != null) {
+                Arrays.fill(plain, (byte) 0);
+            }
             if (key != null) {
                 Arrays.fill(key, (byte) 0);
             }
