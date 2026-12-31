@@ -36,6 +36,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.blockman.totpull.R
+import io.blockman.totpull.backup.BackupPasswordStrength
 
 @Composable
 internal fun HostDialogOverlay() {
@@ -63,12 +64,18 @@ internal fun HostDialogOverlay() {
                 password.onCancel.run()
             },
             content = {
-                HostDialogField(
-                    value = typed,
-                    onValueChange = { typed = it },
-                    hint = password.hint,
-                    password = true
-                )
+                Column(Modifier.fillMaxWidth()) {
+                    HostDialogField(
+                        value = typed,
+                        onValueChange = { typed = it },
+                        hint = password.hint,
+                        password = true
+                    )
+                    if (password.confirm) {
+                        Spacer(Modifier.height(10.dp))
+                        BackupPasswordStrengthIndicator(password = typed)
+                    }
+                }
             }
         )
     }
@@ -209,6 +216,66 @@ internal fun HostDialogOverlay() {
                     )
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun BackupPasswordStrengthIndicator(password: String) {
+    val colors = FlTheme.colors
+    val level = BackupPasswordStrength.evaluate(password)
+    val filled = when (level) {
+        BackupPasswordStrength.Level.EMPTY -> 0
+        BackupPasswordStrength.Level.WEAK -> 1
+        BackupPasswordStrength.Level.FAIR -> 2
+        BackupPasswordStrength.Level.STRONG -> 3
+    }
+    val accent = when (level) {
+        BackupPasswordStrength.Level.EMPTY -> colors.onSurfaceTertiary
+        BackupPasswordStrength.Level.WEAK -> colors.danger
+        BackupPasswordStrength.Level.FAIR -> colors.warning
+        BackupPasswordStrength.Level.STRONG -> colors.success
+    }
+    val label = when (level) {
+        BackupPasswordStrength.Level.EMPTY -> stringResource(R.string.backup_password_strength_hint)
+        BackupPasswordStrength.Level.WEAK -> stringResource(R.string.backup_password_strength_weak)
+        BackupPasswordStrength.Level.FAIR -> stringResource(R.string.backup_password_strength_fair)
+        BackupPasswordStrength.Level.STRONG -> stringResource(R.string.backup_password_strength_strong)
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (index in 0 until 3) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(FlCorners.Pill))
+                        .background(if (index < filled) accent else colors.inset)
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        BasicText(
+            text = label,
+            style = TextStyle(
+                color = accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+        )
+        if (level != BackupPasswordStrength.Level.EMPTY) {
+            Spacer(Modifier.height(2.dp))
+            BasicText(
+                text = stringResource(R.string.backup_password_strength_hint),
+                style = TextStyle(
+                    color = colors.onSurfaceSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Normal
+                )
+            )
         }
     }
 }

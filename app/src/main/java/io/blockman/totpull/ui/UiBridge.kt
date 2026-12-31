@@ -239,6 +239,15 @@ object UiBridge {
 
         /** Run an immediate local auto-backup check through [io.blockman.totpull.backup.AutoBackupManager]. */
         fun onRunAutoBackupNow()
+
+        /** Clear a custom SAF tree so auto-backup writes to the app-managed default folder. */
+        fun onResetAutoBackupFolder()
+
+        /** Persist how many local auto-backup files to keep (`3`, `5`, or `10`). */
+        fun onAutoBackupRetentionChanged(count: Int)
+
+        /** Drop the wrapped auto-backup passphrase and cancel scheduled jobs. */
+        fun onClearAutoBackupPassphrase()
     }
 
     @Volatile
@@ -419,6 +428,7 @@ object UiBridge {
     /** Bumped after local auto-backup prefs change so Settings recomposes. */
     val autoBackupRevision = mutableIntStateOf(0)
     val appLockSheetRequest = mutableStateOf<AppLockSetupMode?>(null)
+    val appLockReauthRequest = mutableStateOf<AppLockReauthRequest?>(null)
     val passwordPromptRequest = mutableStateOf<PasswordPromptRequest?>(null)
     val workingVisible = mutableStateOf(false)
     val workingMessage = mutableStateOf("")
@@ -597,6 +607,10 @@ object UiBridge {
 
     fun requestAppLockSheet(mode: AppLockSetupMode) {
         appLockSheetRequest.value = mode
+    }
+
+    fun requestAppLockReauth(request: AppLockReauthRequest) {
+        appLockReauthRequest.value = request
     }
 
     fun requestPasswordPrompt(request: PasswordPromptRequest) {

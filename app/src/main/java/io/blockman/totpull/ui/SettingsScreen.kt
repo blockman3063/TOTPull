@@ -1,10 +1,12 @@
 package io.blockman.totpull.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -81,6 +83,7 @@ import io.blockman.totpull.Capabilities
 import io.blockman.totpull.HookStatus
 import io.blockman.totpull.LocaleHelper
 import io.blockman.totpull.R
+import io.blockman.totpull.backup.AutoBackupManager
 import io.blockman.totpull.backup.AutoBackupPolicy
 import io.blockman.totpull.backup.AutoBackupPrefs
 import io.blockman.totpull.icons.IconPackManager
@@ -999,8 +1002,45 @@ private fun PrivacyL2(
                     subtitle = stringResource(R.string.settings_app_lock_biometric_hint),
                     checked = appLockBiometric,
                     onCheckedChange = { enabled ->
-                        AppLockManager.setBiometric(context, enabled)
-                        UiBridge.setAppLockBiometric(AppPrefs.appLockBiometric(context))
+                        if (!enabled) {
+                            AppLockManager.setBiometric(context, false)
+                            UiBridge.setAppLockBiometric(AppPrefs.appLockBiometric(context))
+                        } else {
+                            val activity = context as? Activity
+                            if (activity == null) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.settings_app_lock_biometric_enable_failed),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                AppLockBiometrics.verifyToEnable(
+                                    activity = activity,
+                                    title = context.getString(
+                                        R.string.settings_app_lock_biometric_enable_title
+                                    ),
+                                    subtitle = context.getString(
+                                        R.string.settings_app_lock_biometric_enable_subtitle
+                                    ),
+                                    negative = context.getString(R.string.cancel),
+                                    onVerified = {
+                                        AppLockManager.setBiometric(context, true)
+                                        UiBridge.setAppLockBiometric(
+                                            AppPrefs.appLockBiometric(context)
+                                        )
+                                    },
+                                    onFailedOrCanceled = {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(
+                                                R.string.settings_app_lock_biometric_enable_failed
+                                            ),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
                     }
                 )
             }
@@ -1382,9 +1422,33 @@ private fun DataBackupL2(
                 .format(java.util.Date(lastBackupAt))
     }
     val intervalDays = remember(autoBackupRevision) { AutoBackupPrefs.intervalDays(context) }
-    val folderSet = remember(autoBackupRevision) { AutoBackupPrefs.treeUri(context) != null }
+    val treeUri = remember(autoBackupRevision) { AutoBackupPrefs.treeUri(context) }
+    val folderSet = treeUri != null
     val passphraseSet = remember(autoBackupRevision) { AutoBackupPrefs.hasWrappedPassword(context) }
+    val retentionCount = remember(autoBackupRevision) { AutoBackupPrefs.retentionCount(context) }
+    val lastStatus = remember(autoBackupRevision) { AutoBackupPrefs.lastStatus(context) }
+    val lastErrorCode = remember(autoBackupRevision) { AutoBackupPrefs.lastErrorCode(context) }
+    val lastAttemptAt = remember(autoBackupRevision) { AutoBackupPrefs.lastAttemptAt(context) }
+    val defaultFolderPath = remember { AutoBackupManager.defaultBackupDir(context).absolutePath }
+    val customFolderLabel = remember(autoBackupRevision, treeUri) {
+        if (treeUri == null) {
+            ""
+        } else {
+            safFolderLabel(context, treeUri)
+        }
+    }
+    val lastAttemptLabel = if (lastAttemptAt <= 0L) {
+        stringResource(R.string.backup_last_never)
+    } else {
+        android.text.format.DateFormat.getMediumDateFormat(context)
+            .format(java.util.Date(lastAttemptAt)) + " " +
+            android.text.format.DateFormat.getTimeFormat(context)
+                .format(java.util.Date(lastAttemptAt))
+    }
+    val lastStatusLabel = autoBackupStatusLabel(lastStatus, lastErrorCode, lastAttemptLabel)
     var scheduleSheet by remember { mutableStateOf(false) }
+    var retentionSheet by remember { mutableStateOf(false) }
+    var confirmClearPassphrase by remember { mutableStateOf(false) }
     FlSectionGroup {
         SettingsClickableRow(
             iconRes = R.drawable.ic_export,
@@ -1420,14 +1484,38 @@ private fun DataBackupL2(
             onClick = { scheduleSheet = true }
         )
         FlSectionDivider()
-        SettingsClickableRow(
+        SettingsValueRow(
             iconRes = R.drawable.ic_folder,
             title = stringResource(R.string.auto_backup_folder),
-            value = stringResource(
-                if (folderSet) R.string.auto_backup_folder_set else R.string.auto_backup_folder_none
-            ),
+            value = if (folderSet) {
+                customFolderLabel.ifBlank { stringResource(R.string.auto_backup_folder_set) }
+            } else {
+                stringResource(R.string.auto_backup_folder_default)
+            },
+            valueColor = colors.onSurfaceSecondary
+        )
+        if (!folderSet) {
+            FlSectionDivider()
+            SettingsValueRow(
+                title = stringResource(R.string.auto_backup_folder_default),
+                value = defaultFolderPath,
+                valueColor = colors.onSurfaceSecondary
+            )
+        }
+        FlSectionDivider()
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_folder,
+            title = stringResource(R.string.auto_backup_choose_folder),
             onClick = { UiBridge.host?.onPickAutoBackupFolder() }
         )
+        if (folderSet) {
+            FlSectionDivider()
+            SettingsClickableRow(
+                title = stringResource(R.string.auto_backup_reset_folder),
+                showChevron = false,
+                onClick = { UiBridge.host?.onResetAutoBackupFolder() }
+            )
+        }
         FlSectionDivider()
         SettingsClickableRow(
             iconRes = R.drawable.ic_lock,
@@ -1440,6 +1528,31 @@ private fun DataBackupL2(
                 }
             ),
             onClick = { UiBridge.host?.onSetAutoBackupPassphrase() }
+        )
+        if (passphraseSet) {
+            FlSectionDivider()
+            SettingsClickableRow(
+                title = stringResource(R.string.auto_backup_clear_passphrase),
+                titleColor = colors.danger,
+                showChevron = false,
+                onClick = { confirmClearPassphrase = true }
+            )
+        }
+        FlSectionDivider()
+        SettingsClickableRow(
+            title = stringResource(R.string.auto_backup_retention),
+            value = stringResource(R.string.auto_backup_retention_count, retentionCount),
+            onClick = { retentionSheet = true }
+        )
+        FlSectionDivider()
+        SettingsValueRow(
+            title = stringResource(R.string.auto_backup_last_status),
+            value = lastStatusLabel,
+            valueColor = if (lastStatus == AutoBackupPrefs.STATUS_FAILED) {
+                colors.danger
+            } else {
+                colors.onSurfaceSecondary
+            }
         )
         FlSectionDivider()
         SettingsClickableRow(
@@ -1469,6 +1582,29 @@ private fun DataBackupL2(
             onDismiss = { scheduleSheet = false }
         )
     }
+    if (retentionSheet) {
+        AutoBackupRetentionSheet(
+            selectedCount = retentionCount,
+            onSelect = { count ->
+                UiBridge.host?.onAutoBackupRetentionChanged(count)
+                retentionSheet = false
+            },
+            onDismiss = { retentionSheet = false }
+        )
+    }
+    FlAlertDialog(
+        visible = confirmClearPassphrase,
+        title = stringResource(R.string.auto_backup_clear_passphrase),
+        message = stringResource(R.string.auto_backup_passphrase),
+        confirmText = stringResource(R.string.auto_backup_clear_passphrase),
+        cancelText = stringResource(R.string.cancel),
+        destructive = true,
+        onConfirm = {
+            confirmClearPassphrase = false
+            UiBridge.host?.onClearAutoBackupPassphrase()
+        },
+        onDismiss = { confirmClearPassphrase = false }
+    )
 }
 
 @Composable
@@ -1481,6 +1617,110 @@ private fun autoBackupScheduleLabel(intervalDays: Int): String {
             else -> R.string.auto_backup_off
         }
     )
+}
+
+@Composable
+private fun autoBackupStatusLabel(
+    lastStatus: String,
+    lastErrorCode: String,
+    lastAttemptLabel: String
+): String {
+    val statusText = when (lastStatus) {
+        AutoBackupPrefs.STATUS_OK -> stringResource(R.string.auto_backup_status_ok)
+        AutoBackupPrefs.STATUS_FAILED -> autoBackupErrorLabel(lastErrorCode)
+        AutoBackupPrefs.STATUS_SKIPPED -> stringResource(R.string.auto_backup_status_skipped)
+        else -> stringResource(R.string.backup_last_never)
+    }
+    return if (lastStatus.isEmpty()) {
+        statusText
+    } else {
+        "$statusText · $lastAttemptLabel"
+    }
+}
+
+@Composable
+private fun autoBackupErrorLabel(errorCode: String): String {
+    return stringResource(
+        when (errorCode) {
+            AutoBackupManager.ErrorCode.KEYSTORE_INVALIDATED.name ->
+                R.string.auto_backup_error_keystore
+            AutoBackupManager.ErrorCode.SAF_PERMISSION_REVOKED.name ->
+                R.string.auto_backup_error_saf
+            AutoBackupManager.ErrorCode.EMPTY_VAULT.name ->
+                R.string.auto_backup_error_empty
+            AutoBackupManager.ErrorCode.NO_PASSWORD.name ->
+                R.string.auto_backup_error_no_password
+            AutoBackupManager.ErrorCode.VAULT_READ_FAILED.name ->
+                R.string.auto_backup_error_vault_read
+            AutoBackupManager.ErrorCode.IO_ERROR.name ->
+                R.string.auto_backup_error_io
+            else -> R.string.auto_backup_status_failed
+        }
+    )
+}
+
+private fun safFolderLabel(context: Context, treeUri: Uri): String {
+    return try {
+        val docId = DocumentsContract.getTreeDocumentId(treeUri)
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+        context.contentResolver.query(
+            docUri,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                cursor.getString(0)
+            } else {
+                null
+            }
+        } ?: treeUri.lastPathSegment ?: treeUri.toString()
+    } catch (_: Exception) {
+        treeUri.lastPathSegment ?: treeUri.toString()
+    }
+}
+
+@Composable
+private fun AutoBackupRetentionSheet(
+    selectedCount: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val options = listOf(
+        AutoBackupPolicy.RETENTION_3,
+        AutoBackupPolicy.RETENTION_5,
+        AutoBackupPolicy.RETENTION_10
+    )
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(FlCorners.Dialog))
+                .background(colors.sheet)
+                .padding(horizontal = 8.dp, vertical = 12.dp)
+        ) {
+            BasicText(
+                text = stringResource(R.string.auto_backup_retention),
+                style = TextStyle(
+                    color = colors.onSurface,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.sp
+                ),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+            for (count in options) {
+                SettingsClickableRow(
+                    title = stringResource(R.string.auto_backup_retention_count, count),
+                    value = if (count == selectedCount) "✓" else null,
+                    showChevron = false,
+                    onClick = { onSelect(count) }
+                )
+            }
+        }
+    }
 }
 
 @Composable
