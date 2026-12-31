@@ -16,6 +16,64 @@ import java.util.zip.ZipOutputStream
 class AegisIconPackTest {
 
     @Test
+    fun downloadProgressFractionAndPercentWithKnownTotal() {
+        val idle = DownloadProgress()
+        assertEquals(DownloadStage.IDLE, idle.stage)
+        assertEquals(0L, idle.bytesRead)
+        assertEquals(-1L, idle.totalBytes)
+
+        val half = DownloadProgress(
+            stage = DownloadStage.DOWNLOADING,
+            bytesRead = 50L,
+            totalBytes = 100L
+        )
+        assertEquals(0.5f, half.fraction!!, 0.0001f)
+        assertEquals(50, half.percent)
+
+        val complete = DownloadProgress(
+            stage = DownloadStage.DOWNLOADING,
+            bytesRead = 100L,
+            totalBytes = 100L
+        )
+        assertEquals(1f, complete.fraction!!, 0.0001f)
+        assertEquals(100, complete.percent)
+
+        val extracting = DownloadProgress(
+            stage = DownloadStage.EXTRACTING,
+            bytesRead = 2048L,
+            totalBytes = 2048L
+        )
+        assertEquals(1f, extracting.fraction!!, 0.0001f)
+        assertEquals(100, extracting.percent)
+    }
+
+    @Test
+    fun downloadProgressUnknownTotalHasNullFractionAndPercent() {
+        val unknown = DownloadProgress(
+            stage = DownloadStage.DOWNLOADING,
+            bytesRead = 1234L,
+            totalBytes = -1L
+        )
+        assertNull(unknown.fraction)
+        assertNull(unknown.percent)
+
+        val zeroTotal = DownloadProgress(bytesRead = 10L, totalBytes = 0L)
+        assertNull(zeroTotal.fraction)
+        assertNull(zeroTotal.percent)
+    }
+
+    @Test
+    fun downloadProgressClampsFractionAndPercent() {
+        val over = DownloadProgress(bytesRead = 250L, totalBytes = 100L)
+        assertEquals(1f, over.fraction!!, 0.0001f)
+        assertEquals(100, over.percent)
+
+        val under = DownloadProgress(bytesRead = -10L, totalBytes = 100L)
+        assertEquals(0f, under.fraction!!, 0.0001f)
+        assertEquals(0, under.percent)
+    }
+
+    @Test
     fun parsePackJsonV1IssuerArray() {
         val pack = AegisIconPack.parsePackJson(
             """
