@@ -108,10 +108,15 @@ internal fun stripSha256Digest(raw: String): String {
 }
 
 /**
- * Installed Aegis icon pack stored privately under [Context.getFilesDir]/icon_pack/.
+ * Installed Aegis icon packs stored privately under [Context.getFilesDir]/icon_packs/<packId>/
+ * with priority ordering persisted in [Context.getFilesDir]/icon_packs/registry.json.
  *
- * Network access happens only from [downloadOfficialPack] and [checkOfficialPackUpdate],
- * and only after the user explicitly taps Download or Check for updates.
+ * Legacy single-pack installs under [Context.getFilesDir]/icon_pack/ are migrated automatically
+ * on first access.
+ *
+ * Network access happens only from [downloadPresetPack], [checkPresetPackUpdate],
+ * [downloadOfficialPack], and [checkOfficialPackUpdate], and only after the user explicitly
+ * taps Download or Check for updates.
  */
 object IconPackManager {
     const val OFFICIAL_PACK_URL =
@@ -119,7 +124,11 @@ object IconPackManager {
     const val OFFICIAL_RELEASE_API =
         "https://api.github.com/repos/aegis-icons/aegis-icons/releases/latest"
 
-    private const val DIR_NAME = "icon_pack"
+    val PRESET_SOURCES: List<IconPackSource> = IconPackRegistry.PRESET_SOURCES
+
+    private const val LEGACY_DIR_NAME = "icon_pack"
+    private const val PACKS_DIR_NAME = "icon_packs"
+    private const val REGISTRY_FILE_NAME = "registry.json"
     private const val META_NAME = "meta.json"
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
@@ -134,7 +143,9 @@ object IconPackManager {
         val iconCount: Int,
         val uuid: String,
         val sha256: String = "",
-        val releaseTag: String = ""
+        val releaseTag: String = "",
+        val id: String = "",
+        val sourceId: String = ""
     )
 
     data class ImportResult(
@@ -151,40 +162,118 @@ object IconPackManager {
         val downloadUrl: String
     )
 
+    private val lock = Any()
+
     private val cache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    @Volatile
-    private var cachedPack: AegisIconPack.ParsedPack? = null
+    private val cachedPacks = HashMap<String, AegisIconPack.ParsedPack>()
 
-    fun packDir(context: Context): File = File(context.filesDir, DIR_NAME)
+    fun findPresetSource(sourceId: String): IconPackSource? =
+        IconPackRegistry.findPresetSource(sourceId)
 
-    fun isInstalled(context: Context): Boolean = meta(context) != null
+    fun packsRootDir(context: Context): File = File(context.filesDir, PACKS_DIR_NAME)
 
-    fun meta(context: Context): PackMeta? {
-        val dir = packDir(context)
-        val metaFile = File(dir, META_NAME)
-        val packJson = File(dir, AegisIconPack.PACK_JSON_NAME)
-        if (!metaFile.isFile && !packJson.isFile) return null
-        return try {
-            if (metaFile.isFile) {
-                val obj = JSONObject(metaFile.readText(Charsets.UTF_8))
-                PackMeta(
-                    name = obj.optString("name").ifBlank { "Icon pack" },
-                    version = obj.optString("version").ifBlank { "0" },
-                    iconCount = obj.optInt("iconCount"),
-                    uuid = obj.optString("uuid"),
-                    sha256 = obj.optString("sha256"),
-                    releaseTag = obj.optString("releaseTag")
-                )
-            } else {
-                val parsed = AegisIconPack.parsePackJson(packJson.readText(Charsets.UTF_8))
-                PackMeta(parsed.name, parsed.version, parsed.iconCount, parsed.uuid)
-            }
-        } catch (_: Throwable) {
-            null
+    fun packDir(context: Context): File {
+        val firstId = synchronized(lock) { effectiveOrderLocked(context).firstOrNull() }
+        return if (firstId != null) {
+            packDir(context, firstId)
+        } else {
+            File(packsRootDir(context), IconPackRegistry.DEFAULT_PACK_ID)
         }
+    }
+
+    fun packDir(context: Context, packId: String): File {
+        val safeId = IconPackRegistry.sanitizePackId(packId).ifEmpty { "pack" }
+        return AegisIconPack.resolveInside(packsRootDir(context), safeId)
+    }
+
+    fun isInstalled(context: Context): Boolean = installedPacks(context).isNotEmpty()
+
+    fun installedPacks(context: Context): List<PackMeta> {
+        synchronized(lock) {
+            return effectiveOrderLocked(context).mapNotNull { id -> readPackMetaLocked(context, id) }
+        }
+    }
+
+    fun packMeta(context: Context, packId: String): PackMeta? {
+        val safeId = IconPackRegistry.sanitizePackId(packId)
+        if (safeId.isEmpty()) return null
+        synchronized(lock) {
+            ensureMigratedLocked(context)
+            return readPackMetaLocked(context, safeId)
+        }
+    }
+
+    fun meta(context: Context): PackMeta? = installedPacks(context).firstOrNull()
+
+    fun movePackUp(context: Context, packId: String): Boolean {
+        val changed = synchronized(lock) {
+            val current = effectiveOrderLocked(context)
+            val next = IconPackRegistry.moveUp(current, packId)
+            if (next == current) {
+                false
+            } else {
+                writeRegistryOrderLocked(context, next)
+                true
+            }
+        }
+        if (changed) publish(context)
+        return changed
+    }
+
+    fun movePackDown(context: Context, packId: String): Boolean {
+        val changed = synchronized(lock) {
+            val current = effectiveOrderLocked(context)
+            val next = IconPackRegistry.moveDown(current, packId)
+            if (next == current) {
+                false
+            } else {
+                writeRegistryOrderLocked(context, next)
+                true
+            }
+        }
+        if (changed) publish(context)
+        return changed
+    }
+
+    fun reorderPacks(context: Context, orderedIds: List<String>) {
+        synchronized(lock) {
+            val current = effectiveOrderLocked(context)
+            val next = IconPackRegistry.reorder(current, orderedIds)
+            writeRegistryOrderLocked(context, next)
+        }
+        publish(context)
+    }
+
+    fun removePack(context: Context, packId: String) {
+        val safeId = IconPackRegistry.sanitizePackId(packId)
+        if (safeId.isEmpty()) return
+        synchronized(lock) {
+            ensureMigratedLocked(context)
+            deleteRecursively(packDir(context, safeId))
+            val current = readRegistryOrderLocked(context)
+            val next = IconPackRegistry.removeOrder(current, safeId)
+            writeRegistryOrderLocked(context, next)
+            cachedPacks.remove(safeId)
+            cache.evictAll()
+        }
+        publish(context)
+    }
+
+    fun clearAllPacks(context: Context) {
+        synchronized(lock) {
+            deleteRecursively(packsRootDir(context))
+            deleteRecursively(File(context.filesDir, LEGACY_DIR_NAME))
+            cachedPacks.clear()
+            cache.evictAll()
+        }
+        publish(context)
+    }
+
+    fun clearPack(context: Context) {
+        clearAllPacks(context)
     }
 
     fun importFromUri(context: Context, uri: Uri): ImportResult {
@@ -209,14 +298,21 @@ object IconPackManager {
         }
     }
 
+    @JvmOverloads
     fun importFromStream(
         context: Context,
         input: InputStream,
-        releaseTag: String = ""
+        releaseTag: String = "",
+        sourceId: String = "",
+        preferredPackId: String = ""
     ): ImportResult {
-        val staging = File(context.cacheDir, "icon_pack_staging")
-        val zipFile = File(context.cacheDir, "icon_pack_import.zip")
+        val token = System.nanoTime().toString()
+        val staging = File(context.cacheDir, "icon_pack_staging_$token")
+        val zipFile = File(context.cacheDir, "icon_pack_import_$token.zip")
         return try {
+            synchronized(lock) {
+                ensureMigratedLocked(context)
+            }
             deleteRecursively(staging)
             zipFile.delete()
             copyBounded(input, zipFile, AegisIconPack.MAX_PACK_BYTES)
@@ -225,23 +321,43 @@ object IconPackManager {
             val parsed = FileInputStream(zipFile).use { zipIn ->
                 AegisIconPack.extractZip(zipIn, staging, zipFile.length())
             }
-            val dest = packDir(context)
-            deleteRecursively(dest)
-            if (!staging.renameTo(dest)) {
-                copyDirectory(staging, dest)
-                deleteRecursively(staging)
+            val meta = synchronized(lock) {
+                val root = packsRootDir(context)
+                if (!root.exists()) root.mkdirs()
+                val existingOrder = effectiveOrderLocked(context)
+                val existingMetas = existingOrder.mapNotNull { readPackMetaLocked(context, it) }
+                val packId = resolveTargetPackId(
+                    preferredPackId = preferredPackId,
+                    sourceId = sourceId,
+                    uuid = parsed.uuid,
+                    name = parsed.name,
+                    existing = existingMetas
+                )
+                val existingMeta = existingMetas.firstOrNull { it.id == packId }
+                val resolvedSourceId = sourceId.trim().ifEmpty { existingMeta?.sourceId.orEmpty() }
+                val dest = packDir(context, packId)
+                deleteRecursively(dest)
+                if (!staging.renameTo(dest)) {
+                    copyDirectory(staging, dest)
+                    deleteRecursively(staging)
+                }
+                val newMeta = PackMeta(
+                    name = parsed.name,
+                    version = parsed.version,
+                    iconCount = parsed.iconCount,
+                    uuid = parsed.uuid,
+                    sha256 = sha256,
+                    releaseTag = releaseTag.trim(),
+                    id = packId,
+                    sourceId = resolvedSourceId
+                )
+                writeMeta(dest, newMeta)
+                val updatedOrder = IconPackRegistry.upsertOrder(existingOrder, packId)
+                writeRegistryOrderLocked(context, updatedOrder)
+                cachedPacks[packId] = parsed
+                cache.evictAll()
+                newMeta
             }
-            val meta = PackMeta(
-                name = parsed.name,
-                version = parsed.version,
-                iconCount = parsed.iconCount,
-                uuid = parsed.uuid,
-                sha256 = sha256,
-                releaseTag = releaseTag.trim()
-            )
-            writeMeta(dest, meta)
-            cachedPack = parsed
-            cache.evictAll()
             publish(context)
             ImportResult(true, meta)
         } catch (t: Throwable) {
@@ -253,13 +369,19 @@ object IconPackManager {
     }
 
     /**
-     * User-triggered HTTPS query of the official aegis-icons latest release.
+     * User-triggered HTTPS query of a preset source's latest GitHub release.
      * Must never be called automatically or from a background job.
      */
-    fun checkOfficialPackUpdate(context: Context): UpdateCheckResult {
-        val installed = meta(context)
+    fun checkPresetPackUpdate(context: Context, sourceId: String): UpdateCheckResult {
+        val source = findPresetSource(sourceId)
+            ?: return UpdateCheckResult(
+                state = UpdateCheckState.ERROR,
+                downloadUrl = "",
+                error = "Unknown icon pack source: $sourceId"
+            )
+        val installed = findInstalledForSource(context, source.id)
         return try {
-            val release = fetchLatestRelease()
+            val release = fetchLatestRelease(source)
             val state = compareVersions(installed, release.tag, release.sha256)
             UpdateCheckResult(
                 state = state,
@@ -274,68 +396,70 @@ object IconPackManager {
                 state = UpdateCheckState.ERROR,
                 localVersion = installed?.releaseTag?.ifBlank { installed.version } ?: "",
                 localSha256 = installed?.sha256 ?: "",
+                downloadUrl = source.fallbackDownloadUrl,
                 error = t.message ?: "Check failed"
             )
         }
     }
 
     /**
-     * User-triggered HTTPS download of the official aegis-icons release ZIP.
+     * User-triggered HTTPS query of the official aegis-icons latest release.
      * Must never be called automatically or from a background job.
      */
-    fun downloadOfficialPack(context: Context): ImportResult {
-        return downloadOfficialPack(context) { }
+    fun checkOfficialPackUpdate(context: Context): UpdateCheckResult {
+        return checkPresetPackUpdate(context, IconPackRegistry.DEFAULT_PACK_ID)
     }
 
     /**
-     * Same as [downloadOfficialPack] with download/extract progress callbacks.
+     * User-triggered HTTPS download of a preset icon pack release ZIP.
+     * Updates in-place when already installed, preserving its priority position.
      * [onProgress] is invoked on the calling thread.
-     *
-     * When a pack is already installed, the latest release metadata is checked first.
-     * An identical pack is left untouched. If the GitHub API is unavailable, the ZIP
-     * is downloaded and compared by SHA-256 and pack.json version.
      */
-    fun downloadOfficialPack(
+    @JvmOverloads
+    fun downloadPresetPack(
         context: Context,
-        onProgress: (DownloadProgress) -> Unit
+        sourceId: String,
+        onProgress: (DownloadProgress) -> Unit = {}
     ): ImportResult {
-        val zipFile = File(context.cacheDir, "aegis-icons-download.zip")
-        val installed = meta(context)
+        val source = findPresetSource(sourceId)
+            ?: return ImportResult(false, error = "Unknown icon pack source: $sourceId")
+        val zipFile = File(
+            context.cacheDir,
+            "icon_pack_${source.id}_${System.nanoTime()}.zip"
+        )
+        val installed = findInstalledForSource(context, source.id)
         var releaseTag = ""
         var remoteSha256 = ""
-        var downloadUrl = OFFICIAL_PACK_URL
+        var downloadUrl = source.fallbackDownloadUrl
         return try {
-            if (installed != null) {
-                try {
-                    val release = fetchLatestRelease()
-                    releaseTag = release.tag
-                    remoteSha256 = release.sha256
-                    if (release.downloadUrl.isNotBlank()) {
-                        downloadUrl = release.downloadUrl
-                    }
-                    if (compareVersions(installed, release.tag, release.sha256) ==
-                        UpdateCheckState.UP_TO_DATE
-                    ) {
-                        return ImportResult(
-                            ok = true,
-                            meta = installed,
-                            alreadyUpToDate = true
-                        )
-                    }
-                } catch (_: Throwable) {
-                    // Rate-limited or offline API: fall through to a normal download.
+            try {
+                val release = fetchLatestRelease(source)
+                releaseTag = release.tag
+                remoteSha256 = release.sha256
+                if (release.downloadUrl.isNotBlank()) {
+                    downloadUrl = release.downloadUrl
                 }
-            } else {
-                try {
-                    val release = fetchLatestRelease()
-                    releaseTag = release.tag
-                    remoteSha256 = release.sha256
-                    if (release.downloadUrl.isNotBlank()) {
-                        downloadUrl = release.downloadUrl
-                    }
-                } catch (_: Throwable) {
-                    // Fresh install can still use the latest/download ZIP URL.
+                if (installed != null &&
+                    compareVersions(installed, release.tag, release.sha256) ==
+                    UpdateCheckState.UP_TO_DATE
+                ) {
+                    return ImportResult(
+                        ok = true,
+                        meta = installed,
+                        alreadyUpToDate = true
+                    )
                 }
+            } catch (t: Throwable) {
+                if (downloadUrl.isBlank()) {
+                    return ImportResult(
+                        ok = false,
+                        error = t.message ?: "Unable to resolve latest release URL"
+                    )
+                }
+                // Rate-limited or offline API with fallback URL: fall through to direct download.
+            }
+            if (downloadUrl.isBlank()) {
+                return ImportResult(false, error = "Release is missing a downloadable ZIP asset")
             }
             zipFile.delete()
             onProgress(DownloadProgress(DownloadStage.DOWNLOADING, 0L, -1L))
@@ -361,8 +485,15 @@ object IconPackManager {
                     zipFile.length()
                 )
             )
+            val targetId = installed?.id?.ifBlank { source.id } ?: source.id
             val imported = FileInputStream(zipFile).use {
-                importFromStream(context, it, releaseTag)
+                importFromStream(
+                    context = context,
+                    input = it,
+                    releaseTag = releaseTag,
+                    sourceId = source.id,
+                    preferredPackId = targetId
+                )
             }
             if (!imported.ok || imported.meta == null) {
                 imported
@@ -391,25 +522,85 @@ object IconPackManager {
         }
     }
 
+    /**
+     * User-triggered HTTPS download of the official aegis-icons release ZIP.
+     * Must never be called automatically or from a background job.
+     */
+    fun downloadOfficialPack(context: Context): ImportResult {
+        return downloadOfficialPack(context) { }
+    }
+
+    /**
+     * Same as [downloadOfficialPack] with download/extract progress callbacks.
+     * [onProgress] is invoked on the calling thread.
+     */
+    fun downloadOfficialPack(
+        context: Context,
+        onProgress: (DownloadProgress) -> Unit
+    ): ImportResult {
+        return downloadPresetPack(context, IconPackRegistry.DEFAULT_PACK_ID, onProgress)
+    }
+
+    fun listAllPackIcons(context: Context): List<PackIconItem> {
+        synchronized(lock) {
+            val order = effectiveOrderLocked(context)
+            if (order.isEmpty()) return emptyList()
+            val items = ArrayList<PackIconItem>()
+            for (packId in order) {
+                val parsed = loadedPackLocked(context, packId) ?: continue
+                val packName = readPackMetaLocked(context, packId)?.name ?: parsed.name
+                val sorted = parsed.icons.sortedWith(
+                    compareBy<AegisIconPack.IconEntry> { it.name.lowercase(Locale.ROOT) }
+                        .thenBy { it.filename.lowercase(Locale.ROOT) }
+                )
+                for (entry in sorted) {
+                    items.add(PackIconItem(packId = packId, packName = packName, entry = entry))
+                }
+            }
+            return items
+        }
+    }
+
     fun listIcons(context: Context): List<AegisIconPack.IconEntry> {
-        return loadedPack(context)?.icons ?: emptyList()
+        return listAllPackIcons(context).map { it.entry }
+    }
+
+    /**
+     * Resolves a pack icon across installed packs in priority order:
+     * - Qualified `iconKey` (`packId::filename`): checks that exact pack first;
+     * - Legacy unqualified `iconKey` (`filename`): checks packs in priority order;
+     * - Otherwise issuer auto-matching across packs in priority order (first hit wins).
+     */
+    fun resolvePackIcon(
+        context: Context,
+        issuer: String?,
+        iconKey: String?
+    ): PackIconItem? {
+        synchronized(lock) {
+            val order = effectiveOrderLocked(context)
+            if (order.isEmpty()) return null
+            val packs = ArrayList<Pair<String, AegisIconPack.ParsedPack>>(order.size)
+            val packNames = HashMap<String, String>(order.size)
+            for (packId in order) {
+                val parsed = loadedPackLocked(context, packId) ?: continue
+                packs.add(packId to parsed)
+                packNames[packId] = readPackMetaLocked(context, packId)?.name ?: parsed.name
+            }
+            return IconPackRegistry.resolvePackIcon(packs, issuer, iconKey, packNames)
+        }
     }
 
     /**
      * Resolves a pack icon for an entry. A non-empty [iconKey] wins when that filename is
-     * still in the installed pack; otherwise issuer auto-matching is used.
+     * still in the target pack (or any installed pack for legacy unqualified keys);
+     * otherwise issuer auto-matching across packs in priority order is used.
      */
     fun resolveIconEntry(
         context: Context,
         issuer: String?,
         iconKey: String?
     ): AegisIconPack.IconEntry? {
-        val pack = loadedPack(context) ?: return null
-        val key = iconKey?.trim().orEmpty()
-        if (key.isNotEmpty()) {
-            AegisIconPack.findByFilename(pack, key)?.let { return it }
-        }
-        return AegisIconPack.matchIssuer(pack, issuer)
+        return resolvePackIcon(context, issuer, iconKey)?.entry
     }
 
     fun loadIconBitmap(context: Context, issuer: String?, sizePx: Int): Bitmap? {
@@ -423,31 +614,40 @@ object IconPackManager {
         sizePx: Int
     ): Bitmap? {
         if (sizePx <= 0) return null
-        val match = resolveIconEntry(context, issuer, iconKey) ?: return null
-        val cacheKey = match.filename + "@" + sizePx
-        cache.get(cacheKey)?.let { cached ->
-            if (!cached.isRecycled) return cached
+        val hit = resolvePackIcon(context, issuer, iconKey) ?: return null
+        return loadIconBitmapForPack(context, hit.packId, hit.entry.filename, sizePx)
+    }
+
+    fun loadIconBitmapForPack(
+        context: Context,
+        packId: String,
+        filename: String,
+        sizePx: Int
+    ): Bitmap? {
+        if (sizePx <= 0 || packId.isBlank() || filename.isBlank()) return null
+        val safeId = IconPackRegistry.sanitizePackId(packId)
+        if (safeId.isEmpty()) return null
+        val normalizedFile = filename.replace('\\', '/').trim().trimStart('/')
+        if (normalizedFile.isEmpty()) return null
+        val cacheKey = IconPackRegistry.encodeIconKey(safeId, normalizedFile) + "@" + sizePx
+        synchronized(lock) {
+            cache.get(cacheKey)?.let { cached ->
+                if (!cached.isRecycled) return cached
+            }
         }
-        val file = AegisIconPack.findIconFile(packDir(context), match.filename) ?: return null
+        val file = AegisIconPack.findIconFile(packDir(context, safeId), normalizedFile) ?: return null
         val bitmap = decodeIcon(file, sizePx) ?: return null
-        cache.put(cacheKey, bitmap)
+        synchronized(lock) {
+            cache.put(cacheKey, bitmap)
+        }
         return bitmap
     }
 
-    fun clearPack(context: Context) {
-        deleteRecursively(packDir(context))
-        cachedPack = null
-        cache.evictAll()
-        publish(context)
-    }
-
     fun publish(context: Context) {
-        val meta = meta(context)
-        UiBridge.iconPackSummary.value = if (meta == null) {
-            ""
-        } else {
-            meta.name + " · " + meta.iconCount
-        }
+        val packs = installedPacks(context)
+        UiBridge.iconPackSummary.value = IconPackRegistry.formatSummary(
+            packs.map { it.name to it.iconCount }
+        )
         UiBridge.iconPackVersion.intValue++
     }
 
@@ -466,43 +666,192 @@ object IconPackManager {
         }
     }
 
-    private fun fetchLatestRelease(): OfficialRelease {
-        val body = getHttpsText(OFFICIAL_RELEASE_API)
+    private fun findInstalledForSource(context: Context, sourceId: String): PackMeta? {
+        return installedPacks(context).firstOrNull { it.id == sourceId || it.sourceId == sourceId }
+    }
+
+    private fun resolveTargetPackId(
+        preferredPackId: String,
+        sourceId: String,
+        uuid: String,
+        name: String,
+        existing: List<PackMeta>
+    ): String {
+        val preferred = IconPackRegistry.sanitizePackId(preferredPackId)
+        if (preferred.isNotEmpty()) return preferred
+        val fromSource = IconPackRegistry.sanitizePackId(sourceId)
+        if (fromSource.isNotEmpty()) return fromSource
+        val cleanUuid = uuid.trim()
+        if (cleanUuid.isNotEmpty()) {
+            existing.firstOrNull { it.uuid.equals(cleanUuid, ignoreCase = true) }?.let { match ->
+                if (match.id.isNotEmpty()) return match.id
+            }
+            val fromUuid = IconPackRegistry.sanitizePackId(cleanUuid)
+            if (fromUuid.isNotEmpty()) return fromUuid
+        }
+        return IconPackRegistry.sanitizePackId(name).ifEmpty { "pack" }
+    }
+
+    private fun ensureMigratedLocked(context: Context) {
+        val legacyDir = File(context.filesDir, LEGACY_DIR_NAME)
+        val legacyPackJson = File(legacyDir, AegisIconPack.PACK_JSON_NAME)
+        if (!legacyPackJson.isFile) return
+        val root = packsRootDir(context)
+        if (discoverPackIdsOnDiskLocked(root).isNotEmpty()) return
+        try {
+            val legacyMetaFile = File(legacyDir, META_NAME)
+            val legacyMeta = readMetaFromDir(legacyDir, "") ?: return
+            val packId = IconPackRegistry.resolvePackIdForLegacy(legacyMeta.name, legacyMeta.uuid)
+            val sourceId = if (packId == IconPackRegistry.DEFAULT_PACK_ID) {
+                IconPackRegistry.DEFAULT_PACK_ID
+            } else {
+                ""
+            }
+            if (!root.exists()) root.mkdirs()
+            val targetDir = packDir(context, packId)
+            deleteRecursively(targetDir)
+            if (!legacyDir.renameTo(targetDir)) {
+                copyDirectory(legacyDir, targetDir)
+                deleteRecursively(legacyDir)
+            }
+            val migratedMeta = legacyMeta.copy(id = packId, sourceId = sourceId)
+            if (legacyMetaFile.isFile || File(targetDir, AegisIconPack.PACK_JSON_NAME).isFile) {
+                writeMeta(targetDir, migratedMeta)
+            }
+            writeRegistryOrderLocked(context, listOf(packId))
+            cachedPacks.clear()
+            cache.evictAll()
+        } catch (_: Throwable) {
+            // Keep legacy dir intact if migration fails so no data is lost.
+        }
+    }
+
+    private fun registryFile(context: Context): File =
+        File(packsRootDir(context), REGISTRY_FILE_NAME)
+
+    private fun readRegistryOrderLocked(context: Context): List<String> {
+        val file = registryFile(context)
+        if (!file.isFile) return emptyList()
+        return try {
+            IconPackRegistry.parseOrder(file.readText(Charsets.UTF_8))
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun writeRegistryOrderLocked(context: Context, order: List<String>) {
+        val root = packsRootDir(context)
+        if (!root.exists()) root.mkdirs()
+        val dest = registryFile(context)
+        val tmp = File(root, "$REGISTRY_FILE_NAME.tmp")
+        tmp.writeText(IconPackRegistry.serializeOrder(order), Charsets.UTF_8)
+        if (!tmp.renameTo(dest)) {
+            dest.writeText(IconPackRegistry.serializeOrder(order), Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    private fun discoverPackIdsOnDiskLocked(root: File): List<String> {
+        val children = root.listFiles() ?: return emptyList()
+        return children
+            .filter { dir ->
+                dir.isDirectory && (
+                    File(dir, META_NAME).isFile ||
+                        File(dir, AegisIconPack.PACK_JSON_NAME).isFile
+                    )
+            }
+            .map { it.name }
+            .sorted()
+    }
+
+    private fun effectiveOrderLocked(context: Context): List<String> {
+        ensureMigratedLocked(context)
+        val onDisk = discoverPackIdsOnDiskLocked(packsRootDir(context))
+        if (onDisk.isEmpty()) return emptyList()
+        val onDiskSet = onDisk.toSet()
+        val recorded = readRegistryOrderLocked(context)
+        val result = ArrayList<String>(onDisk.size)
+        val seen = HashSet<String>()
+        for (id in recorded) {
+            if (id in onDiskSet && seen.add(id)) {
+                result.add(id)
+            }
+        }
+        for (id in onDisk) {
+            if (seen.add(id)) {
+                result.add(id)
+            }
+        }
+        return result
+    }
+
+    private fun readPackMetaLocked(context: Context, packId: String): PackMeta? {
+        val dir = try {
+            packDir(context, packId)
+        } catch (_: Throwable) {
+            return null
+        }
+        return readMetaFromDir(dir, packId)
+    }
+
+    private fun readMetaFromDir(dir: File, packId: String): PackMeta? {
+        val metaFile = File(dir, META_NAME)
+        val packJson = File(dir, AegisIconPack.PACK_JSON_NAME)
+        if (!metaFile.isFile && !packJson.isFile) return null
+        return try {
+            if (metaFile.isFile) {
+                val obj = JSONObject(metaFile.readText(Charsets.UTF_8))
+                PackMeta(
+                    name = obj.optString("name").ifBlank { "Icon pack" },
+                    version = obj.optString("version").ifBlank { "0" },
+                    iconCount = obj.optInt("iconCount"),
+                    uuid = obj.optString("uuid"),
+                    sha256 = obj.optString("sha256"),
+                    releaseTag = obj.optString("releaseTag"),
+                    id = obj.optString("id").ifBlank { packId },
+                    sourceId = obj.optString("sourceId")
+                )
+            } else {
+                val parsed = AegisIconPack.parsePackJson(packJson.readText(Charsets.UTF_8))
+                PackMeta(
+                    name = parsed.name,
+                    version = parsed.version,
+                    iconCount = parsed.iconCount,
+                    uuid = parsed.uuid,
+                    id = packId
+                )
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun fetchLatestRelease(source: IconPackSource): OfficialRelease {
+        val body = getHttpsText(source.releaseApiUrl)
         val obj = JSONObject(body)
         val tag = obj.optString("tag_name").trim()
         if (tag.isEmpty()) {
             throw AegisIconPack.PackException("Latest release is missing a tag")
         }
-        val assets = obj.optJSONArray("assets")
-        var chosen: JSONObject? = null
-        var fallback: JSONObject? = null
-        if (assets != null) {
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name")
-                if (name.equals("aegis-icons.zip", ignoreCase = true)) {
-                    chosen = asset
-                    break
-                }
-                if (fallback == null && name.endsWith(".zip", ignoreCase = true)) {
-                    fallback = asset
-                }
-            }
-        }
-        val asset = chosen ?: fallback
+        val asset = IconPackRegistry.selectReleaseAsset(obj.optJSONArray("assets"), source)
         val downloadUrl = asset?.optString("browser_download_url")
-            ?.ifBlank { OFFICIAL_PACK_URL }
-            ?: OFFICIAL_PACK_URL
+            ?.ifBlank { source.fallbackDownloadUrl }
+            ?: source.fallbackDownloadUrl
+        if (downloadUrl.isBlank()) {
+            throw AegisIconPack.PackException("Latest release has no downloadable ZIP asset")
+        }
         val sha256 = stripSha256Digest(asset?.optString("digest").orEmpty())
         return OfficialRelease(tag = tag, sha256 = sha256, downloadUrl = downloadUrl)
     }
 
-    private fun loadedPack(context: Context): AegisIconPack.ParsedPack? {
-        cachedPack?.let { return it }
-        val packJson = File(packDir(context), AegisIconPack.PACK_JSON_NAME)
+    private fun loadedPackLocked(context: Context, packId: String): AegisIconPack.ParsedPack? {
+        cachedPacks[packId]?.let { return it }
+        val packJson = File(packDir(context, packId), AegisIconPack.PACK_JSON_NAME)
         if (!packJson.isFile) return null
         return try {
-            AegisIconPack.parsePackJson(packJson.readText(Charsets.UTF_8)).also { cachedPack = it }
+            AegisIconPack.parsePackJson(packJson.readText(Charsets.UTF_8)).also {
+                cachedPacks[packId] = it
+            }
         } catch (_: Throwable) {
             null
         }
@@ -552,6 +901,8 @@ object IconPackManager {
 
     private fun writeMeta(dir: File, meta: PackMeta) {
         val obj = JSONObject()
+        obj.put("id", meta.id)
+        obj.put("sourceId", meta.sourceId)
         obj.put("name", meta.name)
         obj.put("version", meta.version)
         obj.put("iconCount", meta.iconCount)
