@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,12 +53,32 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.blockman.totpull.R
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AppLockSetupMode {
     ENABLE,
     CHANGE,
     DISABLE
+}
+
+private sealed class PinGateSubmitResult {
+    data object Accepted : PinGateSubmitResult()
+    data object Rejected : PinGateSubmitResult()
+    data class LockedOut(val remainingMs: Long) : PinGateSubmitResult()
+}
+
+internal fun lockoutCountdownText(remainingMs: Long, locale: Locale = Locale.getDefault()): String {
+    val seconds = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+    return if (locale.language.startsWith("zh")) {
+        "尝试次数过多，请 ${seconds} 秒后再试"
+    } else {
+        "Too many attempts. Try again in ${seconds}s"
+    }
 }
 
 object AppLockBiometrics {
@@ -69,11 +90,20 @@ object AppLockBiometrics {
             return false
         }
         return try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                val manager = context.getSystemService(BiometricManager::class.java) ?: return false
-                manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
-            } else {
-                fingerprintAvailable(context)
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                    val manager = context.getSystemService(BiometricManager::class.java)
+                        ?: return false
+                    manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+                        BiometricManager.BIOMETRIC_SUCCESS
+                }
+                Build.VERSION.SDK_INT >= 29 -> {
+                    val manager = context.getSystemService(BiometricManager::class.java)
+                        ?: return false
+                    @Suppress("DEPRECATION")
+                    manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+                }
+                else -> fingerprintAvailable(context)
             }
         } catch (_: Throwable) {
             false
@@ -88,14 +118,45 @@ object AppLockBiometrics {
         onSuccess: () -> Unit,
         onError: () -> Unit
     ) {
-        if (Build.VERSION.SDK_INT >= 28) {
-            promptBiometric(activity, title, subtitle, negative, onSuccess, onError)
-        } else {
-            onError()
-        }
+        promptBiometric(
+            activity = activity,
+            title = title,
+            subtitle = subtitle,
+            negative = negative,
+            biometricStrong = true,
+            notifyOnUserCancel = false,
+            singleTerminalCallback = false,
+            onSuccess = onSuccess,
+            onError = onError
+        )
     }
 
-    private fun promptBiometric(
+    fun verifyToEnable(
+        activity: Activity,
+        title: String,
+        subtitle: String,
+        negative: String,
+        onVerified: () -> Unit,
+        onFailedOrCanceled: () -> Unit
+    ) {
+        if (!isAvailable(activity)) {
+            onFailedOrCanceled()
+            return
+        }
+        promptBiometric(
+            activity = activity,
+            title = title,
+            subtitle = subtitle,
+            negative = negative,
+            biometricStrong = true,
+            notifyOnUserCancel = true,
+            singleTerminalCallback = true,
+            onSuccess = onVerified,
+            onError = onFailedOrCanceled
+        )
+    }
+
+    fun promptStrong(
         activity: Activity,
         title: String,
         subtitle: String,
@@ -103,17 +164,59 @@ object AppLockBiometrics {
         onSuccess: () -> Unit,
         onError: () -> Unit
     ) {
+        promptBiometric(
+            activity = activity,
+            title = title,
+            subtitle = subtitle,
+            negative = negative,
+            biometricStrong = true,
+            notifyOnUserCancel = false,
+            singleTerminalCallback = false,
+            onSuccess = onSuccess,
+            onError = onError
+        )
+    }
+
+    private fun promptBiometric(
+        activity: Activity,
+        title: String,
+        subtitle: String,
+        negative: String,
+        biometricStrong: Boolean,
+        notifyOnUserCancel: Boolean,
+        singleTerminalCallback: Boolean,
+        onSuccess: () -> Unit,
+        onError: () -> Unit
+    ) {
         if (Build.VERSION.SDK_INT < 28) {
             onError()
             return
         }
+        val settled = AtomicBoolean(false)
+        fun dispatchSuccess() {
+            if (!singleTerminalCallback || settled.compareAndSet(false, true)) {
+                onSuccess()
+            }
+        }
+        fun dispatchError() {
+            if (!singleTerminalCallback || settled.compareAndSet(false, true)) {
+                onError()
+            }
+        }
         try {
             val executor = activity.mainExecutor
-            val prompt = BiometricPrompt.Builder(activity)
+            val builder = BiometricPrompt.Builder(activity)
                 .setTitle(title)
                 .setSubtitle(subtitle)
-                .setNegativeButton(negative, executor) { _, _ -> }
-                .build()
+                .setNegativeButton(negative, executor) { _, _ ->
+                    if (notifyOnUserCancel) {
+                        dispatchError()
+                    }
+                }
+            if (biometricStrong && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            }
+            val prompt = builder.build()
             prompt.authenticate(
                 CancellationSignal(),
                 executor,
@@ -121,24 +224,27 @@ object AppLockBiometrics {
                     override fun onAuthenticationSucceeded(
                         result: BiometricPrompt.AuthenticationResult?
                     ) {
-                        onSuccess()
+                        dispatchSuccess()
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                        if (errorCode != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
-                            && errorCode != BiometricPrompt.BIOMETRIC_ERROR_CANCELED
-                        ) {
-                            onError()
+                        val isCancel = errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                            || errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                        if (!isCancel || notifyOnUserCancel) {
+                            dispatchError()
                         }
                     }
 
                     override fun onAuthenticationFailed() {
-                        onError()
+                        // In single-terminal verification flows, keep the system prompt open for retries.
+                        if (!singleTerminalCallback) {
+                            dispatchError()
+                        }
                     }
                 }
             )
         } catch (_: Throwable) {
-            onError()
+            dispatchError()
         }
     }
 
@@ -179,16 +285,18 @@ fun AppLockScreen(
     PinGate(
         title = stringResource(R.string.app_lock_title),
         subtitle = stringResource(R.string.app_lock_subtitle),
+        errorSubtitle = stringResource(R.string.app_lock_wrong_pin),
         confirmLabel = stringResource(R.string.app_lock_unlock),
         showBiometric = biometricReady,
         onBiometric = {
-            if (activity != null) {
+            if (activity != null && AppLockManager.remainingLockoutMs(context) == 0L) {
                 AppLockBiometrics.prompt(
                     activity = activity,
                     title = context.getString(R.string.app_lock_biometric_title),
                     subtitle = context.getString(R.string.app_lock_biometric_subtitle),
                     negative = context.getString(R.string.app_lock_use_pin),
                     onSuccess = {
+                        AppLockManager.clearLockout(context)
                         AppLockManager.unlock()
                         onUnlocked()
                     },
@@ -196,13 +304,82 @@ fun AppLockScreen(
                 )
             }
         },
+        lockoutEnabled = true,
         onSubmit = { pin ->
-            if (AppLockManager.verifyPin(context, pin)) {
-                AppLockManager.unlock()
-                onUnlocked()
-                true
-            } else {
-                false
+            val result = withContext(Dispatchers.Default) {
+                AppLockManager.verifyPinWithLockout(context, pin)
+            }
+            when (result) {
+                PinVerifyResult.Success -> {
+                    AppLockManager.unlock()
+                    onUnlocked()
+                    PinGateSubmitResult.Accepted
+                }
+                is PinVerifyResult.WrongPin -> {
+                    if (result.cooldownMs > 0L) {
+                        PinGateSubmitResult.LockedOut(result.cooldownMs)
+                    } else {
+                        PinGateSubmitResult.Rejected
+                    }
+                }
+                is PinVerifyResult.LockedOut -> PinGateSubmitResult.LockedOut(result.remainingMs)
+            }
+        }
+    )
+}
+
+@Composable
+fun AppLockReauthSheet(
+    title: String,
+    subtitle: String,
+    onDismiss: () -> Unit,
+    onAuthenticated: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val biometricReady = AppLockManager.biometricEnabled(context)
+            && AppLockBiometrics.isAvailable(context)
+    PinGate(
+        title = title,
+        subtitle = subtitle,
+        errorSubtitle = stringResource(R.string.app_lock_wrong_pin),
+        confirmLabel = stringResource(R.string.app_lock_continue),
+        showBiometric = biometricReady,
+        compact = true,
+        lockoutEnabled = true,
+        onCancel = onDismiss,
+        onBiometric = {
+            if (activity != null && AppLockManager.remainingLockoutMs(context) == 0L) {
+                AppLockBiometrics.promptStrong(
+                    activity = activity,
+                    title = context.getString(R.string.app_lock_biometric_title),
+                    subtitle = context.getString(R.string.app_lock_biometric_subtitle),
+                    negative = context.getString(R.string.app_lock_use_pin),
+                    onSuccess = {
+                        AppLockManager.clearLockout(context)
+                        onAuthenticated()
+                    },
+                    onError = { }
+                )
+            }
+        },
+        onSubmit = { pin ->
+            val result = withContext(Dispatchers.Default) {
+                AppLockManager.verifyPinWithLockout(context, pin)
+            }
+            when (result) {
+                PinVerifyResult.Success -> {
+                    onAuthenticated()
+                    PinGateSubmitResult.Accepted
+                }
+                is PinVerifyResult.WrongPin -> {
+                    if (result.cooldownMs > 0L) {
+                        PinGateSubmitResult.LockedOut(result.cooldownMs)
+                    } else {
+                        PinGateSubmitResult.Rejected
+                    }
+                }
+                is PinVerifyResult.LockedOut -> PinGateSubmitResult.LockedOut(result.remainingMs)
             }
         }
     )
@@ -233,12 +410,17 @@ fun AppLockSetupSheet(
     }
     val subtitle = error ?: stringResource(R.string.app_lock_pin_hint)
 
+    val lockoutEnabled = mode == AppLockSetupMode.DISABLE ||
+        (mode == AppLockSetupMode.CHANGE && step == 0)
+
     PinGate(
         title = title,
         subtitle = subtitle,
+        errorSubtitle = null,
         confirmLabel = stringResource(R.string.app_lock_continue),
         showBiometric = false,
         compact = true,
+        lockoutEnabled = lockoutEnabled,
         onBiometric = {},
         onCancel = onDismiss,
         onSubmit = { pin ->
@@ -248,69 +430,106 @@ fun AppLockSetupSheet(
                     if (step == 0) {
                         if (!AppLockCrypto.isValidPin(pin)) {
                             error = context.getString(R.string.app_lock_pin_invalid)
-                            false
+                            PinGateSubmitResult.Rejected
                         } else {
                             firstPin = pin
                             step = 1
-                            true
+                            PinGateSubmitResult.Accepted
                         }
                     } else if (pin == firstPin) {
-                        if (AppLockManager.enableWithPin(context, pin)) {
+                        val enabled = withContext(Dispatchers.Default) {
+                            AppLockManager.enableWithPin(context, pin)
+                        }
+                        if (enabled) {
                             onFinished()
-                            true
+                            PinGateSubmitResult.Accepted
                         } else {
                             error = context.getString(R.string.app_lock_pin_invalid)
-                            false
+                            PinGateSubmitResult.Rejected
                         }
                     } else {
                         error = context.getString(R.string.app_lock_pin_mismatch)
                         step = 0
                         firstPin = ""
-                        false
+                        PinGateSubmitResult.Rejected
                     }
                 }
                 AppLockSetupMode.CHANGE -> {
                     when (step) {
                         0 -> {
-                            if (AppLockManager.verifyPin(context, pin)) {
-                                step = 1
-                                true
-                            } else {
-                                error = context.getString(R.string.app_lock_wrong_pin)
-                                false
+                            val verify = withContext(Dispatchers.Default) {
+                                AppLockManager.verifyPinWithLockout(context, pin)
+                            }
+                            when (verify) {
+                                PinVerifyResult.Success -> {
+                                    step = 1
+                                    PinGateSubmitResult.Accepted
+                                }
+                                is PinVerifyResult.WrongPin -> {
+                                    if (verify.cooldownMs > 0L) {
+                                        PinGateSubmitResult.LockedOut(verify.cooldownMs)
+                                    } else {
+                                        error = context.getString(R.string.app_lock_wrong_pin)
+                                        PinGateSubmitResult.Rejected
+                                    }
+                                }
+                                is PinVerifyResult.LockedOut ->
+                                    PinGateSubmitResult.LockedOut(verify.remainingMs)
                             }
                         }
                         1 -> {
                             if (!AppLockCrypto.isValidPin(pin)) {
                                 error = context.getString(R.string.app_lock_pin_invalid)
-                                false
+                                PinGateSubmitResult.Rejected
                             } else {
                                 firstPin = pin
                                 step = 2
-                                true
+                                PinGateSubmitResult.Accepted
                             }
                         }
                         else -> {
-                            if (pin == firstPin && AppLockManager.setPin(context, pin)) {
-                                onFinished()
-                                true
+                            if (pin == firstPin) {
+                                val updated = withContext(Dispatchers.Default) {
+                                    AppLockManager.setPin(context, pin)
+                                }
+                                if (updated) {
+                                    onFinished()
+                                    PinGateSubmitResult.Accepted
+                                } else {
+                                    error = context.getString(R.string.app_lock_pin_invalid)
+                                    step = 1
+                                    firstPin = ""
+                                    PinGateSubmitResult.Rejected
+                                }
                             } else {
                                 error = context.getString(R.string.app_lock_pin_mismatch)
                                 step = 1
                                 firstPin = ""
-                                false
+                                PinGateSubmitResult.Rejected
                             }
                         }
                     }
                 }
                 AppLockSetupMode.DISABLE -> {
-                    if (AppLockManager.verifyPin(context, pin)) {
-                        AppLockManager.disable(context)
-                        onFinished()
-                        true
-                    } else {
-                        error = context.getString(R.string.app_lock_wrong_pin)
-                        false
+                    val verify = withContext(Dispatchers.Default) {
+                        AppLockManager.verifyPinWithLockout(context, pin)
+                    }
+                    when (verify) {
+                        PinVerifyResult.Success -> {
+                            AppLockManager.disable(context)
+                            onFinished()
+                            PinGateSubmitResult.Accepted
+                        }
+                        is PinVerifyResult.WrongPin -> {
+                            if (verify.cooldownMs > 0L) {
+                                PinGateSubmitResult.LockedOut(verify.cooldownMs)
+                            } else {
+                                error = context.getString(R.string.app_lock_wrong_pin)
+                                PinGateSubmitResult.Rejected
+                            }
+                        }
+                        is PinVerifyResult.LockedOut ->
+                            PinGateSubmitResult.LockedOut(verify.remainingMs)
                     }
                 }
             }
@@ -322,13 +541,16 @@ fun AppLockSetupSheet(
 private fun PinGate(
     title: String,
     subtitle: String,
+    errorSubtitle: String?,
     confirmLabel: String?,
     showBiometric: Boolean,
     onBiometric: () -> Unit,
-    onSubmit: (String) -> Boolean,
+    onSubmit: suspend (String) -> PinGateSubmitResult,
     compact: Boolean = false,
+    lockoutEnabled: Boolean = false,
     onCancel: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val colors = FlTheme.colors
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -336,6 +558,35 @@ private fun PinGate(
     var shakeKey by remember { mutableIntStateOf(0) }
     val shake = remember { Animatable(0f) }
     var localError by remember { mutableStateOf(false) }
+    var verifying by remember { mutableStateOf(false) }
+    var remainingLockoutMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(lockoutEnabled) {
+        remainingLockoutMs = if (lockoutEnabled) {
+            AppLockManager.remainingLockoutMs(context)
+        } else {
+            0L
+        }
+    }
+
+    val lockoutActive = lockoutEnabled && remainingLockoutMs > 0L
+
+    LaunchedEffect(lockoutEnabled, lockoutActive) {
+        if (!lockoutEnabled || !lockoutActive) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(1_000L)
+            val updated = AppLockManager.remainingLockoutMs(context)
+            remainingLockoutMs = updated
+            if (updated <= 0L) {
+                localError = false
+                break
+            }
+        }
+    }
+
+    val inputEnabled = !verifying && !lockoutActive
 
     LaunchedEffect(shakeKey) {
         if (shakeKey == 0) {
@@ -372,17 +623,33 @@ private fun PinGate(
     }
 
     fun trySubmit(candidate: String, force: Boolean) {
+        if (!inputEnabled) {
+            return
+        }
         if (!force && candidate.length < AppLockCrypto.MAX_PIN_LENGTH) {
             return
         }
         if (candidate.length < AppLockCrypto.MIN_PIN_LENGTH) {
             return
         }
-        if (onSubmit(candidate)) {
-            pin = ""
-            localError = false
-        } else {
-            fail()
+        verifying = true
+        scope.launch {
+            val result = try {
+                onSubmit(candidate)
+            } finally {
+                verifying = false
+            }
+            when (result) {
+                PinGateSubmitResult.Accepted -> {
+                    pin = ""
+                    localError = false
+                }
+                PinGateSubmitResult.Rejected -> fail()
+                is PinGateSubmitResult.LockedOut -> {
+                    remainingLockoutMs = result.remainingMs
+                    fail()
+                }
+            }
         }
     }
 
@@ -425,14 +692,15 @@ private fun PinGate(
             )
         )
         Spacer(Modifier.height(8.dp))
+        val subtitleText = when {
+            lockoutActive -> lockoutCountdownText(remainingLockoutMs)
+            localError && errorSubtitle != null -> errorSubtitle
+            else -> subtitle
+        }
         BasicText(
-            text = if (localError && confirmLabel == null) {
-                stringResource(R.string.app_lock_wrong_pin)
-            } else {
-                subtitle
-            },
+            text = subtitleText,
             style = TextStyle(
-                color = if (localError) colors.danger else colors.onSurfaceSecondary,
+                color = if (localError || lockoutActive) colors.danger else colors.onSurfaceSecondary,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 fontWeight = FontWeight.Medium,
@@ -459,20 +727,19 @@ private fun PinGate(
         }
         Spacer(Modifier.height(28.dp))
         PinKeypad(
+            enabled = inputEnabled,
             onDigit = { digit ->
-                if (pin.length >= AppLockCrypto.MAX_PIN_LENGTH) {
+                if (!inputEnabled || pin.length >= AppLockCrypto.MAX_PIN_LENGTH) {
                     return@PinKeypad
                 }
                 haptic()
                 localError = false
                 val next = pin + digit
                 pin = next
-                scope.launch {
-                    trySubmit(next, force = false)
-                }
+                trySubmit(next, force = false)
             },
             onBackspace = {
-                if (pin.isNotEmpty()) {
+                if (inputEnabled && pin.isNotEmpty()) {
                     haptic()
                     pin = pin.dropLast(1)
                     localError = false
@@ -489,7 +756,7 @@ private fun PinGate(
         )
         if (confirmLabel != null) {
             Spacer(Modifier.height(16.dp))
-            val enabled = pin.length >= AppLockCrypto.MIN_PIN_LENGTH
+            val enabled = inputEnabled && pin.length >= AppLockCrypto.MIN_PIN_LENGTH
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -537,6 +804,7 @@ private fun PinGate(
 
 @Composable
 private fun PinKeypad(
+    enabled: Boolean,
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit,
     onBiometric: (() -> Unit)?
@@ -556,6 +824,7 @@ private fun PinKeypad(
                 for (key in row) {
                     PinKey(
                         key = key,
+                        enabled = enabled,
                         onDigit = onDigit,
                         onBackspace = onBackspace,
                         onBiometric = onBiometric
@@ -569,6 +838,7 @@ private fun PinKeypad(
 @Composable
 private fun PinKey(
     key: String,
+    enabled: Boolean,
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit,
     onBiometric: (() -> Unit)?
@@ -578,7 +848,8 @@ private fun PinKey(
     Box(
         modifier = Modifier
             .size(72.dp)
-            .flElasticPress(enabled = key.isNotEmpty())
+            .graphicsLayer { alpha = if (enabled || key.isEmpty()) 1f else 0.42f }
+            .flElasticPress(enabled = enabled && key.isNotEmpty())
             .clip(CircleShape)
             .background(if (key.isEmpty()) colors.page.copy(alpha = 0f) else colors.card)
             .then(
@@ -586,6 +857,7 @@ private fun PinKey(
                     Modifier
                 } else {
                     Modifier.clickable(
+                        enabled = enabled,
                         interactionSource = interaction,
                         indication = null
                     ) {

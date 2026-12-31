@@ -131,6 +131,36 @@ class AppLockSession {
 }
 
 /**
+ * Pure lockout thresholds for failed PIN attempts. Wall-clock persistence lives in [AppPrefs].
+ */
+object AppLockLockoutPolicy {
+    const val MAX_LOCKOUT_MS = 300_000L
+
+    fun cooldownForFailures(failedAttempts: Int): Long = when {
+        failedAttempts < 5 -> 0L
+        failedAttempts in 5..7 -> 30_000L
+        failedAttempts in 8..9 -> 120_000L
+        else -> 300_000L
+    }
+
+    fun remainingLockoutMs(lockoutUntilMs: Long, nowMs: Long): Long {
+        if (lockoutUntilMs <= 0L || lockoutUntilMs <= nowMs) {
+            return 0L
+        }
+        if (lockoutUntilMs - MAX_LOCKOUT_MS > nowMs) {
+            return MAX_LOCKOUT_MS
+        }
+        return lockoutUntilMs - nowMs
+    }
+}
+
+sealed class PinVerifyResult {
+    data object Success : PinVerifyResult()
+    data class WrongPin(val failedAttempts: Int, val cooldownMs: Long) : PinVerifyResult()
+    data class LockedOut(val remainingMs: Long) : PinVerifyResult()
+}
+
+/**
  * Process-wide app lock: crypto, persisted settings, and resume/background policy.
  */
 object AppLockManager {
@@ -141,6 +171,8 @@ object AppLockManager {
 
     @Volatile
     private var uiColdStartHandled = false
+
+    private val verifyLock = Any()
 
     fun load(context: Context) {
         session.enabled = AppPrefs.appLockEnabled(context)
@@ -221,11 +253,63 @@ object AppLockManager {
         )
     }
 
+    fun failedAttempts(context: Context): Int {
+        ensureLoaded(context)
+        return AppPrefs.appLockFailedAttempts(context)
+    }
+
+    fun remainingLockoutMs(context: Context, nowMs: Long = System.currentTimeMillis()): Long {
+        ensureLoaded(context)
+        val lockoutUntilMs = AppPrefs.appLockLockoutUntilMs(context)
+        if (lockoutUntilMs > 0L && lockoutUntilMs - AppLockLockoutPolicy.MAX_LOCKOUT_MS > nowMs) {
+            val clampedUntil = nowMs + AppLockLockoutPolicy.MAX_LOCKOUT_MS
+            AppPrefs.setAppLockLockoutUntilMs(context, clampedUntil)
+            return AppLockLockoutPolicy.MAX_LOCKOUT_MS
+        }
+        return AppLockLockoutPolicy.remainingLockoutMs(lockoutUntilMs, nowMs)
+    }
+
+    fun verifyPinWithLockout(
+        context: Context,
+        pin: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): PinVerifyResult = synchronized(verifyLock) {
+        ensureLoaded(context)
+        val remaining = remainingLockoutMs(context, nowMs)
+        if (remaining > 0L) {
+            return PinVerifyResult.LockedOut(remaining)
+        }
+        val ok = AppLockCrypto.verifyPin(
+            pin,
+            AppPrefs.appLockPinSalt(context),
+            AppPrefs.appLockPinHash(context)
+        )
+        if (ok) {
+            resetLockoutState(context)
+            return PinVerifyResult.Success
+        }
+        val attempts = AppPrefs.appLockFailedAttempts(context) + 1
+        AppPrefs.setAppLockFailedAttempts(context, attempts)
+        val cooldown = AppLockLockoutPolicy.cooldownForFailures(attempts)
+        AppPrefs.setAppLockLockoutUntilMs(context, if (cooldown > 0L) nowMs + cooldown else 0L)
+        return PinVerifyResult.WrongPin(attempts, cooldown)
+    }
+
+    fun clearLockout(context: Context) {
+        resetLockoutState(context)
+    }
+
+    private fun resetLockoutState(context: Context) {
+        AppPrefs.setAppLockFailedAttempts(context, 0)
+        AppPrefs.setAppLockLockoutUntilMs(context, 0L)
+    }
+
     fun enableWithPin(context: Context, pin: String): Boolean {
         if (!setPin(context, pin)) {
             return false
         }
         AppPrefs.setAppLockEnabled(context, true)
+        resetLockoutState(context)
         session.enabled = true
         session.hasPin = true
         unlock()
@@ -237,13 +321,17 @@ object AppLockManager {
         AppPrefs.setAppLockPinHash(context, "")
         AppPrefs.setAppLockPinSalt(context, "")
         AppPrefs.setAppLockBiometric(context, false)
+        resetLockoutState(context)
         session.enabled = false
         session.hasPin = false
+        UiBridge.setAppLockBiometric(false)
         unlock()
     }
 
     fun setBiometric(context: Context, enabled: Boolean) {
-        AppPrefs.setAppLockBiometric(context, enabled && isEnabled(context))
+        val effective = enabled && isEnabled(context)
+        AppPrefs.setAppLockBiometric(context, effective)
+        UiBridge.setAppLockBiometric(effective)
         publish()
     }
 
