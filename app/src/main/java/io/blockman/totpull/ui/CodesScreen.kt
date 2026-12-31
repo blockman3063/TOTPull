@@ -481,6 +481,15 @@ fun MainScreen() {
         }
     }
 
+    // Keep MainScreen remember/scroll state mounted, but do not compose the vault,
+    // settings, sheets, or dialogs while locked. Overlaying AppLockScreen on top of
+    // that tree left issuer, account, live OTP, and Settings rows in the
+    // accessibility / uiautomator dump.
+    if (UiBridge.vaultLocked.value) {
+        AppLockScreen(onUnlocked = { UiBridge.setVaultLocked(false) })
+        return
+    }
+
     // Predictive back for open bottom sheets (do not snap sheetBackProgress to 0f until closed).
     // Nested import pages own back while they are showing so this handler only dismisses the sheet.
     PredictiveBackHandler(
@@ -1045,10 +1054,6 @@ fun MainScreen() {
         }
 
         HostDialogOverlay()
-
-        if (UiBridge.vaultLocked.value) {
-            AppLockScreen(onUnlocked = { UiBridge.setVaultLocked(false) })
-        }
     }
 }
 

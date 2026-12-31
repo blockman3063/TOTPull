@@ -255,6 +255,14 @@ object AppLockManager {
     }
 
     /**
+     * Drop any leftover one-shot background-lock suppression, for example when
+     * [MainActivity] is genuinely finishing rather than recreating.
+     */
+    fun clearBackgroundSuppression() {
+        session.clearBackgroundSuppression()
+    }
+
+    /**
      * First UI surface in this process locks the vault when App Lock is enabled,
      * including a cold deep-link into a secondary activity.
      */

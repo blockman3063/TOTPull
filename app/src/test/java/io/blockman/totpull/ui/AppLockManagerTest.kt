@@ -204,4 +204,18 @@ class AppLockManagerTest {
         session.recordBackground(1_050L)
         assertTrue(session.shouldLockOnResume(2_000L))
     }
+
+    @Test
+    fun clearBackgroundSuppressionCancelsActiveWindowSoImmediateTimeoutLocks() {
+        val session = AppLockSession()
+        session.enabled = true
+        session.hasPin = true
+        session.timeoutMs = 0L
+        session.unlock()
+
+        session.suppressNextBackgroundLock(nowElapsedMs = 1_000L, windowMs = 180_000L)
+        session.clearBackgroundSuppression()
+        session.recordBackground(1_050L)
+        assertTrue(session.shouldLockOnResume(5_000L))
+    }
 }
