@@ -858,31 +858,43 @@ public final class HookCore {
 
     /** User tapped "Cancel" inside the target-scope status overlay. */
     static void cancelRoundFromOverlay(long roundId) {
+        cancelRoundFromOverlay(roundId, TargetStatusOverlay.currentActivity());
+    }
+
+    /**
+     * Cancels the round from the overlay: marks the round answered so stale probes cannot revive
+     * it while keeping {@code _lastDoneRound < id} until {@code ACTION_ROUND_DONE} arrives, sends
+     * the cancel broadcast, and immediately tries to return TOTPull to the foreground.
+     */
+    static void cancelRoundFromOverlay(long roundId, Activity activity) {
         long active = activeRoundId();
         long id = roundId != 0L ? roundId : active;
         if (id == 0L) {
             stopStatusHeartbeat();
             return;
         }
-        markRoundDone(id, id, active);
+        markRoundAnswered(id);
         stopStatusHeartbeat();
         _lastSuccessRoundId = 0L;
         _lastSuccessEntries = null;
         _lastSuccessOtpauth = null;
         _lastSuccessNote = null;
         _lastSuccessPuuid = null;
-        Context context = _application != null ? _application : TargetStatusOverlay.currentActivity();
+        Context context = activity != null
+                ? activity
+                : (_application != null ? _application : TargetStatusOverlay.currentActivity());
         if (context == null) {
             log("overlay cancel skipped broadcast: no context round=" + id);
+            TargetStatusOverlay.markAutoReturnRestricted();
             return;
         }
+        String msg = ModuleStrings.getOrFallback(
+                context,
+                "overlay_msg_cancelled",
+                "已在目标应用中取消读取。",
+                "Import cancelled in target app.");
         try {
             refreshLocaleFromPrefs();
-            String msg = ModuleStrings.getOrFallback(
-                    context,
-                    "overlay_msg_cancelled",
-                    "已在目标应用中取消读取。",
-                    "Import cancelled in target app.");
             Intent out = new Intent(ACTION_RESULT);
             out.setPackage(SELF_PACKAGE);
             out.putExtra("ok", false);
@@ -897,6 +909,21 @@ public final class HookCore {
             log("overlay cancelled round=" + id);
         } catch (Throwable t) {
             log("overlay cancel broadcast failed: " + t);
+        }
+        try {
+            _lastBringBack = System.currentTimeMillis();
+            _broughtBackRound = id;
+            Intent back = buildBringBackIntent(id);
+            back.putExtra("cancelled", true);
+            back.putExtra("phase", "cancelled");
+            back.putExtra("error", msg);
+            back.putExtra("source_package", _package);
+            back.putExtra("source_label", _label);
+            attachRoundAuth(back, id);
+            launchVaultReturn(context, activity, back, id, true, true, 0L);
+        } catch (Throwable t) {
+            log("overlay cancel bring back failed: " + t);
+            TargetStatusOverlay.markAutoReturnRestricted();
         }
     }
 
@@ -991,56 +1018,81 @@ public final class HookCore {
         _lastBringBack = now;
         _broughtBackRound = roundId;
         try {
-            final Intent back = new Intent(Intent.ACTION_MAIN);
-            back.setClassName(SELF_PACKAGE, SELF_PACKAGE + ".ui.MainActivity");
-            back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            final Intent back = buildBringBackIntent(roundId);
             attachSuccessPayload(back, roundId);
             // Give the answer broadcast a moment to land, so the report is already on disk by the
             // time the activity resumes and goes looking for it.
-            final Handler handler = new Handler(Looper.getMainLooper());
-            handler.postDelayed(new Runnable() {
-                private int _waits;
-
-                @Override
-                public void run() {
-                    if (succeeded) {
-                        if (!ImportRoundGate.canBringBackSucceededRound(roundId, _lastDoneRound)) {
-                            _lastBringBack = 0L;
-                            _broughtBackRound = 0L;
-                            return;
-                        }
-                    } else if (!openNow && !roundMayBeOpen()) {
-                        // Checked again because the round may reach us just after the probe did.
-                        _lastBringBack = 0L;
-                        _broughtBackRound = 0L;
-                        return;
-                    }
-                    // Android silently drops the start until our own window is up.
-                    if (!isForeground() && _waits++ < 20) {
-                        handler.postDelayed(this, 300L);
-                        return;
-                    }
-                    if (succeeded && !isForeground()) {
-                        _lastBringBack = 0L;
-                        _broughtBackRound = 0L;
-                        return;
-                    }
-                    try {
-                        Activity fg = TargetStatusOverlay.currentActivity();
-                        Context starter = fg != null ? fg : context;
-                        starter.startActivity(back);
-                        log("brought vault back");
-                    } catch (Throwable t) {
-                        log("bring back failed: " + t);
-                        TargetStatusOverlay.markAutoReturnRestricted();
-                    }
-                }
-            }, 600L);
+            launchVaultReturn(context, null, back, roundId, succeeded, openNow, 600L);
         } catch (Throwable t) {
             log("bring back failed: " + t);
             TargetStatusOverlay.markAutoReturnRestricted();
+        }
+    }
+
+    private static Intent buildBringBackIntent(long roundId) {
+        Intent back = new Intent(Intent.ACTION_MAIN);
+        back.setClassName(SELF_PACKAGE, SELF_PACKAGE + ".ui.MainActivity");
+        back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (roundId != 0L) {
+            back.putExtra(EXTRA_ROUND_ID, roundId);
+        }
+        return back;
+    }
+
+    private static void launchVaultReturn(
+            final Context context,
+            final Activity preferredActivity,
+            final Intent back,
+            final long roundId,
+            final boolean authorizedRound,
+            final boolean openNow,
+            final long delayMs) {
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final Runnable task = new Runnable() {
+            private int _waits;
+
+            @Override
+            public void run() {
+                if (authorizedRound) {
+                    if (!ImportRoundGate.canBringBackSucceededRound(roundId, _lastDoneRound)) {
+                        _lastBringBack = 0L;
+                        _broughtBackRound = 0L;
+                        return;
+                    }
+                } else if (!openNow && !roundMayBeOpen()) {
+                    // Checked again because the round may reach us just after the probe did.
+                    _lastBringBack = 0L;
+                    _broughtBackRound = 0L;
+                    return;
+                }
+                // Android silently drops the start until our own window is up.
+                if (!isForeground() && _waits++ < 20) {
+                    handler.postDelayed(this, 300L);
+                    return;
+                }
+                if (authorizedRound && !isForeground()) {
+                    _lastBringBack = 0L;
+                    _broughtBackRound = 0L;
+                    return;
+                }
+                try {
+                    Activity fg = preferredActivity != null
+                            ? preferredActivity : TargetStatusOverlay.currentActivity();
+                    Context starter = fg != null ? fg : context;
+                    starter.startActivity(back);
+                    log("brought vault back");
+                } catch (Throwable t) {
+                    log("bring back failed: " + t);
+                    TargetStatusOverlay.markAutoReturnRestricted();
+                }
+            }
+        };
+        if (delayMs <= 0L) {
+            task.run();
+        } else {
+            handler.postDelayed(task, delayMs);
         }
     }
 

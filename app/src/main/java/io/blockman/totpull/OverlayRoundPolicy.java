@@ -15,22 +15,35 @@ final class OverlayRoundPolicy {
                 || state == TargetStatusOverlay.State.RESTRICTED;
     }
 
-    /** READING / WAITING / ERROR stay hosted across Activity pause so unlock UI can appear. */
+    /** READING / WAITING / CANCELLING / ERROR stay hosted across Activity pause. */
     static boolean shouldKeepHostedWindowOnPause(TargetStatusOverlay.State state) {
         return state == TargetStatusOverlay.State.READING
                 || state == TargetStatusOverlay.State.WAITING
+                || state == TargetStatusOverlay.State.CANCELLING
                 || state == TargetStatusOverlay.State.ERROR;
     }
 
-    /** Once WAITING, retry probes and Activity resumes must not flicker back to READING. */
+    /**
+     * Once WAITING, retry probes must not flicker back to READING. Once CANCELLING, incoming
+     * READING / WAITING / SUCCESS / ERROR updates must not overwrite the cancelling card.
+     */
     static boolean shouldIgnoreIncomingReading(
             TargetStatusOverlay.State current, TargetStatusOverlay.State incoming) {
-        return current == TargetStatusOverlay.State.WAITING
-                && incoming == TargetStatusOverlay.State.READING;
+        if (current == TargetStatusOverlay.State.WAITING
+                && incoming == TargetStatusOverlay.State.READING) {
+            return true;
+        }
+        return current == TargetStatusOverlay.State.CANCELLING
+                && (incoming == TargetStatusOverlay.State.READING
+                        || incoming == TargetStatusOverlay.State.WAITING
+                        || incoming == TargetStatusOverlay.State.SUCCESS
+                        || incoming == TargetStatusOverlay.State.ERROR);
     }
 
     static boolean shouldRemoveWindowWhenBackgrounded(TargetStatusOverlay.State state) {
-        return shouldKeepHostedWindowOnPause(state);
+        return state == TargetStatusOverlay.State.READING
+                || state == TargetStatusOverlay.State.WAITING
+                || state == TargetStatusOverlay.State.ERROR;
     }
 
     /** A finished timestamp also covers a slightly earlier id from the same handshake. */
@@ -53,6 +66,7 @@ final class OverlayRoundPolicy {
             boolean activityResumed,
             boolean foreground) {
         if ((state != TargetStatusOverlay.State.SUCCESS
+                && state != TargetStatusOverlay.State.CANCELLING
                 && state != TargetStatusOverlay.State.RESTRICTED)
                 || roundId == 0L
                 || isRoundDismissed(roundId, dismissedRoundId)) {
@@ -68,6 +82,7 @@ final class OverlayRoundPolicy {
             boolean activityResumed,
             boolean foreground) {
         if ((state != TargetStatusOverlay.State.SUCCESS
+                && state != TargetStatusOverlay.State.CANCELLING
                 && state != TargetStatusOverlay.State.RESTRICTED)
                 || roundId == 0L
                 || isRoundDismissed(roundId, dismissedRoundId)) {

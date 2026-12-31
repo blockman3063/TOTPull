@@ -175,11 +175,24 @@ public class ProbeReceiver extends BroadcastReceiver {
     }
 
     /**
-     * Accepts a success payload carried on the {@code bringBack} Intent, so ColorOS cannot
-     * defer the real entries behind a stale waiting report.
+     * Accepts a success or overlay-cancel payload carried on the {@code bringBack} Intent, so
+     * ColorOS cannot defer the real answer behind a stale waiting report.
      */
     public static boolean acceptDirectResult(Context context, Intent intent) {
-        if (context == null || intent == null || !intent.getBooleanExtra("ok", false)) {
+        if (context == null || intent == null) {
+            return false;
+        }
+        if (isOverlayCancelled(intent)) {
+            if (!acceptArmedAnswer(context, intent)) {
+                return false;
+            }
+            handleOverlayCancel(context.getApplicationContext(), intent);
+            intent.removeExtra("cancelled");
+            intent.removeExtra("phase");
+            intent.removeExtra("error");
+            return true;
+        }
+        if (!intent.getBooleanExtra("ok", false)) {
             return false;
         }
         if (!acceptArmedAnswer(context, intent)) {
@@ -209,6 +222,10 @@ public class ProbeReceiver extends BroadcastReceiver {
     private static void handleOverlayCancel(Context context, Intent intent) {
         if (hasIncoming(context)) {
             Log.i(TAG, "overlay cancel ignored, entries already buffered");
+            return;
+        }
+        if (pendingSince(context) <= 0L) {
+            Log.i(TAG, "overlay cancel ignored, round already closed");
             return;
         }
         String error = intent.getStringExtra("error");

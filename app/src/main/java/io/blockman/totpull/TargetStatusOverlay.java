@@ -57,6 +57,7 @@ final class TargetStatusOverlay {
         READING,
         WAITING,
         SUCCESS,
+        CANCELLING,
         RESTRICTED,
         ERROR
     }
@@ -70,6 +71,7 @@ final class TargetStatusOverlay {
     private static long sRoundId;
     private static long sDismissedRoundId;
     private static long sExitAttemptedRoundId;
+    private static long sCancelAttemptedRoundId;
     private static boolean sPendingExitFallback;
     private static long sUpdatedAt;
     private static State sState;
@@ -178,7 +180,9 @@ final class TargetStatusOverlay {
             sActivityResumed = true;
             if (sState != null && sRoundId != 0L
                     && !OverlayRoundPolicy.isRoundDismissed(sRoundId, sDismissedRoundId)) {
-                long ttl = (sState == State.SUCCESS || sState == State.RESTRICTED)
+                long ttl = (sState == State.SUCCESS
+                        || sState == State.CANCELLING
+                        || sState == State.RESTRICTED)
                         ? SUCCESS_EXPIRE_MS : AUTO_EXPIRE_MS;
                 if (System.currentTimeMillis() - sUpdatedAt > ttl) {
                     hideInternal();
@@ -217,8 +221,8 @@ final class TargetStatusOverlay {
                 hideInternal();
                 return;
             }
-            // READING / WAITING / ERROR stay hosted so unlock dialogs and Activity transitions
-            // keep the card pinned on top.
+            // READING / WAITING / CANCELLING / ERROR stay hosted so unlock UI and cancel return
+            // transitions keep the card pinned until TOTPull sends round-done (or safety TTL).
         });
     }
 
@@ -318,8 +322,42 @@ final class TargetStatusOverlay {
         postMain(() -> {
             sDismissedRoundId = 0L;
             sExitAttemptedRoundId = 0L;
+            sCancelAttemptedRoundId = 0L;
             sPendingExitFallback = false;
             sState = null;
+        });
+    }
+
+    private static boolean isCancelledRound() {
+        return sCancelAttemptedRoundId != 0L && sCancelAttemptedRoundId == sRoundId;
+    }
+
+    private static void beginCancel(Activity activity) {
+        postMain(() -> {
+            long cancelledRound = sRoundId;
+            if (!OverlayRoundPolicy.shouldCancelRound(cancelledRound, sDismissedRoundId)) {
+                finishRoundInternal(cancelledRound);
+                return;
+            }
+            if (sState == State.CANCELLING || isCancelledRound()) {
+                return;
+            }
+            Context ctx = activity != null ? activity : resolveForegroundActivity();
+            if (ctx == null) {
+                ctx = sAppContextRef.get();
+            }
+            sCancelAttemptedRoundId = cancelledRound;
+            HookCore.refreshLocaleFromPrefs();
+            String title = ModuleStrings.getOrFallback(
+                    ctx, "overlay_title_cancelling",
+                    "TOTPull · 正在取消",
+                    "TOTPull · Cancelling");
+            String msg = ModuleStrings.getOrFallback(
+                    ctx, "overlay_msg_cancelling",
+                    "正在返回 TOTPull…",
+                    "Returning to TOTPull…");
+            update(cancelledRound, State.CANCELLING, title, msg, 0);
+            HookCore.cancelRoundFromOverlay(cancelledRound, activity);
         });
     }
 
@@ -372,6 +410,7 @@ final class TargetStatusOverlay {
             if (id != sRoundId) {
                 sDismissedRoundId = 0L;
                 sExitAttemptedRoundId = 0L;
+                sCancelAttemptedRoundId = 0L;
                 sPendingExitFallback = false;
                 sState = null;
             }
@@ -390,10 +429,15 @@ final class TargetStatusOverlay {
             if (id == sRoundId && OverlayRoundPolicy.shouldIgnoreIncomingReading(sState, state)) {
                 return;
             }
-            // Monotonic within a single round: once reading has succeeded (or escalated to
-            // restricted), never regress back to READING/WAITING or flip RESTRICTED back to
-            // SUCCESS when retry PROBE broadcasts arrive (prevents green/yellow flicker).
-            if (id == sRoundId && (sState == State.SUCCESS || sState == State.RESTRICTED)) {
+            // Monotonic within a single round: once reading has succeeded, been cancelled, or
+            // escalated to restricted, never regress back to earlier states or flip RESTRICTED
+            // back to SUCCESS when retry PROBE broadcasts arrive (prevents flicker).
+            if (id == sRoundId && (sState == State.CANCELLING || sState == State.RESTRICTED)) {
+                if (state != State.RESTRICTED) {
+                    return;
+                }
+            }
+            if (id == sRoundId && sState == State.SUCCESS) {
                 if (state == State.READING || state == State.WAITING || state == State.SUCCESS) {
                     return;
                 }
@@ -419,10 +463,12 @@ final class TargetStatusOverlay {
                 h.removeCallbacks(sRestrictedCheckTask);
                 h.removeCallbacks(sExitFallbackTask);
                 h.removeCallbacks(sExpireTask);
-                long ttl = (state == State.SUCCESS || state == State.RESTRICTED)
+                long ttl = (state == State.SUCCESS
+                        || state == State.CANCELLING
+                        || state == State.RESTRICTED)
                         ? SUCCESS_EXPIRE_MS : AUTO_EXPIRE_MS;
                 h.postDelayed(sExpireTask, ttl);
-                if (state == State.SUCCESS) {
+                if (state == State.SUCCESS || state == State.CANCELLING) {
                     h.postDelayed(sRestrictedCheckTask, AUTO_RETURN_CHECK_MS);
                 }
             }
@@ -438,7 +484,7 @@ final class TargetStatusOverlay {
     }
 
     private static void switchToRestrictedState() {
-        if ((sState != State.SUCCESS && sState != State.RESTRICTED)
+        if ((sState != State.SUCCESS && sState != State.CANCELLING && sState != State.RESTRICTED)
                 || sRoundId == 0L
                 || OverlayRoundPolicy.isRoundDismissed(sRoundId, sDismissedRoundId)) {
             return;
@@ -458,16 +504,28 @@ final class TargetStatusOverlay {
             h.removeCallbacks(sRestrictedCheckTask);
         }
         HookCore.refreshLocaleFromPrefs();
+        boolean fromCancel = sState == State.CANCELLING || isCancelledRound();
         sState = State.RESTRICTED;
-        sTitle = ModuleStrings.getOrFallback(
-                ctx, "overlay_title_restricted",
-                "TOTPull · 读取成功（跳转受限）",
-                "TOTPull · Jump restricted");
-        sMessage = ModuleStrings.getOrFallback(
-                ctx, "overlay_msg_success_manual",
-                "已读取 %1$d 条验证码。跳转权限受限，即将退出当前应用以返回 TOTPull。",
-                "Read %1$d code(s). Auto-jump is restricted by the system; exiting this app to return to TOTPull.",
-                Math.max(1, sSuccessCount));
+        if (fromCancel) {
+            sTitle = ModuleStrings.getOrFallback(
+                    ctx, "overlay_title_cancelled_restricted",
+                    "TOTPull · 已取消（跳转受限）",
+                    "TOTPull · Cancelled (jump restricted)");
+            sMessage = ModuleStrings.getOrFallback(
+                    ctx, "overlay_msg_cancelled_manual",
+                    "已取消导入。跳转权限受限，即将退出当前应用以返回 TOTPull。",
+                    "Import cancelled. Auto-jump is restricted; exiting this app to return to TOTPull.");
+        } else {
+            sTitle = ModuleStrings.getOrFallback(
+                    ctx, "overlay_title_restricted",
+                    "TOTPull · 读取成功（跳转受限）",
+                    "TOTPull · Jump restricted");
+            sMessage = ModuleStrings.getOrFallback(
+                    ctx, "overlay_msg_success_manual",
+                    "已读取 %1$d 条验证码。跳转权限受限，即将退出当前应用以返回 TOTPull。",
+                    "Read %1$d code(s). Auto-jump is restricted by the system; exiting this app to return to TOTPull.",
+                    Math.max(1, sSuccessCount));
+        }
         sPendingExitFallback = true;
         if (sActivityResumed) {
             renderOnActivity(activity, false);
@@ -523,6 +581,7 @@ final class TargetStatusOverlay {
         sTitle = null;
         sMessage = null;
         sSuccessCount = 0;
+        sCancelAttemptedRoundId = 0L;
         sPendingExitFallback = false;
     }
 
@@ -1234,14 +1293,12 @@ final class TargetStatusOverlay {
         cancelBtn.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 10), dp(activity, 4));
         cancelBtn.setMinHeight(collapseSize);
         cancelBtn.setContentDescription(cancelLabel);
-        cancelBtn.setOnClickListener(v -> {
-            long cancelledRound = sRoundId;
-            boolean notify = OverlayRoundPolicy.shouldCancelRound(cancelledRound, sDismissedRoundId);
-            finishRoundInternal(cancelledRound);
-            if (notify) {
-                HookCore.cancelRoundFromOverlay(cancelledRound);
-            }
-        });
+        boolean hideCancel = sState == State.CANCELLING
+                || (sState == State.RESTRICTED && isCancelledRound());
+        cancelBtn.setVisibility(hideCancel ? View.GONE : View.VISIBLE);
+        cancelBtn.setEnabled(!hideCancel);
+        cancelBtn.setClickable(!hideCancel);
+        cancelBtn.setOnClickListener(v -> beginCancel(activity));
         LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, collapseSize);
         cancelLp.setMarginStart(dp(activity, 6));
@@ -1318,6 +1375,11 @@ final class TargetStatusOverlay {
             sMessageView.setTextColor(palette.onSurfaceSecondary);
         }
         if (sCancelView != null) {
+            boolean hideCancel = sState == State.CANCELLING
+                    || (sState == State.RESTRICTED && isCancelledRound());
+            sCancelView.setVisibility(hideCancel ? View.GONE : View.VISIBLE);
+            sCancelView.setEnabled(!hideCancel);
+            sCancelView.setClickable(!hideCancel);
             String cancelLabel = ModuleStrings.getOrFallback(
                     activity, "overlay_btn_cancel", "取消", "Cancel");
             sCancelView.setText(cancelLabel);
@@ -1417,7 +1479,14 @@ final class TargetStatusOverlay {
         if (state == State.SUCCESS) {
             return ModuleStrings.getOrFallback(context, "overlay_pill_success", "读取成功", "Read succeeded");
         }
+        if (state == State.CANCELLING) {
+            return ModuleStrings.getOrFallback(context, "overlay_pill_cancelling", "正在取消", "Cancelling");
+        }
         if (state == State.RESTRICTED) {
+            if (isCancelledRound()) {
+                return ModuleStrings.getOrFallback(
+                        context, "overlay_pill_cancelled_restricted", "已取消 · 受限", "Cancelled · Restricted");
+            }
             return ModuleStrings.getOrFallback(context, "overlay_pill_restricted", "跳转受限", "Jump restricted");
         }
         if (state == State.ERROR) {
@@ -1810,7 +1879,7 @@ final class TargetStatusOverlay {
             if (state == State.SUCCESS) {
                 return success;
             }
-            if (state == State.WAITING || state == State.RESTRICTED) {
+            if (state == State.WAITING || state == State.CANCELLING || state == State.RESTRICTED) {
                 return warning;
             }
             if (state == State.ERROR) {
@@ -1823,7 +1892,7 @@ final class TargetStatusOverlay {
             if (state == State.SUCCESS) {
                 return successContainer;
             }
-            if (state == State.WAITING || state == State.RESTRICTED) {
+            if (state == State.WAITING || state == State.CANCELLING || state == State.RESTRICTED) {
                 return warningContainer;
             }
             if (state == State.ERROR) {
