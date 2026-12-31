@@ -126,11 +126,15 @@ class ScanActivity : AppCompatActivity() {
                 onResult = { text ->
                     if (!delivered) {
                         delivered = true
+                        AppLockGate.suppressNextBackgroundLock()
                         setResult(RESULT_OK, Intent().putExtra(EXTRA_TEXT, text))
                         finish()
                     }
                 },
-                onClose = { finish() }
+                onClose = {
+                    AppLockGate.suppressNextBackgroundLock()
+                    finish()
+                }
             )
         }
         installBackDispatcherOwners()
@@ -149,6 +153,11 @@ class ScanActivity : AppCompatActivity() {
     override fun onStop() {
         AppLockGate.recordBackground()
         super.onStop()
+    }
+
+    override fun finish() {
+        AppLockGate.suppressNextBackgroundLock()
+        super.finish()
     }
 
     override fun onAttachedToWindow() {
@@ -294,7 +303,10 @@ private fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
-        if (!granted) launcher.launch(Manifest.permission.CAMERA)
+        if (!granted) {
+            AppLockGate.suppressNextBackgroundLock()
+            launcher.launch(Manifest.permission.CAMERA)
+        }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -340,14 +352,20 @@ private fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
                 )
                 Spacer(Modifier.height(20.dp))
                 Button(
-                    onClick = { launcher.launch(Manifest.permission.CAMERA) },
+                    onClick = {
+                        AppLockGate.suppressNextBackgroundLock()
+                        launcher.launch(Manifest.permission.CAMERA)
+                    },
                     modifier = Modifier.fillMaxWidth(0.75f)
                 ) {
                     Text(stringResource(R.string.scan_grant_camera))
                 }
                 Spacer(Modifier.height(12.dp))
                 Button(
-                    onClick = { deniedPickImage.launch("image/*") },
+                    onClick = {
+                        AppLockGate.suppressNextBackgroundLock()
+                        deniedPickImage.launch("image/*")
+                    },
                     modifier = Modifier.fillMaxWidth(0.75f)
                 ) {
                     Text(stringResource(R.string.scan_gallery))
@@ -368,6 +386,7 @@ private fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
                                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 Uri.fromParts("package", context.packageName, null)
                             )
+                            AppLockGate.suppressNextBackgroundLock()
                             context.startActivity(intent)
                         }
                         .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -520,6 +539,7 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
         }
     }
     fun launchSystemCapture() {
+        AppLockGate.suppressNextBackgroundLock()
         try {
             val dir = java.io.File(context.cacheDir, "captured").apply { mkdirs() }
             val file = java.io.File(dir, "capture_" + System.currentTimeMillis() + ".jpg")
@@ -767,7 +787,10 @@ private fun ScannerContent(onResult: (String) -> Unit, onClose: () -> Unit) {
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
-                    ) { pickImage.launch("image/*") }
+                    ) {
+                        AppLockGate.suppressNextBackgroundLock()
+                        pickImage.launch("image/*")
+                    }
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             )
         }
