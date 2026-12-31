@@ -716,7 +716,7 @@
     <string name="icon_pack_page_title">Icon packs</string>
     <string name="icon_pack_add">Add icon pack</string>
     <string name="icon_pack_add_sheet_title">Add icon pack</string>
-    <string name="icon_pack_drag_handle_desc">Drag to reorder icon pack priority</string>
+    <string name="icon_pack_drag_handle_desc">Tap for menu, or long-press and drag to reorder</string>
     <string name="icon_pack_none">None</string>
     <string name="icon_pack_summary">%1$s · %2$d icons</string>
     <string name="icon_pack_status_none">No icon pack installed — using letter badges</string>
@@ -760,6 +760,9 @@
     <string name="icon_pack_row_meta_hash">%1$s · %2$d icons · %3$s</string>
     <string name="icon_pack_download_preset">Download</string>
     <string name="icon_pack_action_update">Update</string>
+    <string name="icon_pack_action_up_to_date">Up to date</string>
+    <string name="icon_pack_action_checking">Checking…</string>
+    <string name="icon_pack_action_retry">Retry</string>
     <string name="icon_pack_installed_badge">Installed · %1$s</string>
     <string name="icon_pack_installed_short">Installed</string>
     <string name="icon_pack_preset_aegis_icons">Monochrome 2FA icons from the Aegis community pack.</string>

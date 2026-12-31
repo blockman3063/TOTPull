@@ -716,7 +716,7 @@
     <string name="icon_pack_page_title">图标包</string>
     <string name="icon_pack_add">添加图标包</string>
     <string name="icon_pack_add_sheet_title">添加图标包</string>
-    <string name="icon_pack_drag_handle_desc">长按拖动以调整图标包优先级</string>
+    <string name="icon_pack_drag_handle_desc">点按打开菜单，长按拖动以调整优先级</string>
     <string name="icon_pack_none">无</string>
     <string name="icon_pack_summary">%1$s · %2$d 个图标</string>
     <string name="icon_pack_status_none">未安装图标包 — 使用字母徽章</string>
@@ -760,6 +760,9 @@
     <string name="icon_pack_row_meta_hash">%1$s · %2$d 个图标 · %3$s</string>
     <string name="icon_pack_download_preset">下载</string>
     <string name="icon_pack_action_update">更新</string>
+    <string name="icon_pack_action_up_to_date">已是最新</string>
+    <string name="icon_pack_action_checking">检查中…</string>
+    <string name="icon_pack_action_retry">重试</string>
     <string name="icon_pack_installed_badge">已安装 · %1$s</string>
     <string name="icon_pack_installed_short">已安装</string>
     <string name="icon_pack_preset_aegis_icons">Aegis 社区单色 2FA 图标包。</string>
