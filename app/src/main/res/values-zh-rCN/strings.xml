@@ -743,6 +743,25 @@
     <string name="icon_pack_updated">已更新图标包</string>
     <string name="icon_pack_status_installed_hash">%1$s · 版本 %2$s · %3$d 个图标 · %4$s</string>
     <string name="icon_pack_short_hash">SHA-256 %1$s</string>
+    <string name="icon_pack_section_installed">已安装的包</string>
+    <string name="icon_pack_section_presets">在线预设源</string>
+    <string name="icon_pack_section_import">导入本地 ZIP</string>
+    <string name="icon_pack_priority_hint">排名越靠前的包在多个包匹配同一发行方时优先使用。</string>
+    <string name="icon_pack_installed_empty">尚未安装任何图标包。</string>
+    <string name="icon_pack_priority_badge">#%1$d</string>
+    <string name="icon_pack_move_up">上移</string>
+    <string name="icon_pack_move_down">下移</string>
+    <string name="icon_pack_check_all_updates">检查全部更新</string>
+    <string name="icon_pack_row_meta">%1$s · %2$d 个图标</string>
+    <string name="icon_pack_row_meta_hash">%1$s · %2$d 个图标 · %3$s</string>
+    <string name="icon_pack_download_preset">下载</string>
+    <string name="icon_pack_action_update">更新</string>
+    <string name="icon_pack_installed_badge">已安装 · %1$s</string>
+    <string name="icon_pack_installed_short">已安装</string>
+    <string name="icon_pack_preset_aegis_icons">Aegis 社区单色 2FA 图标包。</string>
+    <string name="icon_pack_preset_delta">Delta 风格单色 2FA 图标。</string>
+    <string name="icon_pack_preset_simple">为 Aegis 自动生成的 Simple Icons 包。</string>
+    <string name="icon_pack_preset_simple_outlined">Aegis 用的描边版 Simple Icons 变体。</string>
 
     <!-- 回收站 -->
     <string name="settings_trash">回收站</string>

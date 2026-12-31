@@ -47,8 +47,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.blockman.totpull.R
-import io.blockman.totpull.icons.AegisIconPack
 import io.blockman.totpull.icons.IconPackManager
+import io.blockman.totpull.icons.IconPackRegistry
+import io.blockman.totpull.icons.PackIconItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -77,6 +78,7 @@ data class IconPickerLabels(
 fun IconPickerSheet(
     visible: Boolean,
     currentIconKey: String,
+    icons: List<PackIconItem>,
     issuer: String? = null,
     labels: IconPickerLabels = IconPickerLabels(),
     backProgress: Float = 0f,
@@ -90,6 +92,7 @@ fun IconPickerSheet(
     ) {
         IconPickerSheetContent(
             currentIconKey = currentIconKey,
+            icons = icons,
             issuer = issuer,
             labels = labels,
             onSelect = { key ->
@@ -103,19 +106,14 @@ fun IconPickerSheet(
 @Composable
 fun IconPickerSheetContent(
     currentIconKey: String,
+    icons: List<PackIconItem>,
     issuer: String? = null,
     labels: IconPickerLabels = IconPickerLabels(),
     onSelect: (String) -> Unit
 ) {
-    val context = LocalContext.current
     val colors = FlTheme.colors
-    val packVersion = UiBridge.iconPackVersion.intValue
     var query by remember { mutableStateOf("") }
-    val icons = remember(packVersion) { IconPackManager.listIcons(context) }
-    val pack = remember(icons) {
-        AegisIconPack.ParsedPack(uuid = "", name = "", version = "", icons = icons)
-    }
-    val filtered = remember(pack, query) { AegisIconPack.searchIcons(pack, query) }
+    val filtered = remember(icons, query) { IconPackRegistry.searchPackIcons(icons, query) }
     val selectedKey = currentIconKey.trim()
     val showAuto = remember(query, labels) {
         val needle = query.trim().lowercase(Locale.ROOT)
@@ -167,20 +165,19 @@ fun IconPickerSheetContent(
                                 issuer = issuer,
                                 labels = labels,
                                 selected = selectedKey.isEmpty(),
-                                packVersion = packVersion,
+                                packVersion = UiBridge.iconPackVersion.intValue,
                                 onClick = { onSelect("") }
                             )
                             if (filtered.isNotEmpty()) {
                                 FlSectionDivider()
                             }
                         }
-                        filtered.forEachIndexed { index, icon ->
+                        filtered.forEachIndexed { index, item ->
                             IconPickerIconRow(
-                                icon = icon,
+                                item = item,
                                 labels = labels,
-                                selected = selectedKey == icon.filename,
-                                packVersion = packVersion,
-                                onClick = { onSelect(icon.filename) }
+                                selected = isIconRowSelected(selectedKey, item),
+                                onClick = { onSelect(item.qualifiedKey) }
                             )
                             if (index != filtered.lastIndex) {
                                 FlSectionDivider()
@@ -203,6 +200,13 @@ fun IconPickerSheetContent(
     }
 }
 
+private fun isIconRowSelected(selectedKey: String, item: PackIconItem): Boolean {
+    if (selectedKey.isEmpty()) return false
+    if (selectedKey == item.qualifiedKey) return true
+    val (packId, filename) = IconPackRegistry.parseIconKey(selectedKey)
+    return packId == null && filename == item.entry.filename
+}
+
 @Composable
 private fun IconPickerAutoRow(
     issuer: String?,
@@ -216,6 +220,7 @@ private fun IconPickerAutoRow(
         title = labels.autoMatch,
         subtitle = labels.autoMatchSubtitle,
         selected = selected,
+        packId = null,
         filename = null,
         issuer = issuer,
         fallbackLabel = previewName,
@@ -226,20 +231,26 @@ private fun IconPickerAutoRow(
 
 @Composable
 private fun IconPickerIconRow(
-    icon: AegisIconPack.IconEntry,
+    item: PackIconItem,
     labels: IconPickerLabels,
     selected: Boolean,
-    packVersion: Int,
     onClick: () -> Unit
 ) {
+    val category = item.entry.category?.ifBlank { null }
+    val subtitle = if (category != null) {
+        "${item.packName} · $category"
+    } else {
+        item.packName
+    }
     IconPickerRow(
-        title = icon.name.ifBlank { icon.filename },
-        subtitle = icon.category?.ifBlank { null } ?: labels.uncategorized,
+        title = item.entry.name.ifBlank { item.entry.filename },
+        subtitle = subtitle,
         selected = selected,
-        filename = icon.filename,
+        packId = item.packId,
+        filename = item.entry.filename,
         issuer = null,
-        fallbackLabel = icon.name.ifBlank { icon.filename },
-        packVersion = packVersion,
+        fallbackLabel = item.entry.name.ifBlank { item.entry.filename },
+        packVersion = UiBridge.iconPackVersion.intValue,
         onClick = onClick
     )
 }
@@ -249,6 +260,7 @@ private fun IconPickerRow(
     title: String,
     subtitle: String,
     selected: Boolean,
+    packId: String?,
     filename: String?,
     issuer: String?,
     fallbackLabel: String,
@@ -280,6 +292,7 @@ private fun IconPickerRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconPickerPreview(
+            packId = packId,
             filename = filename,
             issuer = issuer,
             fallbackLabel = fallbackLabel,
@@ -326,6 +339,7 @@ private fun IconPickerRow(
 
 @Composable
 private fun IconPickerPreview(
+    packId: String?,
     filename: String?,
     issuer: String?,
     fallbackLabel: String,
@@ -334,12 +348,14 @@ private fun IconPickerPreview(
     val context = LocalContext.current
     val colors = FlTheme.colors
     val sizePx = with(LocalDensity.current) { 36.dp.roundToPx() }
-    var bitmap by remember(filename, issuer, packVersion, sizePx) {
+    var bitmap by remember(packId, filename, issuer, packVersion, sizePx) {
         mutableStateOf<Bitmap?>(null)
     }
-    LaunchedEffect(filename, issuer, packVersion, sizePx) {
+    LaunchedEffect(packId, filename, issuer, packVersion, sizePx) {
         bitmap = withContext(Dispatchers.IO) {
-            if (!filename.isNullOrBlank()) {
+            if (!filename.isNullOrBlank() && !packId.isNullOrBlank()) {
+                IconPackManager.loadIconBitmapForPack(context, packId, filename, sizePx)
+            } else if (!filename.isNullOrBlank()) {
                 IconPackManager.loadIconBitmap(context, null, filename, sizePx)
             } else {
                 IconPackManager.loadIconBitmap(context, issuer, "", sizePx)
