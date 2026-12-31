@@ -18,7 +18,11 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Arrays
+import java.util.Locale
 
 /**
  * Public entry points for local auto-backup (app-managed default directory or custom SAF tree).
@@ -41,6 +45,18 @@ object AutoBackupManager {
         IO_ERROR,
     }
 
+    data class BackupSnapshot(
+        val id: String,
+        val displayName: String,
+        val timestampMs: Long,
+        val sizeBytes: Long,
+        val isSaf: Boolean,
+        val uriOrPath: String,
+    )
+
+    private val AUTO_FILE_STAMP: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
+
     data class RunResult @JvmOverloads constructor(
         val success: Boolean,
         val skipped: Boolean = false,
@@ -55,6 +71,157 @@ object AutoBackupManager {
             dir.mkdirs()
         }
         return dir
+    }
+
+    @JvmStatic
+    fun listBackups(context: Context): List<BackupSnapshot> {
+        val treeUri = AutoBackupPrefs.treeUri(context)
+        val snapshots = if (treeUri != null) {
+            listSafBackups(context, treeUri)
+        } else {
+            listLocalBackups(defaultBackupDir(context))
+        }
+        return snapshots.sortedWith(
+            compareByDescending<BackupSnapshot> { it.timestampMs }
+                .thenByDescending { it.displayName }
+        )
+    }
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun readBackupText(context: Context, snapshot: BackupSnapshot): String {
+        return if (snapshot.isSaf) {
+            val uri = Uri.parse(snapshot.uriOrPath)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                input.bufferedReader(StandardCharsets.UTF_8).readText()
+            } ?: throw IOException("openInputStream failed")
+        } else {
+            File(snapshot.uriOrPath).readText(StandardCharsets.UTF_8)
+        }
+    }
+
+    @JvmStatic
+    fun deleteBackup(context: Context, snapshot: BackupSnapshot): Boolean {
+        return if (snapshot.isSaf) {
+            runCatching {
+                DocumentsContract.deleteDocument(
+                    context.contentResolver,
+                    Uri.parse(snapshot.uriOrPath),
+                )
+            }.getOrDefault(false)
+        } else {
+            runCatching {
+                File(snapshot.uriOrPath).delete()
+            }.getOrDefault(false)
+        }
+    }
+
+    internal fun parseBackupTimestampMs(displayName: String, fallbackMs: Long): Long {
+        if (displayName.startsWith(AutoBackupPolicy.AUTO_BACKUP_PREFIX) &&
+            displayName.endsWith(AutoBackupPolicy.AUTO_BACKUP_SUFFIX)
+        ) {
+            val raw = displayName
+                .removePrefix(AutoBackupPolicy.AUTO_BACKUP_PREFIX)
+                .removeSuffix(AutoBackupPolicy.AUTO_BACKUP_SUFFIX)
+            val parsed = runCatching {
+                LocalDateTime.parse(raw, AUTO_FILE_STAMP)
+                    .toInstant(ZoneOffset.UTC)
+                    .toEpochMilli()
+            }.getOrNull()
+            if (parsed != null && parsed > 0L) {
+                return parsed
+            }
+        }
+        return fallbackMs.coerceAtLeast(0L)
+    }
+
+    private fun listLocalBackups(dir: File): List<BackupSnapshot> {
+        return try {
+            val files = dir.listFiles() ?: return emptyList()
+            files.filter {
+                it.isFile && it.name.endsWith(AutoBackupPolicy.AUTO_BACKUP_SUFFIX, ignoreCase = true)
+            }.map { file ->
+                BackupSnapshot(
+                    id = file.absolutePath,
+                    displayName = file.name,
+                    timestampMs = parseBackupTimestampMs(file.name, file.lastModified()),
+                    sizeBytes = file.length().coerceAtLeast(0L),
+                    isSaf = false,
+                    uriOrPath = file.absolutePath,
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "failed to list local backups", e)
+            emptyList()
+        }
+    }
+
+    private fun listSafBackups(context: Context, treeUri: Uri): List<BackupSnapshot> {
+        if (!hasValidSafPermission(context, treeUri)) {
+            return emptyList()
+        }
+        return try {
+            val resolver = context.contentResolver
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            val out = ArrayList<BackupSnapshot>()
+            resolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val idIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val sizeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                val mimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                while (cursor.moveToNext()) {
+                    if (idIndex < 0 || nameIndex < 0) continue
+                    val actualId = cursor.getString(idIndex) ?: continue
+                    val name = cursor.getString(nameIndex) ?: continue
+                    if (mimeIndex >= 0 && !cursor.isNull(mimeIndex)) {
+                        val mime = cursor.getString(mimeIndex)
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    }
+                    if (!name.endsWith(AutoBackupPolicy.AUTO_BACKUP_SUFFIX, ignoreCase = true)) {
+                        continue
+                    }
+                    val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                        cursor.getLong(sizeIndex).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    val lastMod = if (modIndex >= 0 && !cursor.isNull(modIndex)) {
+                        cursor.getLong(modIndex).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, actualId)
+                    out.add(
+                        BackupSnapshot(
+                            id = actualId,
+                            displayName = name,
+                            timestampMs = parseBackupTimestampMs(name, lastMod),
+                            sizeBytes = size,
+                            isSaf = true,
+                            uriOrPath = childUri.toString(),
+                        ),
+                    )
+                }
+            }
+            out
+        } catch (e: Exception) {
+            Log.w(TAG, "failed to list SAF backups", e)
+            emptyList()
+        }
     }
 
     @JvmStatic

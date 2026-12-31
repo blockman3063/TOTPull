@@ -57,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +67,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -91,9 +94,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+
+private enum class AutoBackupSheet {
+    SETTINGS,
+    RESTORE_POINTS
+}
 
 private sealed class SettingsLocalConfirm {
     data object ClearVault : SettingsLocalConfirm()
@@ -140,6 +149,27 @@ fun SettingsScreen(
     var displayedLocalConfirm by remember { mutableStateOf<SettingsLocalConfirm?>(null) }
     if (localConfirm != null) {
         displayedLocalConfirm = localConfirm
+    }
+
+    var autoBackupSheet by remember { mutableStateOf<AutoBackupSheet?>(null) }
+    var displayedAutoBackupSheet by remember { mutableStateOf<AutoBackupSheet?>(null) }
+    var autoBackupSheetBackProgress by remember { mutableFloatStateOf(0f) }
+    var autoBackupSheetCover by remember { mutableFloatStateOf(0f) }
+    var confirmClearPassphrase by remember { mutableStateOf(false) }
+    var pendingDeleteSnapshot by remember { mutableStateOf<AutoBackupManager.BackupSnapshot?>(null) }
+    var displayedDeleteSnapshot by remember { mutableStateOf<AutoBackupManager.BackupSnapshot?>(null) }
+    if (autoBackupSheet != null) {
+        displayedAutoBackupSheet = autoBackupSheet
+    }
+    if (pendingDeleteSnapshot != null) {
+        displayedDeleteSnapshot = pendingDeleteSnapshot
+    }
+    LaunchedEffect(autoBackupSheet) {
+        if (autoBackupSheet == null) {
+            autoBackupSheetBackProgress = 0f
+            snapshotFlow { autoBackupSheetCover <= 0.005f }.first { it }
+            displayedAutoBackupSheet = null
+        }
     }
 
     val infoVersion = UiBridge.infoVersion.intValue
@@ -253,6 +283,31 @@ fun SettingsScreen(
             navJob?.cancel()
             settleClosed()
             localConfirm = null
+            autoBackupSheet = null
+            autoBackupSheetBackProgress = 0f
+            confirmClearPassphrase = false
+            pendingDeleteSnapshot = null
+        }
+    }
+
+    PredictiveBackHandler(
+        enabled = tabActive &&
+            autoBackupSheet != null &&
+            !overlayBlockingBack &&
+            !confirmClearPassphrase &&
+            pendingDeleteSnapshot == null
+    ) { progressFlow ->
+        var committed = false
+        try {
+            progressFlow.collect { event ->
+                autoBackupSheetBackProgress = event.progress.coerceIn(0f, 1f)
+            }
+            committed = true
+            autoBackupSheet = null
+        } catch (_: CancellationException) {
+            if (!committed) {
+                autoBackupSheetBackProgress = 0f
+            }
         }
     }
 
@@ -261,6 +316,9 @@ fun SettingsScreen(
             displayedSubPage != null &&
             !overlayBlockingBack &&
             localConfirm == null &&
+            autoBackupSheet == null &&
+            !confirmClearPassphrase &&
+            pendingDeleteSnapshot == null &&
             !backCommitInFlight
     ) { progressFlow ->
         navJob?.cancel()
@@ -530,6 +588,14 @@ fun SettingsScreen(
                         )
                         SettingsL2Page.DATA -> DataBackupL2(
                             onOpenFolderManager = onOpenFolderManager,
+                            onOpenAutoBackupSettings = {
+                                autoBackupSheetBackProgress = 0f
+                                autoBackupSheet = AutoBackupSheet.SETTINGS
+                            },
+                            onOpenRestorePoints = {
+                                autoBackupSheetBackProgress = 0f
+                                autoBackupSheet = AutoBackupSheet.RESTORE_POINTS
+                            },
                             onRequestDeduplicate = {
                                 if (onRequestDeduplicate != null) {
                                     onRequestDeduplicate()
@@ -566,6 +632,67 @@ fun SettingsScreen(
                 }
             }
         }
+
+        if (displayedAutoBackupSheet != null) {
+            Box(Modifier.fillMaxSize().zIndex(2f)) {
+                FlSheetContainer(
+                    visible = autoBackupSheet != null,
+                    backProgress = autoBackupSheetBackProgress,
+                    onDismiss = { autoBackupSheet = null },
+                    onCoverProgress = { autoBackupSheetCover = it }
+                ) {
+                    when (displayedAutoBackupSheet) {
+                        AutoBackupSheet.SETTINGS -> AutoBackupSettingsSheetContent(
+                            onRequestClearPassphrase = { confirmClearPassphrase = true }
+                        )
+                        AutoBackupSheet.RESTORE_POINTS -> AutoBackupRestorePointsSheetContent(
+                            onApplySnapshot = { snapshot ->
+                                autoBackupSheet = null
+                                UiBridge.host?.onRestoreAutoBackup(snapshot)
+                            },
+                            onRequestDeleteSnapshot = { snapshot ->
+                                pendingDeleteSnapshot = snapshot
+                            }
+                        )
+                        null -> Unit
+                    }
+                }
+            }
+        }
+
+        FlAlertDialog(
+            visible = confirmClearPassphrase,
+            title = stringResource(R.string.auto_backup_clear_passphrase),
+            message = stringResource(R.string.auto_backup_passphrase),
+            confirmText = stringResource(R.string.auto_backup_clear_passphrase),
+            cancelText = stringResource(R.string.cancel),
+            destructive = true,
+            onConfirm = {
+                confirmClearPassphrase = false
+                UiBridge.host?.onClearAutoBackupPassphrase()
+            },
+            onDismiss = { confirmClearPassphrase = false }
+        )
+
+        val deleteTarget = displayedDeleteSnapshot
+        FlAlertDialog(
+            visible = pendingDeleteSnapshot != null,
+            title = stringResource(R.string.auto_backup_restore_delete_title),
+            message = deleteTarget?.let {
+                stringResource(R.string.auto_backup_restore_delete_message, it.displayName)
+            },
+            confirmText = stringResource(R.string.delete),
+            cancelText = stringResource(R.string.cancel),
+            destructive = true,
+            onConfirm = {
+                val target = pendingDeleteSnapshot ?: displayedDeleteSnapshot
+                pendingDeleteSnapshot = null
+                if (target != null) {
+                    UiBridge.host?.onDeleteAutoBackup(target)
+                }
+            },
+            onDismiss = { pendingDeleteSnapshot = null }
+        )
 
         if (onRequestClearVault == null || onRequestDeduplicate == null) {
             val titleText: String
@@ -1406,6 +1533,8 @@ private fun SettingsScopePill(badge: SettingsScopeBadge) {
 @Composable
 private fun DataBackupL2(
     onOpenFolderManager: () -> Unit,
+    onOpenAutoBackupSettings: () -> Unit,
+    onOpenRestorePoints: () -> Unit,
     onRequestDeduplicate: () -> Unit,
     onRequestClearVault: () -> Unit
 ) {
@@ -1416,39 +1545,72 @@ private fun DataBackupL2(
     val lastBackupLabel = if (lastBackupAt <= 0L) {
         stringResource(R.string.backup_last_never)
     } else {
-        android.text.format.DateFormat.getMediumDateFormat(context)
-            .format(java.util.Date(lastBackupAt)) + " " +
-            android.text.format.DateFormat.getTimeFormat(context)
-                .format(java.util.Date(lastBackupAt))
+        formatBackupTimestamp(context, lastBackupAt)
     }
     val intervalDays = remember(autoBackupRevision) { AutoBackupPrefs.intervalDays(context) }
     val treeUri = remember(autoBackupRevision) { AutoBackupPrefs.treeUri(context) }
     val folderSet = treeUri != null
     val passphraseSet = remember(autoBackupRevision) { AutoBackupPrefs.hasWrappedPassword(context) }
-    val retentionCount = remember(autoBackupRevision) { AutoBackupPrefs.retentionCount(context) }
     val lastStatus = remember(autoBackupRevision) { AutoBackupPrefs.lastStatus(context) }
     val lastErrorCode = remember(autoBackupRevision) { AutoBackupPrefs.lastErrorCode(context) }
     val lastAttemptAt = remember(autoBackupRevision) { AutoBackupPrefs.lastAttemptAt(context) }
-    val defaultFolderPath = remember { AutoBackupManager.defaultBackupDir(context).absolutePath }
     val customFolderLabel = remember(autoBackupRevision, treeUri) {
-        if (treeUri == null) {
-            ""
-        } else {
-            safFolderLabel(context, treeUri)
-        }
+        if (treeUri == null) "" else safFolderLabel(context, treeUri)
     }
     val lastAttemptLabel = if (lastAttemptAt <= 0L) {
         stringResource(R.string.backup_last_never)
     } else {
-        android.text.format.DateFormat.getMediumDateFormat(context)
-            .format(java.util.Date(lastAttemptAt)) + " " +
-            android.text.format.DateFormat.getTimeFormat(context)
-                .format(java.util.Date(lastAttemptAt))
+        formatBackupTimestamp(context, lastAttemptAt)
     }
     val lastStatusLabel = autoBackupStatusLabel(lastStatus, lastErrorCode, lastAttemptLabel)
-    var scheduleSheet by remember { mutableStateOf(false) }
-    var retentionSheet by remember { mutableStateOf(false) }
-    var confirmClearPassphrase by remember { mutableStateOf(false) }
+    val folderShortLabel = if (folderSet) {
+        customFolderLabel.ifBlank { stringResource(R.string.auto_backup_folder_set) }
+    } else {
+        stringResource(R.string.auto_backup_folder_default)
+    }
+    val settingsSummary = if (intervalDays == AutoBackupPolicy.INTERVAL_OFF) {
+        stringResource(R.string.auto_backup_off)
+    } else {
+        val parts = mutableListOf(
+            autoBackupScheduleLabel(intervalDays),
+            folderShortLabel
+        )
+        when {
+            !passphraseSet -> parts.add(stringResource(R.string.auto_backup_passphrase_none))
+            lastStatus == AutoBackupPrefs.STATUS_OK ->
+                parts.add(stringResource(R.string.auto_backup_status_ok_short))
+            lastStatus == AutoBackupPrefs.STATUS_FAILED ->
+                parts.add(stringResource(R.string.auto_backup_status_failed))
+            lastStatus == AutoBackupPrefs.STATUS_SKIPPED ->
+                parts.add(stringResource(R.string.auto_backup_status_skipped))
+        }
+        parts.joinToString(" · ")
+    }
+    val runNowSubtitle = when {
+        lastStatus == AutoBackupPrefs.STATUS_FAILED -> {
+            if (lastAttemptAt > 0L) {
+                "${autoBackupErrorLabel(lastErrorCode)} · $lastAttemptLabel"
+            } else {
+                autoBackupErrorLabel(lastErrorCode)
+            }
+        }
+        lastAttemptAt > 0L -> lastStatusLabel
+        !passphraseSet -> stringResource(R.string.auto_backup_need_setup)
+        else -> null
+    }
+    var restoreCount by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(autoBackupRevision, treeUri) {
+        restoreCount = withContext(Dispatchers.IO) {
+            AutoBackupManager.listBackups(context).size
+        }
+    }
+    val restoreCountLabel = when (val count = restoreCount) {
+        null -> null
+        0 -> stringResource(R.string.auto_backup_restore_points_none)
+        1 -> stringResource(R.string.auto_backup_restore_points_count_one)
+        else -> stringResource(R.string.auto_backup_restore_points_count, count)
+    }
+
     FlSectionGroup {
         SettingsClickableRow(
             iconRes = R.drawable.ic_export,
@@ -1478,87 +1640,35 @@ private fun DataBackupL2(
     Spacer(Modifier.height(18.dp))
     FlSectionGroup(title = stringResource(R.string.auto_backup_title)) {
         SettingsClickableRow(
-            title = stringResource(R.string.auto_backup_schedule),
-            subtitle = stringResource(R.string.auto_backup_hint),
-            value = autoBackupScheduleLabel(intervalDays),
-            onClick = { scheduleSheet = true }
+            iconRes = R.drawable.ic_settings,
+            title = stringResource(R.string.auto_backup_settings),
+            subtitle = settingsSummary,
+            onClick = onOpenAutoBackupSettings
         )
         FlSectionDivider()
-        SettingsValueRow(
-            iconRes = R.drawable.ic_folder,
-            title = stringResource(R.string.auto_backup_folder),
-            value = if (folderSet) {
-                customFolderLabel.ifBlank { stringResource(R.string.auto_backup_folder_set) }
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_download,
+            title = stringResource(R.string.auto_backup_run_now),
+            subtitle = runNowSubtitle,
+            value = if (lastStatus == AutoBackupPrefs.STATUS_FAILED) {
+                stringResource(R.string.auto_backup_status_failed)
             } else {
-                stringResource(R.string.auto_backup_folder_default)
+                null
             },
-            valueColor = colors.onSurfaceSecondary
-        )
-        if (!folderSet) {
-            FlSectionDivider()
-            SettingsValueRow(
-                title = stringResource(R.string.auto_backup_folder_default),
-                value = defaultFolderPath,
-                valueColor = colors.onSurfaceSecondary
-            )
-        }
-        FlSectionDivider()
-        SettingsClickableRow(
-            iconRes = R.drawable.ic_folder,
-            title = stringResource(R.string.auto_backup_choose_folder),
-            onClick = { UiBridge.host?.onPickAutoBackupFolder() }
-        )
-        if (folderSet) {
-            FlSectionDivider()
-            SettingsClickableRow(
-                title = stringResource(R.string.auto_backup_reset_folder),
-                showChevron = false,
-                onClick = { UiBridge.host?.onResetAutoBackupFolder() }
-            )
-        }
-        FlSectionDivider()
-        SettingsClickableRow(
-            iconRes = R.drawable.ic_lock,
-            title = stringResource(R.string.auto_backup_passphrase),
-            value = stringResource(
-                if (passphraseSet) {
-                    R.string.auto_backup_passphrase_set
-                } else {
-                    R.string.auto_backup_passphrase_none
-                }
-            ),
-            onClick = { UiBridge.host?.onSetAutoBackupPassphrase() }
-        )
-        if (passphraseSet) {
-            FlSectionDivider()
-            SettingsClickableRow(
-                title = stringResource(R.string.auto_backup_clear_passphrase),
-                titleColor = colors.danger,
-                showChevron = false,
-                onClick = { confirmClearPassphrase = true }
-            )
-        }
-        FlSectionDivider()
-        SettingsClickableRow(
-            title = stringResource(R.string.auto_backup_retention),
-            value = stringResource(R.string.auto_backup_retention_count, retentionCount),
-            onClick = { retentionSheet = true }
-        )
-        FlSectionDivider()
-        SettingsValueRow(
-            title = stringResource(R.string.auto_backup_last_status),
-            value = lastStatusLabel,
             valueColor = if (lastStatus == AutoBackupPrefs.STATUS_FAILED) {
                 colors.danger
             } else {
                 colors.onSurfaceSecondary
-            }
+            },
+            showChevron = false,
+            onClick = { UiBridge.host?.onRunAutoBackupNow() }
         )
         FlSectionDivider()
         SettingsClickableRow(
-            title = stringResource(R.string.auto_backup_run_now),
-            showChevron = false,
-            onClick = { UiBridge.host?.onRunAutoBackupNow() }
+            iconRes = R.drawable.ic_folder,
+            title = stringResource(R.string.auto_backup_restore_points),
+            value = restoreCountLabel,
+            onClick = onOpenRestorePoints
         )
     }
     Spacer(Modifier.height(18.dp))
@@ -1572,39 +1682,548 @@ private fun DataBackupL2(
             onClick = onRequestClearVault
         )
     }
-    if (scheduleSheet) {
-        AutoBackupScheduleSheet(
-            selectedDays = intervalDays,
-            onSelect = { days ->
-                UiBridge.host?.onAutoBackupIntervalChanged(days)
-                scheduleSheet = false
-            },
-            onDismiss = { scheduleSheet = false }
+}
+
+private fun formatBackupTimestamp(context: Context, timestampMs: Long): String {
+    val date = java.util.Date(timestampMs)
+    return android.text.format.DateFormat.getMediumDateFormat(context).format(date) +
+        " " +
+        android.text.format.DateFormat.getTimeFormat(context).format(date)
+}
+
+@Composable
+private fun formatBackupSize(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return when {
+        safe < 1024L -> stringResource(R.string.auto_backup_restore_size_bytes, safe)
+        safe < 1024L * 1024L -> stringResource(
+            R.string.auto_backup_restore_size_kb,
+            safe / 1024.0
+        )
+        else -> stringResource(
+            R.string.auto_backup_restore_size_mb,
+            safe / (1024.0 * 1024.0)
         )
     }
-    if (retentionSheet) {
-        AutoBackupRetentionSheet(
-            selectedCount = retentionCount,
-            onSelect = { count ->
-                UiBridge.host?.onAutoBackupRetentionChanged(count)
-                retentionSheet = false
-            },
-            onDismiss = { retentionSheet = false }
-        )
+}
+
+@Composable
+private fun AutoBackupSettingsSheetContent(
+    onRequestClearPassphrase: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val autoBackupRevision = UiBridge.autoBackupRevision.intValue
+    val intervalDays = remember(autoBackupRevision) { AutoBackupPrefs.intervalDays(context) }
+    val retentionCount = remember(autoBackupRevision) { AutoBackupPrefs.retentionCount(context) }
+    val passphraseSet = remember(autoBackupRevision) { AutoBackupPrefs.hasWrappedPassword(context) }
+    val treeUri = remember(autoBackupRevision) { AutoBackupPrefs.treeUri(context) }
+    val folderSet = treeUri != null
+    val defaultFolderPath = remember { AutoBackupManager.defaultBackupDir(context).absolutePath }
+    val customFolderLabel = remember(autoBackupRevision, treeUri) {
+        if (treeUri == null) "" else safFolderLabel(context, treeUri)
     }
-    FlAlertDialog(
-        visible = confirmClearPassphrase,
-        title = stringResource(R.string.auto_backup_clear_passphrase),
-        message = stringResource(R.string.auto_backup_passphrase),
-        confirmText = stringResource(R.string.auto_backup_clear_passphrase),
-        cancelText = stringResource(R.string.cancel),
-        destructive = true,
-        onConfirm = {
-            confirmClearPassphrase = false
-            UiBridge.host?.onClearAutoBackupPassphrase()
-        },
-        onDismiss = { confirmClearPassphrase = false }
+
+    val scheduleOptions = listOf(
+        AutoBackupPolicy.INTERVAL_OFF to R.string.auto_backup_off,
+        AutoBackupPolicy.INTERVAL_DAILY to R.string.auto_backup_daily,
+        AutoBackupPolicy.INTERVAL_EVERY_3_DAYS to R.string.auto_backup_every_3_days_short,
+        AutoBackupPolicy.INTERVAL_WEEKLY to R.string.auto_backup_weekly
     )
+    val retentionOptions = listOf(
+        AutoBackupPolicy.RETENTION_3 to "3",
+        AutoBackupPolicy.RETENTION_5 to "5",
+        AutoBackupPolicy.RETENTION_10 to "10"
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 8.dp)
+    ) {
+        BasicText(
+            text = stringResource(R.string.auto_backup_settings),
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 19.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            text = stringResource(R.string.auto_backup_hint),
+            style = TextStyle(
+                color = colors.onSurfaceSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(14.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(FlCorners.Section))
+                .background(colors.block)
+        ) {
+            // Schedule pill selector
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                BasicText(
+                    text = stringResource(R.string.auto_backup_schedule),
+                    style = TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    )
+                )
+                Spacer(Modifier.height(10.dp))
+                AutoBackupSegmentBar(
+                    options = scheduleOptions.map { (days, labelRes) ->
+                        days to stringResource(labelRes)
+                    },
+                    selectedKey = intervalDays,
+                    onSelect = { days ->
+                        if (days != intervalDays) {
+                            if (UiBridge.hapticFeedback.value) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            UiBridge.host?.onAutoBackupIntervalChanged(days)
+                        }
+                    }
+                )
+            }
+
+            FlSectionDivider()
+
+            // Passphrase row (Set / Change + Clear when set)
+            SettingsClickableRow(
+                iconRes = R.drawable.ic_lock,
+                title = stringResource(R.string.auto_backup_passphrase),
+                subtitle = stringResource(
+                    if (passphraseSet) {
+                        R.string.auto_backup_passphrase_set
+                    } else {
+                        R.string.auto_backup_passphrase_none
+                    }
+                ),
+                value = if (passphraseSet) {
+                    stringResource(R.string.auto_backup_passphrase_change)
+                } else {
+                    null
+                },
+                onClick = { UiBridge.host?.onSetAutoBackupPassphrase() }
+            )
+            if (passphraseSet) {
+                FlSectionDivider()
+                SettingsClickableRow(
+                    title = stringResource(R.string.auto_backup_clear_passphrase),
+                    titleColor = colors.danger,
+                    showChevron = false,
+                    onClick = onRequestClearPassphrase
+                )
+            }
+
+            FlSectionDivider()
+
+            // Retention pill selector (3 / 5 / 10)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                BasicText(
+                    text = stringResource(R.string.auto_backup_retention),
+                    style = TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    )
+                )
+                Spacer(Modifier.height(10.dp))
+                AutoBackupSegmentBar(
+                    options = retentionOptions,
+                    selectedKey = retentionCount,
+                    onSelect = { count ->
+                        if (count != retentionCount) {
+                            if (UiBridge.hapticFeedback.value) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            UiBridge.host?.onAutoBackupRetentionChanged(count)
+                        }
+                    }
+                )
+            }
+
+            FlSectionDivider()
+
+            // Storage folder status & actions
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                BasicText(
+                    text = stringResource(R.string.auto_backup_folder),
+                    style = TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    )
+                )
+                Spacer(Modifier.height(3.dp))
+                BasicText(
+                    text = if (folderSet) {
+                        customFolderLabel.ifBlank { stringResource(R.string.auto_backup_folder_set) }
+                    } else {
+                        stringResource(R.string.auto_backup_folder_default)
+                    },
+                    style = TextStyle(
+                        color = colors.onSurfaceSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!folderSet) {
+                    Spacer(Modifier.height(2.dp))
+                    BasicText(
+                        text = defaultFolderPath,
+                        style = TextStyle(
+                            color = colors.onSurfaceTertiary,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            letterSpacing = 0.sp
+                        ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            FlSectionDivider()
+            SettingsClickableRow(
+                iconRes = R.drawable.ic_folder,
+                title = stringResource(R.string.auto_backup_choose_folder),
+                onClick = { UiBridge.host?.onPickAutoBackupFolder() }
+            )
+            if (folderSet) {
+                FlSectionDivider()
+                SettingsClickableRow(
+                    title = stringResource(R.string.auto_backup_reset_folder),
+                    showChevron = false,
+                    onClick = { UiBridge.host?.onResetAutoBackupFolder() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> AutoBackupSegmentBar(
+    options: List<Pair<T, String>>,
+    selectedKey: T,
+    onSelect: (T) -> Unit
+) {
+    val colors = FlTheme.colors
+    val selectedIndex = options.indexOfFirst { it.first == selectedKey }.coerceAtLeast(0)
+    val count = options.size.coerceAtLeast(1)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(RoundedCornerShape(FlCorners.Pill))
+            .background(colors.card)
+            .padding(4.dp)
+    ) {
+        val slotWidth = maxWidth / count.toFloat()
+        val indicatorOffset by animateDpAsState(
+            targetValue = slotWidth * selectedIndex,
+            animationSpec = spring(
+                dampingRatio = 0.68f,
+                stiffness = 380f
+            ),
+            label = "autoBackupSegmentIndicator"
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = indicatorOffset)
+                .width(slotWidth)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(FlCorners.Pill))
+                .background(colors.primary)
+        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            options.forEach { (key, label) ->
+                val selected = key == selectedKey
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) colors.onPrimary else colors.onSurfaceSecondary,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "autoBackupSegmentText"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .flElasticPress()
+                        .clip(RoundedCornerShape(FlCorners.Pill))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(key) }
+                        )
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = label,
+                        style = TextStyle(
+                            color = textColor,
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            letterSpacing = 0.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoBackupRestorePointsSheetContent(
+    onApplySnapshot: (AutoBackupManager.BackupSnapshot) -> Unit,
+    onRequestDeleteSnapshot: (AutoBackupManager.BackupSnapshot) -> Unit
+) {
+    val colors = FlTheme.colors
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val autoBackupRevision = UiBridge.autoBackupRevision.intValue
+    val treeUri = remember(autoBackupRevision) { AutoBackupPrefs.treeUri(context) }
+
+    var loading by remember { mutableStateOf(true) }
+    var snapshots by remember { mutableStateOf<List<AutoBackupManager.BackupSnapshot>>(emptyList()) }
+
+    LaunchedEffect(autoBackupRevision, treeUri) {
+        loading = snapshots.isEmpty()
+        val loaded = withContext(Dispatchers.IO) {
+            AutoBackupManager.listBackups(context)
+        }
+        snapshots = loaded
+        loading = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 8.dp)
+    ) {
+        BasicText(
+            text = stringResource(R.string.auto_backup_restore_points),
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 19.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            text = stringResource(R.string.auto_backup_restore_points_hint),
+            style = TextStyle(
+                color = colors.onSurfaceSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                letterSpacing = 0.sp
+            )
+        )
+        Spacer(Modifier.height(14.dp))
+
+        when {
+            loading -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(FlCorners.Section))
+                        .background(colors.block)
+                        .padding(horizontal = 20.dp, vertical = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = stringResource(R.string.auto_backup_restore_loading),
+                        style = TextStyle(
+                            color = colors.onSurfaceSecondary,
+                            fontSize = 14.sp,
+                            letterSpacing = 0.sp
+                        )
+                    )
+                }
+            }
+            snapshots.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(FlCorners.Section))
+                        .background(colors.block)
+                        .padding(horizontal = 20.dp, vertical = 26.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = stringResource(R.string.auto_backup_restore_points_empty),
+                        style = TextStyle(
+                            color = colors.onSurfaceSecondary,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            letterSpacing = 0.sp
+                        )
+                    )
+                }
+            }
+            else -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                        .clip(RoundedCornerShape(FlCorners.Section))
+                        .background(colors.block)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    snapshots.forEachIndexed { index, snapshot ->
+                        if (index > 0) {
+                            FlSectionDivider()
+                        }
+                        AutoBackupSnapshotRow(
+                            snapshot = snapshot,
+                            onApply = {
+                                if (UiBridge.hapticFeedback.value) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                onApplySnapshot(snapshot)
+                            },
+                            onDelete = {
+                                if (UiBridge.hapticFeedback.value) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                onRequestDeleteSnapshot(snapshot)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoBackupSnapshotRow(
+    snapshot: AutoBackupManager.BackupSnapshot,
+    onApply: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val colors = FlTheme.colors
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressedOverlay = if (colors.isDark) Color(0x1FFFFFFF) else Color(0x12000000)
+    val rowBg by animateColorAsState(
+        targetValue = if (pressed) pressedOverlay else Color.Transparent,
+        animationSpec = tween(durationMillis = if (pressed) 80 else 200),
+        label = "snapshotRowBg"
+    )
+    val timeLabel = remember(snapshot.timestampMs) {
+        if (snapshot.timestampMs > 0L) {
+            formatBackupTimestamp(context, snapshot.timestampMs)
+        } else {
+            snapshot.displayName
+        }
+    }
+    val sizeLabel = formatBackupSize(snapshot.sizeBytes)
+    val deleteDesc = stringResource(R.string.auto_backup_restore_delete_desc, snapshot.displayName)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .background(rowBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onApply
+            )
+            .padding(start = 16.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            BasicText(
+                text = timeLabel,
+                style = TextStyle(
+                    color = colors.onSurface,
+                    fontSize = 14.5.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            BasicText(
+                text = "${snapshot.displayName} · $sizeLabel",
+                style = TextStyle(
+                    color = colors.onSurfaceSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .flElasticPress()
+                .clip(CircleShape)
+                .flPressSurface(shape = CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDelete
+                )
+                .semantics { contentDescription = deleteDesc },
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_delete),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
 }
 
 @Composable
@@ -1678,91 +2297,6 @@ private fun safFolderLabel(context: Context, treeUri: Uri): String {
         } ?: treeUri.lastPathSegment ?: treeUri.toString()
     } catch (_: Exception) {
         treeUri.lastPathSegment ?: treeUri.toString()
-    }
-}
-
-@Composable
-private fun AutoBackupRetentionSheet(
-    selectedCount: Int,
-    onSelect: (Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val options = listOf(
-        AutoBackupPolicy.RETENTION_3,
-        AutoBackupPolicy.RETENTION_5,
-        AutoBackupPolicy.RETENTION_10
-    )
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(FlCorners.Dialog))
-                .background(colors.sheet)
-                .padding(horizontal = 8.dp, vertical = 12.dp)
-        ) {
-            BasicText(
-                text = stringResource(R.string.auto_backup_retention),
-                style = TextStyle(
-                    color = colors.onSurface,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.sp
-                ),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            )
-            for (count in options) {
-                SettingsClickableRow(
-                    title = stringResource(R.string.auto_backup_retention_count, count),
-                    value = if (count == selectedCount) "✓" else null,
-                    showChevron = false,
-                    onClick = { onSelect(count) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AutoBackupScheduleSheet(
-    selectedDays: Int,
-    onSelect: (Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = FlTheme.colors
-    val options = listOf(
-        AutoBackupPolicy.INTERVAL_OFF to R.string.auto_backup_off,
-        AutoBackupPolicy.INTERVAL_DAILY to R.string.auto_backup_daily,
-        AutoBackupPolicy.INTERVAL_EVERY_3_DAYS to R.string.auto_backup_every_3_days,
-        AutoBackupPolicy.INTERVAL_WEEKLY to R.string.auto_backup_weekly
-    )
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(FlCorners.Dialog))
-                .background(colors.sheet)
-                .padding(horizontal = 8.dp, vertical = 12.dp)
-        ) {
-            BasicText(
-                text = stringResource(R.string.auto_backup_schedule),
-                style = TextStyle(
-                    color = colors.onSurface,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.sp
-                ),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            )
-            for ((days, label) in options) {
-                SettingsClickableRow(
-                    title = stringResource(label),
-                    value = if (days == selectedDays) "✓" else null,
-                    showChevron = false,
-                    onClick = { onSelect(days) }
-                )
-            }
-        }
     }
 }
 
