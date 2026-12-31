@@ -213,6 +213,98 @@ class AegisIconPackTest {
     }
 
     @Test
+    fun compareVersionsMissingInstalledPackIsNotInstalled() {
+        assertEquals(
+            UpdateCheckState.NOT_INSTALLED,
+            compareVersions(null, "v20260701", "a".repeat(64))
+        )
+    }
+
+    @Test
+    fun compareVersionsSha256MatchAndMismatch() {
+        val hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val installed = IconPackManager.PackMeta(
+            name = "aegis-icons",
+            version = "20260701",
+            iconCount = 10,
+            uuid = "u",
+            sha256 = hash,
+            releaseTag = "v20260701"
+        )
+        assertEquals(
+            UpdateCheckState.UP_TO_DATE,
+            compareVersions(installed, "v20260801", hash.uppercase())
+        )
+        assertEquals(
+            UpdateCheckState.UPDATE_AVAILABLE,
+            compareVersions(installed, "v20260701", "f".repeat(64))
+        )
+    }
+
+    @Test
+    fun compareVersionsTagMatchNormalizesLeadingVAndWhitespace() {
+        val installed = IconPackManager.PackMeta(
+            name = "aegis-icons",
+            version = "20260701",
+            iconCount = 10,
+            uuid = "u",
+            sha256 = "",
+            releaseTag = " V20260701 "
+        )
+        assertEquals(
+            UpdateCheckState.UP_TO_DATE,
+            compareVersions(installed, "v20260701", "")
+        )
+        assertEquals(
+            UpdateCheckState.UPDATE_AVAILABLE,
+            compareVersions(installed, "v20260801", "")
+        )
+        val versionOnly = installed.copy(releaseTag = "", version = "20260701")
+        assertEquals(
+            UpdateCheckState.UP_TO_DATE,
+            compareVersions(versionOnly, "  V20260701", "")
+        )
+        assertEquals(
+            UpdateCheckState.UP_TO_DATE,
+            compareVersions(versionOnly, "2026-07-01", "")
+        )
+    }
+
+    @Test
+    fun compareVersionsSha256TakesPriorityOverVersionString() {
+        val localHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        val remoteHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        val installed = IconPackManager.PackMeta(
+            name = "aegis-icons",
+            version = "1",
+            iconCount = 1,
+            uuid = "u",
+            sha256 = localHash,
+            releaseTag = "v1"
+        )
+        assertEquals(
+            UpdateCheckState.UP_TO_DATE,
+            compareVersions(installed, "v999", localHash)
+        )
+        assertEquals(
+            UpdateCheckState.UPDATE_AVAILABLE,
+            compareVersions(installed, "v1", remoteHash)
+        )
+    }
+
+    @Test
+    fun packMetaDefaultsKeepLegacyMetaJsonCompatible() {
+        val meta = IconPackManager.PackMeta("n", "1", 2, "uuid")
+        assertEquals("", meta.sha256)
+        assertEquals("", meta.releaseTag)
+        assertEquals("", stripSha256Digest(""))
+        assertEquals(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            stripSha256Digest("sha256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF")
+        )
+    }
+
+    @Test
     fun extractValidPackThenClearFallback() {
         val dest = createTempDir("icon-pack-ok")
         try {
