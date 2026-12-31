@@ -1380,6 +1380,21 @@ private fun CodesPage(
     val hideCodes = UiBridge.hideCodes.value
 
     val entries = (UiBridge.host?.entries() ?: emptyList()).filter { it.isSupported() }
+    val dataVersion = UiBridge.dataVersion.intValue
+    val packVersion = UiBridge.iconPackVersion.intValue
+    val density = LocalDensity.current
+    val cardIconPx = with(density) { 38.dp.roundToPx() }
+    val editIconPx = with(density) { 36.dp.roundToPx() }
+    val autoMatchIconPx = with(density) { 40.dp.roundToPx() }
+    LaunchedEffect(entries, dataVersion, packVersion, cardIconPx, editIconPx, autoMatchIconPx) {
+        withContext(Dispatchers.IO) {
+            IconPackManager.preloadVaultIcons(
+                context,
+                entries,
+                intArrayOf(cardIconPx, editIconPx, autoMatchIconPx)
+            )
+        }
+    }
     val built = buildRows(
         context, entries, query, sources, folders, types, sortMode, sortDesc, groupMode, collapsed
     )
@@ -1404,7 +1419,6 @@ private fun CodesPage(
     var revealedUntil by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
 
     val dragVisual = UiBridge.drag
-    val density = LocalDensity.current
     val handleZone = with(density) { 54.dp.toPx() }
     val inMultiSelect = selectedIds.isNotEmpty()
 
@@ -4127,9 +4141,18 @@ private fun IssuerBadge(entry: TotpEntry, dark: Boolean, modifier: Modifier = Mo
     val iconKey = entry.iconKey?.trim().orEmpty()
     val sizePx = with(LocalDensity.current) { 38.dp.roundToPx() }
     var packIcon by remember(issuerKey, fallbackKey, iconKey, packVersion, sizePx) {
-        mutableStateOf<android.graphics.Bitmap?>(null)
+        mutableStateOf(
+            IconPackManager.peekCachedIconBitmap(issuerKey, iconKey, sizePx)
+                ?: if (iconKey.isEmpty()) {
+                    IconPackManager.peekCachedIconBitmap(fallbackKey, "", sizePx)
+                } else {
+                    null
+                }
+        )
     }
     LaunchedEffect(issuerKey, fallbackKey, iconKey, packVersion, sizePx) {
+        val current = packIcon
+        if (current != null && !current.isRecycled) return@LaunchedEffect
         packIcon = withContext(Dispatchers.IO) {
             IconPackManager.loadIconBitmap(context, issuerKey, iconKey, sizePx)
                 ?: if (iconKey.isEmpty()) {

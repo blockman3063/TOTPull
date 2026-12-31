@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.net.Uri
 import android.util.LruCache
 import com.caverock.androidsvg.SVG
+import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.ui.UiBridge
 import org.json.JSONObject
 import java.io.File
@@ -17,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.HttpsURLConnection
 
 enum class DownloadStage { IDLE, DOWNLOADING, EXTRACTING }
@@ -164,11 +166,74 @@ object IconPackManager {
 
     private val lock = Any()
 
-    private val cache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
     private val cachedPacks = HashMap<String, AegisIconPack.ParsedPack>()
+
+    private class LoadedPacksSnapshot(
+        val packs: List<Pair<String, AegisIconPack.ParsedPack>>,
+        val resolvedCache: ConcurrentHashMap<String, Any> = ConcurrentHashMap()
+    )
+
+    private val resolutionMiss = Any()
+    private val emptySnapshot = LoadedPacksSnapshot(emptyList())
+
+    @Volatile
+    private var cachedOrder: List<String>? = null
+
+    @Volatile
+    private var loadedPacksSnapshot: LoadedPacksSnapshot = emptySnapshot
+
+    /**
+     * Returns the priority-ordered icon packs currently warm in memory without touching disk
+     * or blocking on [lock]. Returns an empty list if packs have not been loaded yet.
+     */
+    fun peekLoadedPacks(): List<Pair<String, AegisIconPack.ParsedPack>> = loadedPacksSnapshot.packs
+
+    private fun resolveCached(
+        snapshot: LoadedPacksSnapshot,
+        issuer: String?,
+        iconKey: String?
+    ): PackIconItem? {
+        if (snapshot.packs.isEmpty()) return null
+        val key = "${issuer.orEmpty()}\u0000${iconKey.orEmpty()}"
+        snapshot.resolvedCache[key]?.let { cached ->
+            return cached as? PackIconItem
+        }
+        val resolved = IconPackRegistry.resolvePackIcon(snapshot.packs, issuer, iconKey)
+        snapshot.resolvedCache.putIfAbsent(key, resolved ?: resolutionMiss)
+        return resolved
+    }
+
+    internal fun buildBitmapCacheKey(packId: String, filename: String, sizePx: Int): String? {
+        if (sizePx <= 0 || packId.isBlank() || filename.isBlank()) return null
+        val safeId = IconPackRegistry.sanitizePackId(packId)
+        if (safeId.isEmpty()) return null
+        val normalizedFile = filename.replace('\\', '/').trim().trimStart('/')
+        if (normalizedFile.isEmpty()) return null
+        return IconPackRegistry.encodeIconKey(safeId, normalizedFile) + "@" + sizePx
+    }
+
+    private fun peekCachedBitmapByKey(cacheKey: String): Bitmap? {
+        val cached = cache.get(cacheKey) ?: return null
+        return if (!cached.isRecycled) cached else null
+    }
+
+    private fun refreshLoadedPacksSnapshotLocked() {
+        val order = cachedOrder
+        if (order.isNullOrEmpty() || cachedPacks.isEmpty()) {
+            loadedPacksSnapshot = emptySnapshot
+            return
+        }
+        val snapshot = ArrayList<Pair<String, AegisIconPack.ParsedPack>>(order.size)
+        for (packId in order) {
+            val parsed = cachedPacks[packId] ?: continue
+            snapshot.add(packId to parsed)
+        }
+        loadedPacksSnapshot = if (snapshot.isEmpty()) emptySnapshot else LoadedPacksSnapshot(snapshot)
+    }
 
     fun findPresetSource(sourceId: String): IconPackSource? =
         IconPackRegistry.findPresetSource(sourceId)
@@ -216,6 +281,8 @@ object IconPackManager {
                 false
             } else {
                 writeRegistryOrderLocked(context, next)
+                cachedOrder = next
+                refreshLoadedPacksSnapshotLocked()
                 true
             }
         }
@@ -231,6 +298,8 @@ object IconPackManager {
                 false
             } else {
                 writeRegistryOrderLocked(context, next)
+                cachedOrder = next
+                refreshLoadedPacksSnapshotLocked()
                 true
             }
         }
@@ -243,6 +312,8 @@ object IconPackManager {
             val current = effectiveOrderLocked(context)
             val next = IconPackRegistry.reorder(current, orderedIds)
             writeRegistryOrderLocked(context, next)
+            cachedOrder = next
+            refreshLoadedPacksSnapshotLocked()
         }
         publish(context)
     }
@@ -257,6 +328,8 @@ object IconPackManager {
             val next = IconPackRegistry.removeOrder(current, safeId)
             writeRegistryOrderLocked(context, next)
             cachedPacks.remove(safeId)
+            cachedOrder = cachedOrder?.filterNot { it == safeId }
+            refreshLoadedPacksSnapshotLocked()
             cache.evictAll()
         }
         publish(context)
@@ -267,6 +340,8 @@ object IconPackManager {
             deleteRecursively(packsRootDir(context))
             deleteRecursively(File(context.filesDir, LEGACY_DIR_NAME))
             cachedPacks.clear()
+            cachedOrder = emptyList()
+            loadedPacksSnapshot = emptySnapshot
             cache.evictAll()
         }
         publish(context)
@@ -355,6 +430,8 @@ object IconPackManager {
                 val updatedOrder = IconPackRegistry.upsertOrder(existingOrder, packId)
                 writeRegistryOrderLocked(context, updatedOrder)
                 cachedPacks[packId] = parsed
+                cachedOrder = updatedOrder
+                refreshLoadedPacksSnapshotLocked()
                 cache.evictAll()
                 newMeta
             }
@@ -603,6 +680,83 @@ object IconPackManager {
         return resolvePackIcon(context, issuer, iconKey)?.entry
     }
 
+    /**
+     * Synchronously peeks an already-decoded icon bitmap for a specific pack and filename
+     * from the in-memory [LruCache]. Performs zero disk I/O and never acquires [lock].
+     */
+    fun peekCachedIconBitmapForPack(
+        packId: String,
+        filename: String,
+        sizePx: Int
+    ): Bitmap? {
+        val cacheKey = buildBitmapCacheKey(packId, filename, sizePx) ?: return null
+        return peekCachedBitmapByKey(cacheKey)
+    }
+
+    /**
+     * Synchronously resolves and peeks a cached icon bitmap using only in-memory loaded packs
+     * and the in-memory [LruCache]. Returns null if packs are not warm in memory yet or if the
+     * bitmap has not been decoded at [sizePx]. Performs zero disk I/O and never acquires [lock].
+     */
+    fun peekCachedIconBitmap(
+        issuer: String?,
+        iconKey: String?,
+        sizePx: Int
+    ): Bitmap? {
+        if (sizePx <= 0) return null
+        val snapshot = loadedPacksSnapshot
+        if (snapshot.packs.isEmpty()) return null
+        val hit = resolveCached(snapshot, issuer, iconKey) ?: return null
+        return peekCachedIconBitmapForPack(hit.packId, hit.entry.filename, sizePx)
+    }
+
+    /**
+     * Pre-loads installed packs into memory and pre-decodes icons for [entries] at every size
+     * in [sizesPx] into the in-memory [LruCache]. Intended to be called on a background thread
+     * (`Dispatchers.IO`) so subsequent navigation and page switches render icons on frame 0.
+     */
+    fun preloadVaultIcons(
+        context: Context,
+        entries: List<TotpEntry>,
+        sizesPx: IntArray
+    ) {
+        val validSizes = sizesPx.filter { it > 0 }.distinct()
+        if (validSizes.isEmpty()) return
+        val snapshot = synchronized(lock) {
+            val ids = effectiveOrderLocked(context)
+            for (packId in ids) {
+                loadedPackLocked(context, packId)
+            }
+            loadedPacksSnapshot
+        }
+        if (snapshot.packs.isEmpty() || entries.isEmpty()) return
+        for (entry in entries) {
+            val issuerKey = entry.issuer?.ifEmpty { null } ?: entry.name ?: entry.displayName()
+            val fallbackKey = entry.displayName()
+            val iconKey = entry.iconKey?.trim().orEmpty()
+            val editIssuer = entry.issuer?.ifBlank { null } ?: entry.name
+            val primaryHit = resolveCached(snapshot, issuerKey, iconKey)
+                ?: if (iconKey.isEmpty()) {
+                    resolveCached(snapshot, fallbackKey, "")
+                } else {
+                    null
+                }
+            val editHit = if (!editIssuer.isNullOrBlank() && editIssuer != issuerKey) {
+                resolveCached(snapshot, editIssuer, iconKey)
+            } else {
+                null
+            }
+            for (sizePx in validSizes) {
+                if (primaryHit != null) {
+                    loadIconBitmapForPack(context, primaryHit.packId, primaryHit.entry.filename, sizePx)
+                }
+                if (editHit != null && editHit.qualifiedKey != primaryHit?.qualifiedKey) {
+                    loadIconBitmapForPack(context, editHit.packId, editHit.entry.filename, sizePx)
+                }
+            }
+        }
+    }
+
     fun loadIconBitmap(context: Context, issuer: String?, sizePx: Int): Bitmap? {
         return loadIconBitmap(context, issuer, null, sizePx)
     }
@@ -614,7 +768,14 @@ object IconPackManager {
         sizePx: Int
     ): Bitmap? {
         if (sizePx <= 0) return null
-        val hit = resolvePackIcon(context, issuer, iconKey) ?: return null
+        val snapshot = synchronized(lock) {
+            val ids = effectiveOrderLocked(context)
+            for (packId in ids) {
+                loadedPackLocked(context, packId)
+            }
+            loadedPacksSnapshot
+        }
+        val hit = resolveCached(snapshot, issuer, iconKey) ?: return null
         return loadIconBitmapForPack(context, hit.packId, hit.entry.filename, sizePx)
     }
 
@@ -624,17 +785,10 @@ object IconPackManager {
         filename: String,
         sizePx: Int
     ): Bitmap? {
-        if (sizePx <= 0 || packId.isBlank() || filename.isBlank()) return null
+        val cacheKey = buildBitmapCacheKey(packId, filename, sizePx) ?: return null
         val safeId = IconPackRegistry.sanitizePackId(packId)
-        if (safeId.isEmpty()) return null
         val normalizedFile = filename.replace('\\', '/').trim().trimStart('/')
-        if (normalizedFile.isEmpty()) return null
-        val cacheKey = IconPackRegistry.encodeIconKey(safeId, normalizedFile) + "@" + sizePx
-        synchronized(lock) {
-            cache.get(cacheKey)?.let { cached ->
-                if (!cached.isRecycled) return cached
-            }
-        }
+        peekCachedBitmapByKey(cacheKey)?.let { return it }
         val file = AegisIconPack.findIconFile(packDir(context, safeId), normalizedFile) ?: return null
         val bitmap = decodeIcon(file, sizePx) ?: return null
         synchronized(lock) {
@@ -720,6 +874,8 @@ object IconPackManager {
             }
             writeRegistryOrderLocked(context, listOf(packId))
             cachedPacks.clear()
+            cachedOrder = null
+            loadedPacksSnapshot = emptySnapshot
             cache.evictAll()
         } catch (_: Throwable) {
             // Keep legacy dir intact if migration fails so no data is lost.
@@ -767,7 +923,13 @@ object IconPackManager {
     private fun effectiveOrderLocked(context: Context): List<String> {
         ensureMigratedLocked(context)
         val onDisk = discoverPackIdsOnDiskLocked(packsRootDir(context))
-        if (onDisk.isEmpty()) return emptyList()
+        if (onDisk.isEmpty()) {
+            if (cachedOrder != emptyList<String>()) {
+                cachedOrder = emptyList()
+                refreshLoadedPacksSnapshotLocked()
+            }
+            return emptyList()
+        }
         val onDiskSet = onDisk.toSet()
         val recorded = readRegistryOrderLocked(context)
         val result = ArrayList<String>(onDisk.size)
@@ -781,6 +943,10 @@ object IconPackManager {
             if (seen.add(id)) {
                 result.add(id)
             }
+        }
+        if (cachedOrder != result) {
+            cachedOrder = result
+            refreshLoadedPacksSnapshotLocked()
         }
         return result
     }
@@ -851,6 +1017,7 @@ object IconPackManager {
         return try {
             AegisIconPack.parsePackJson(packJson.readText(Charsets.UTF_8)).also {
                 cachedPacks[packId] = it
+                refreshLoadedPacksSnapshotLocked()
             }
         } catch (_: Throwable) {
             null

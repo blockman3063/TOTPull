@@ -798,9 +798,11 @@ private fun EditIconSelectorRow(
     val auto = iconKey.isBlank()
     val sizePx = with(LocalDensity.current) { 36.dp.roundToPx() }
     var bitmap by remember(iconKey, issuer, packVersion, sizePx) {
-        mutableStateOf<Bitmap?>(null)
+        mutableStateOf(IconPackManager.peekCachedIconBitmap(issuer, iconKey, sizePx))
     }
     LaunchedEffect(iconKey, issuer, packVersion, sizePx) {
+        val current = bitmap
+        if (current != null && !current.isRecycled) return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
             IconPackManager.loadIconBitmap(context, issuer, iconKey, sizePx)
         }
