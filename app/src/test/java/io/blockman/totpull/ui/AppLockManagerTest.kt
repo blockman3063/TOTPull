@@ -161,4 +161,47 @@ class AppLockManagerTest {
         assertEquals(PinVerifyResult.WrongPin(5, 30_000L), wrong)
         assertEquals(PinVerifyResult.LockedOut(120_000L), lockedOut)
     }
+
+    @Test
+    fun immediateSuppressionSkipsOneResumeWithinWindowThenLocksNormally() {
+        val session = AppLockSession()
+        session.enabled = true
+        session.hasPin = true
+        session.timeoutMs = 0L
+        session.unlock()
+
+        session.suppressNextBackgroundLock(nowElapsedMs = 1_000L, windowMs = 180_000L)
+        session.recordBackground(1_050L)
+        assertFalse(session.shouldLockOnResume(5_000L))
+
+        // One-shot suppression is consumed on the first resume; a normal background trip locks immediately.
+        session.recordBackground(10_000L)
+        assertTrue(session.shouldLockOnResume(10_500L))
+    }
+
+    @Test
+    fun immediateSuppressionExpiresAfterWindow() {
+        val session = AppLockSession()
+        session.enabled = true
+        session.hasPin = true
+        session.timeoutMs = 0L
+        session.unlock()
+
+        session.suppressNextBackgroundLock(nowElapsedMs = 1_000L, windowMs = 180_000L)
+        session.recordBackground(1_050L)
+        assertTrue(session.shouldLockOnResume(181_001L))
+    }
+
+    @Test
+    fun suppressionNeverBypassesAlreadyLockedSession() {
+        val session = AppLockSession()
+        session.enabled = true
+        session.hasPin = true
+        session.timeoutMs = 0L
+        session.lockIfEnabled()
+
+        session.suppressNextBackgroundLock(nowElapsedMs = 1_000L, windowMs = 180_000L)
+        session.recordBackground(1_050L)
+        assertTrue(session.shouldLockOnResume(2_000L))
+    }
 }

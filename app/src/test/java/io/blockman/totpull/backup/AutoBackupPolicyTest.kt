@@ -137,4 +137,44 @@ class AutoBackupPolicyTest {
     fun sanitizeIntervalRejectsUnknownValues() {
         assertEquals(AutoBackupPolicy.INTERVAL_OFF, AutoBackupPolicy.sanitizeIntervalDays(99))
     }
+
+    @Test
+    fun parseBackupTimestampPrefersFilenameUtcStampAndFallsBackForCustomNames() {
+        assertEquals(
+            1_700_000_000_000L,
+            AutoBackupManager.parseBackupTimestampMs("totpull-auto-20231114-221320.totpull", fallbackMs = 123L),
+        )
+        assertEquals(
+            987_654L,
+            AutoBackupManager.parseBackupTimestampMs("custom-snapshot.totpull", fallbackMs = 987_654L),
+        )
+        assertEquals(
+            42L,
+            AutoBackupManager.parseBackupTimestampMs("totpull-auto-badstamp.totpull", fallbackMs = 42L),
+        )
+        assertEquals(
+            0L,
+            AutoBackupManager.parseBackupTimestampMs("custom-snapshot.totpull", fallbackMs = -5L),
+        )
+    }
+
+    @Test
+    fun snapshotComparatorOrdersNewestTimestampThenDisplayName() {
+        val older = AutoBackupManager.BackupSnapshot(
+            id = "1",
+            displayName = "totpull-auto-20240101-100000.totpull",
+            timestampMs = 1_704_103_200_000L,
+            sizeBytes = 512L,
+            isSaf = false,
+            uriOrPath = "/tmp/1",
+        )
+        val sameTsA = older.copy(id = "2", displayName = "a.totpull", timestampMs = 1_704_189_600_000L)
+        val sameTsB = older.copy(id = "3", displayName = "b.totpull", timestampMs = 1_704_189_600_000L)
+
+        val sorted = listOf(older, sameTsA, sameTsB).sortedWith(
+            compareByDescending<AutoBackupManager.BackupSnapshot> { it.timestampMs }
+                .thenByDescending { it.displayName }
+        )
+        assertEquals(listOf(sameTsB, sameTsA, older), sorted)
+    }
 }
