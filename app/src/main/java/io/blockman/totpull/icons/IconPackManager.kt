@@ -18,6 +18,19 @@ import java.net.URL
 import java.util.Locale
 import javax.net.ssl.HttpsURLConnection
 
+enum class DownloadStage { IDLE, DOWNLOADING, EXTRACTING }
+
+data class DownloadProgress(
+    val stage: DownloadStage = DownloadStage.IDLE,
+    val bytesRead: Long = 0L,
+    val totalBytes: Long = -1L
+) {
+    val fraction: Float?
+        get() = if (totalBytes > 0L) (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+    val percent: Int?
+        get() = fraction?.let { (it * 100f).toInt().coerceIn(0, 100) }
+}
+
 /**
  * Installed Aegis icon pack stored privately under [Context.getFilesDir]/icon_pack/.
  *
@@ -33,6 +46,8 @@ object IconPackManager {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
     private const val MAX_REDIRECTS = 5
+    private const val PROGRESS_STEP_BYTES = 64L * 1024L
+    private const val PROGRESS_STEP_MS = 80L
 
     data class PackMeta(
         val name: String,
@@ -139,15 +154,35 @@ object IconPackManager {
      * Must never be called automatically or from a background job.
      */
     fun downloadOfficialPack(context: Context): ImportResult {
+        return downloadOfficialPack(context) { }
+    }
+
+    /**
+     * Same as [downloadOfficialPack] with download/extract progress callbacks.
+     * [onProgress] is invoked on the calling thread.
+     */
+    fun downloadOfficialPack(
+        context: Context,
+        onProgress: (DownloadProgress) -> Unit
+    ): ImportResult {
         val zipFile = File(context.cacheDir, "aegis-icons-download.zip")
         return try {
             zipFile.delete()
-            downloadHttps(OFFICIAL_PACK_URL, zipFile)
+            onProgress(DownloadProgress(DownloadStage.DOWNLOADING, 0L, -1L))
+            downloadHttps(OFFICIAL_PACK_URL, zipFile, onProgress)
+            onProgress(
+                DownloadProgress(
+                    DownloadStage.EXTRACTING,
+                    zipFile.length(),
+                    zipFile.length()
+                )
+            )
             FileInputStream(zipFile).use { importFromStream(context, it) }
         } catch (t: Throwable) {
             ImportResult(false, error = t.message ?: "Download failed")
         } finally {
             zipFile.delete()
+            onProgress(DownloadProgress(DownloadStage.IDLE))
         }
     }
 
@@ -244,7 +279,11 @@ object IconPackManager {
         File(dir, META_NAME).writeText(obj.toString(), Charsets.UTF_8)
     }
 
-    private fun downloadHttps(startUrl: String, dest: File) {
+    private fun downloadHttps(
+        startUrl: String,
+        dest: File,
+        onProgress: (DownloadProgress) -> Unit = {}
+    ) {
         var current = startUrl
         var redirects = 0
         while (true) {
@@ -285,7 +324,13 @@ object IconPackManager {
                     throw AegisIconPack.PackException("Icon pack exceeds size limit")
                 }
                 connection.inputStream.use { input ->
-                    copyBounded(input, dest, AegisIconPack.MAX_PACK_BYTES)
+                    copyBounded(
+                        input,
+                        dest,
+                        AegisIconPack.MAX_PACK_BYTES,
+                        contentLength = length,
+                        onProgress = onProgress
+                    )
                 }
                 return
             } finally {
@@ -294,10 +339,19 @@ object IconPackManager {
         }
     }
 
-    private fun copyBounded(input: InputStream, dest: File, maxBytes: Long) {
+    private fun copyBounded(
+        input: InputStream,
+        dest: File,
+        maxBytes: Long,
+        contentLength: Long = -1L,
+        onProgress: ((DownloadProgress) -> Unit)? = null
+    ) {
         FileOutputStream(dest).use { output ->
             val buffer = ByteArray(16 * 1024)
             var total = 0L
+            var lastEmitBytes = 0L
+            var lastEmitAt = System.currentTimeMillis()
+            onProgress?.invoke(DownloadProgress(DownloadStage.DOWNLOADING, 0L, contentLength))
             while (true) {
                 val read = input.read(buffer)
                 if (read < 0) break
@@ -307,7 +361,18 @@ object IconPackManager {
                     throw AegisIconPack.PackException("Icon pack exceeds size limit")
                 }
                 output.write(buffer, 0, read)
+                if (onProgress != null) {
+                    val now = System.currentTimeMillis()
+                    if (total - lastEmitBytes >= PROGRESS_STEP_BYTES ||
+                        now - lastEmitAt >= PROGRESS_STEP_MS
+                    ) {
+                        onProgress(DownloadProgress(DownloadStage.DOWNLOADING, total, contentLength))
+                        lastEmitBytes = total
+                        lastEmitAt = now
+                    }
+                }
             }
+            onProgress?.invoke(DownloadProgress(DownloadStage.DOWNLOADING, total, contentLength))
         }
     }
 
