@@ -45,6 +45,7 @@ public final class AppPrefs {
     private static final String KEY_BACKUP_REMINDER_SNOOZED_UNTIL = "backup_reminder_snoozed_until";
     private static final String KEY_CLIPBOARD_CLEAR_TIMEOUT_MS = "clipboard_clear_timeout_ms";
     private static final String KEY_ONBOARDING_DISMISSED = "onboarding_dismissed";
+    private static final String KEY_FIRST_LAUNCH_GUIDE_DONE = "first_launch_guide_done";
 
     private AppPrefs() {
     }
@@ -212,6 +213,14 @@ public final class AppPrefs {
 
     public static void setOnboardingDismissed(Context context, boolean dismissed) {
         prefs(context).edit().putBoolean(KEY_ONBOARDING_DISMISSED, dismissed).apply();
+    }
+
+    public static boolean firstLaunchGuideDone(Context context) {
+        return prefs(context).getBoolean(KEY_FIRST_LAUNCH_GUIDE_DONE, false);
+    }
+
+    public static void setFirstLaunchGuideDone(Context context, boolean done) {
+        prefs(context).edit().putBoolean(KEY_FIRST_LAUNCH_GUIDE_DONE, done).apply();
     }
 
     public static long sanitizeClipboardClearTimeout(long timeoutMs) {

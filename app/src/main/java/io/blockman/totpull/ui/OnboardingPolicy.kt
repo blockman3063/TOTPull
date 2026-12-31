@@ -25,4 +25,14 @@ object OnboardingPolicy {
         }
         return !appLockEnabled && lastEncryptedBackupAt <= 0L
     }
+
+    /**
+     * Full-screen first-launch guide: only for brand-new installs with an empty vault and
+     * unfinished setup. Upgrading users with existing entries or completed setup are not interrupted.
+     */
+    fun shouldShowFirstLaunchGuide(
+        guideDone: Boolean,
+        vaultHasEntries: Boolean,
+        setupDone: Boolean
+    ): Boolean = !guideDone && !vaultHasEntries && !setupDone
 }
