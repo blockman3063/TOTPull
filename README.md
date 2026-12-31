@@ -7,10 +7,10 @@ TOTPull is an offline Android two-factor authenticator vault that extracts TOTP,
 ## Highlights
 
 - **Multi-app on-device extraction**: Pull seeds directly from supported authenticators and apps via Xposed (LSPosed / LSPatch) or standalone root reads.
-- **Broad import and export**: Import from files, the in-app camera QR scanner, clipboard, shared text, and migration links across Aegis, 2FAS, Stratum, Bitwarden, FreeOTP / FreeOTP+, andOTP, Proton Authenticator, Ente Auth, KeePass, Steam `.maFile`, and generic CSV/TSV; export to encrypted or plaintext backups, `otpauth://` URIs, or Google Authenticator QR batches.
+- **Broad import and export**: Import from files, the in-app camera QR scanner, clipboard, shared text, and migration links across Aegis, 2FAS, Stratum, Bitwarden, FreeOTP / FreeOTP+, andOTP, Proton Authenticator, Ente Auth, KeePass, Steam `.maFile`, and generic CSV/TSV; export to encrypted or plaintext backups (including `.2fas`), `otpauth://` URIs, or Google Authenticator QR batches.
 - **Encrypted backup and local auto-backup**: Save lossless encrypted `.totpull` (or plaintext `.totpull.json`) backups with entries, folders, sort order, and preferences intact, and schedule automatic local backups with retention limits and one-tap restore points.
-- **App Lock and privacy controls**: Protect the vault with a PIN and optional strong biometrics, configurable auto-lock, screenshot blocking, automatic clipboard clearing, and locked/hidden placeholders on the home-screen widget and Quick Settings tile.
-- **Optional Aegis icon pack**: Keep clean letter badges by default, or manually download the official Aegis icon pack (with update checks) or import a local ZIP.
+- **App Lock, Trash, and Vault health**: Protect the vault with a PIN and optional strong biometrics, configurable auto-lock, screenshot blocking, automatic clipboard clearing, locked/hidden placeholders on the home-screen widget and Quick Settings tile, an encrypted 30-day Recycle Bin (Trash) for deleted codes, and an offline Vault health check.
+- **Optional Aegis icon pack**: Keep clean letter badges by default, or manually download the official Aegis icon pack (with update checks) or import a local ZIP, with automatic issuer matching or per-entry custom icon selection.
 
 ## Supported apps and compatibility
 
@@ -26,7 +26,7 @@ TOTPull is an offline Android two-factor authenticator vault that extracts TOTP,
 | Stratum<br>`com.stratumauth.app` | ✅ | ✅ | ✅ JSON | — | — | ✅ otpauth / Steam |
 | FreeOTP<br>`org.fedorahosted.freeotp` | ❌ | ⚠️ 2.x | ✅ JSON | — | — | — |
 | FreeOTP+<br>`org.liberty.android.freeotpplus` | ✅ | ✅ | ✅ JSON | — | — | — |
-| 2FAS Auth<br>`com.twofasapp` | ❌ | ✅ | ✅ `.2fas` | — | — | — |
+| 2FAS Auth<br>`com.twofasapp` | ❌ | ✅ | ✅ `.2fas` | — | — | ✅ `.2fas` |
 | Authy 27.7.2<br>`com.authy.authy` | ❌ | ✅ | ⚠️ dump | — | — | — |
 | andOTP<br>`org.shadowice.flocke.andotp` | ❌ | ✅ unlocked | ✅ JSON | — | — | — |
 | Proton Authenticator<br>`proton.android.authenticator` | — | — | ✅ JSON | — | — | — |
