@@ -3,7 +3,11 @@ package io.blockman.totpull;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -12,10 +16,13 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -71,6 +78,16 @@ final class TargetStatusOverlay {
     private static int sSuccessCount;
     private static String sRenderedLocale;
 
+    private static boolean sCollapsed;
+    private static boolean sHasCustomPosition;
+    private static int sCustomX;
+    private static int sCustomY;
+    private static int sCurrentHostX;
+    private static int sCurrentHostY;
+    private static int sDecorBaseX;
+    private static int sDecorBaseY;
+    private static boolean sIsDragging;
+
     private static WindowManager sWindowManager;
     private static View sWindowView;
     private static Activity sWindowTokenOwner;
@@ -84,7 +101,14 @@ final class TargetStatusOverlay {
     private static TextView sTitleView;
     private static TextView sMessageView;
     private static TextView sRetryView;
+    private static TextView sCancelView;
+    private static ChevronView sCollapseBtnView;
     private static LinearLayout sCardView;
+
+    private static LinearLayout sCollapsedPillView;
+    private static View sCollapsedDotView;
+    private static TextView sCollapsedTextView;
+    private static ChevronView sCollapsedChevronView;
 
     private static final Runnable sRestrictedCheckTask = TargetStatusOverlay::switchToRestrictedState;
     private static final Runnable sExitFallbackTask = TargetStatusOverlay::performExitFallback;
@@ -329,6 +353,11 @@ final class TargetStatusOverlay {
 
     static void teardown() {
         postMain(() -> {
+            sCollapsed = false;
+            sHasCustomPosition = false;
+            sCustomX = 0;
+            sCustomY = 0;
+            sIsDragging = false;
             hideInternal();
             sActivityRef = new WeakReference<>(null);
         });
@@ -345,6 +374,14 @@ final class TargetStatusOverlay {
                 sExitAttemptedRoundId = 0L;
                 sPendingExitFallback = false;
                 sState = null;
+            }
+            sCollapsed = OverlayRoundPolicy.shouldKeepCollapsed(id, sRoundId, sCollapsed);
+            boolean keepPos = OverlayRoundPolicy.shouldPreservePosition(
+                    id, sRoundId, sHasCustomPosition);
+            if (!keepPos) {
+                sHasCustomPosition = false;
+                sCustomX = 0;
+                sCustomY = 0;
             }
             if (OverlayRoundPolicy.isRoundDismissed(id, sDismissedRoundId)
                     || OverlayRoundPolicy.isRoundDismissed(sRoundId, sDismissedRoundId)) {
@@ -541,8 +578,12 @@ final class TargetStatusOverlay {
                 return;
             }
             rememberApp(activity);
-            if (sWindowView != null && canReuseHost(activity) && sCardView != null) {
-                bindCardContents(activity);
+            if (sWindowView != null && canReuseHost(activity) && hasReusableContent()) {
+                if (sCollapsed) {
+                    bindCollapsedContents(activity);
+                } else {
+                    bindCardContents(activity);
+                }
                 return;
             }
             if (sWindowView != null && !sApplicationOverlay) {
@@ -574,6 +615,32 @@ final class TargetStatusOverlay {
         return sWindowTokenOwner == activity && !sDecorFallback;
     }
 
+    private static boolean hasReusableContent() {
+        return sCollapsed ? sCollapsedPillView != null : sCardView != null;
+    }
+
+    private static View activeContentView() {
+        return sCollapsed ? sCollapsedPillView : sCardView;
+    }
+
+    private static void toggleCollapsed(Activity activity, boolean collapsed) {
+        if (sCollapsed == collapsed) {
+            return;
+        }
+        sCollapsed = collapsed;
+        Activity target = activity;
+        if (target == null || target.isFinishing() || target.isDestroyed()) {
+            target = resolveForegroundActivity();
+        }
+        if (target == null || sState == null || sRoundId == 0L
+                || OverlayRoundPolicy.isRoundDismissed(sRoundId, sDismissedRoundId)) {
+            return;
+        }
+        removeHostedWindow();
+        renderOnActivity(target, false);
+        animateToggleSettle(activeContentView());
+    }
+
     private static boolean tryHostApplicationOverlay(Activity activity, boolean animateIn) {
         Context app = appContext(activity);
         if (app == null || Build.VERSION.SDK_INT < 26) {
@@ -593,14 +660,17 @@ final class TargetStatusOverlay {
             }
             View root = buildHostRoot(activity);
             WindowManager.LayoutParams lp = buildLayoutParams(
-                    activity, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
+                    activity, root, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
+            sCurrentHostX = lp.x;
+            sCurrentHostY = lp.y;
             wm.addView(root, lp);
             rememberHost(wm, root, null, true, false,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
+            attachReclampOnLayout(activity, root);
             if (animateIn) {
-                animateEntrance(activity, sCardView);
+                animateEntrance(activity, activeContentView());
             }
-            Log.i(TAG, "overlay hosted type=" + sHostedType + " application");
+            Log.i(TAG, "overlay hosted type=" + sHostedType + " application collapsed=" + sCollapsed);
             return true;
         } catch (Throwable t) {
             Log.w(TAG, "application overlay failed: " + t);
@@ -634,13 +704,18 @@ final class TargetStatusOverlay {
         for (int type : types) {
             try {
                 View root = buildHostRoot(activity);
-                WindowManager.LayoutParams lp = buildLayoutParams(activity, type, token);
+                WindowManager.LayoutParams lp = buildLayoutParams(activity, root, type, token);
+                sCurrentHostX = lp.x;
+                sCurrentHostY = lp.y;
                 wm.addView(root, lp);
                 rememberHost(wm, root, activity, false, false, type);
+                attachReclampOnLayout(activity, root);
                 if (animateIn) {
-                    animateEntrance(activity, sCardView);
+                    animateEntrance(activity, activeContentView());
                 }
-                Log.i(TAG, "overlay hosted type=" + type + " token=" + activity.getClass().getSimpleName());
+                Log.i(TAG, "overlay hosted type=" + type
+                        + " token=" + activity.getClass().getSimpleName()
+                        + " collapsed=" + sCollapsed);
                 return true;
             } catch (Throwable t) {
                 Log.w(TAG, "overlay type " + type + " failed: " + t);
@@ -674,33 +749,171 @@ final class TargetStatusOverlay {
         });
     }
 
-    private static WindowManager.LayoutParams buildLayoutParams(Activity activity, int type, IBinder token) {
+    private static WindowManager.LayoutParams buildLayoutParams(
+            Activity activity, View root, int type, IBinder token) {
+        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
+        int[] screen = resolveScreenSize(activity);
+        int marginH = dp(activity, 14);
+        int topInset = resolveTopInsetPx(activity, decor);
+        int bottomInset = resolveBottomInsetPx(activity, decor);
+        int defaultY = topInset + dp(activity, 10);
+        int expandedWidth = Math.max(0, screen[0] - marginH * 2);
+
+        root.measure(
+                View.MeasureSpec.makeMeasureSpec(
+                        expandedWidth,
+                        sCollapsed ? View.MeasureSpec.AT_MOST : View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int viewW = sCollapsed ? root.getMeasuredWidth() : expandedWidth;
+        int viewH = root.getMeasuredHeight();
+
+        int targetX = sHasCustomPosition
+                ? sCustomX
+                : OverlayRoundPolicy.defaultX(sCollapsed, viewW, screen[0], marginH);
+        int targetY = sHasCustomPosition ? sCustomY : defaultY;
+        int[] clamped = OverlayRoundPolicy.clampPosition(
+                targetX, targetY, viewW, viewH, screen[0], screen[1],
+                topInset, bottomInset, marginH);
+
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams();
-        lp.width = WindowManager.LayoutParams.MATCH_PARENT;
+        lp.width = sCollapsed ? WindowManager.LayoutParams.WRAP_CONTENT : expandedWidth;
         lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
         lp.type = type;
         lp.token = token;
         lp.format = PixelFormat.TRANSLUCENT;
-        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.gravity = Gravity.TOP | Gravity.START;
         lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
-        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
-        lp.y = resolveTopInsetPx(activity, decor) + dp(activity, 10);
+        lp.x = clamped[0];
+        lp.y = clamped[1];
         return lp;
     }
 
     private static View buildHostRoot(Activity activity) {
-        FrameLayout root = new FrameLayout(activity);
+        int touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        Runnable onTap = sCollapsed ? () -> toggleCollapsed(activity, false) : null;
+        DragHostLayout root = new DragHostLayout(
+                activity,
+                touchSlop,
+                onTap,
+                (rawTargetX, rawTargetY) -> applyHostPosition(activity, rawTargetX, rawTargetY, true));
         root.setTag(OVERLAY_TAG);
-        int marginH = dp(activity, 14);
-        root.setPadding(marginH, 0, marginH, 0);
-        View card = buildCardView(activity);
-        root.addView(card, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
+
+        if (sCollapsed) {
+            sCardView = null;
+            sPillView = null;
+            sDotView = null;
+            sTitleView = null;
+            sMessageView = null;
+            sRetryView = null;
+            sCancelView = null;
+            sCollapseBtnView = null;
+            View pill = buildCollapsedPillView(activity);
+            root.addView(pill, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            sCollapsedPillView = null;
+            sCollapsedDotView = null;
+            sCollapsedTextView = null;
+            sCollapsedChevronView = null;
+            View card = buildCardView(activity);
+            root.addView(card, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
         sOverlayViewRef = new WeakReference<>(root);
         return root;
+    }
+
+    private static void attachReclampOnLayout(Activity activity, View root) {
+        root.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (v != sWindowView || sIsDragging) {
+                return;
+            }
+            int w = right - left;
+            int h = bottom - top;
+            int oldW = oldRight - oldLeft;
+            int oldH = oldBottom - oldTop;
+            if (w == oldW && h == oldH) {
+                return;
+            }
+            v.post(() -> {
+                if (v == sWindowView && !sIsDragging) {
+                    int desiredX = sHasCustomPosition ? sCustomX : sCurrentHostX;
+                    int desiredY = sHasCustomPosition ? sCustomY : sCurrentHostY;
+                    applyHostPosition(activity, desiredX, desiredY, false);
+                }
+            });
+        });
+    }
+
+    private static void applyHostPosition(
+            Activity activity, int targetX, int targetY, boolean fromUserDrag) {
+        View view = sWindowView;
+        if (view == null || activity == null) {
+            return;
+        }
+        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
+        int[] screen = resolveScreenSize(activity);
+        int marginH = dp(activity, 14);
+        int topInset = resolveTopInsetPx(activity, decor);
+        int bottomInset = resolveBottomInsetPx(activity, decor);
+
+        int viewW = view.getWidth();
+        int viewH = view.getHeight();
+        if (viewW <= 0 || viewH <= 0) {
+            int maxW = Math.max(0, screen[0] - marginH * 2);
+            view.measure(
+                    View.MeasureSpec.makeMeasureSpec(
+                            maxW,
+                            sCollapsed ? View.MeasureSpec.AT_MOST : View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            if (viewW <= 0) {
+                viewW = view.getMeasuredWidth();
+            }
+            if (viewH <= 0) {
+                viewH = view.getMeasuredHeight();
+            }
+        }
+
+        int[] clamped = OverlayRoundPolicy.clampPosition(
+                targetX, targetY, viewW, viewH, screen[0], screen[1],
+                topInset, bottomInset, marginH);
+
+        sCurrentHostX = clamped[0];
+        sCurrentHostY = clamped[1];
+        if (fromUserDrag) {
+            sHasCustomPosition = true;
+            int maxX = screen[0] - viewW - marginH;
+            if (maxX > marginH) {
+                sCustomX = clamped[0];
+            }
+            sCustomY = clamped[1];
+        }
+
+        if (sDecorFallback) {
+            view.setTranslationX(clamped[0] - sDecorBaseX);
+            view.setTranslationY(clamped[1] - sDecorBaseY);
+            return;
+        }
+
+        WindowManager wm = sWindowManager;
+        ViewGroup.LayoutParams rawLp = view.getLayoutParams();
+        if (wm != null && rawLp instanceof WindowManager.LayoutParams) {
+            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) rawLp;
+            if (lp.x != clamped[0] || lp.y != clamped[1]) {
+                lp.x = clamped[0];
+                lp.y = clamped[1];
+                try {
+                    wm.updateViewLayout(view, lp);
+                } catch (Throwable t) {
+                    Log.w(TAG, "overlay updateViewLayout failed: " + t);
+                }
+            }
+        }
     }
 
     private static void rememberHost(
@@ -728,18 +941,53 @@ final class TargetStatusOverlay {
             root.removeView(old);
         }
         View host = buildHostRoot(activity);
+        int[] screen = resolveScreenSize(activity);
+        int marginH = dp(activity, 14);
         int topInset = resolveTopInsetPx(activity, decor);
+        int bottomInset = resolveBottomInsetPx(activity, decor);
+        int defaultY = topInset + dp(activity, 10);
+        int expandedWidth = Math.max(0, screen[0] - marginH * 2);
+
+        host.measure(
+                View.MeasureSpec.makeMeasureSpec(
+                        expandedWidth,
+                        sCollapsed ? View.MeasureSpec.AT_MOST : View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int viewW = sCollapsed ? host.getMeasuredWidth() : expandedWidth;
+        int viewH = host.getMeasuredHeight();
+
+        sDecorBaseX = marginH;
+        sDecorBaseY = defaultY;
+
+        int targetX = sHasCustomPosition
+                ? sCustomX
+                : OverlayRoundPolicy.defaultX(sCollapsed, viewW, screen[0], marginH);
+        int targetY = sHasCustomPosition ? sCustomY : defaultY;
+        int[] clamped = OverlayRoundPolicy.clampPosition(
+                targetX, targetY, viewW, viewH, screen[0], screen[1],
+                topInset, bottomInset, marginH);
+
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                sCollapsed ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP);
-        lp.topMargin = topInset + dp(activity, 10);
+                Gravity.TOP | Gravity.START);
+        lp.leftMargin = sDecorBaseX;
+        if (!sCollapsed) {
+            lp.rightMargin = marginH;
+        }
+        lp.topMargin = sDecorBaseY;
+        host.setTranslationX(clamped[0] - sDecorBaseX);
+        host.setTranslationY(clamped[1] - sDecorBaseY);
+        sCurrentHostX = clamped[0];
+        sCurrentHostY = clamped[1];
+
         root.addView(host, lp);
         rememberHost(null, host, activity, false, true, 0);
+        attachReclampOnLayout(activity, host);
         if (animateIn) {
-            animateEntrance(activity, sCardView);
+            animateEntrance(activity, activeContentView());
         }
-        Log.i(TAG, "overlay hosted decor fallback");
+        Log.i(TAG, "overlay hosted decor fallback collapsed=" + sCollapsed);
     }
 
     private static void removeHostedWindow() {
@@ -803,6 +1051,94 @@ final class TargetStatusOverlay {
         sTitleView = null;
         sMessageView = null;
         sRetryView = null;
+        sCancelView = null;
+        sCollapseBtnView = null;
+        sCollapsedPillView = null;
+        sCollapsedDotView = null;
+        sCollapsedTextView = null;
+        sCollapsedChevronView = null;
+        sIsDragging = false;
+    }
+
+    private static View buildCollapsedPillView(Activity activity) {
+        Palette palette = Palette.resolve(activity);
+        LinearLayout capsule = new LinearLayout(activity);
+        capsule.setOrientation(LinearLayout.HORIZONTAL);
+        capsule.setGravity(Gravity.CENTER_VERTICAL);
+        capsule.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 10), dp(activity, 8));
+        capsule.setFocusable(false);
+        capsule.setElevation(dp(activity, 14));
+        capsule.setTranslationZ(dp(activity, 14));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(palette.card);
+        bg.setCornerRadius(dp(activity, 999));
+        bg.setStroke(dp(activity, 1), palette.strokeFor(sState));
+        capsule.setBackground(bg);
+
+        View dot = new View(activity);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(palette.accentFor(sState));
+        dot.setBackground(dotBg);
+        int dotSize = dp(activity, 7);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dotSize, dotSize);
+        dotLp.setMarginEnd(dp(activity, 6));
+        capsule.addView(dot, dotLp);
+
+        TextView label = new TextView(activity);
+        label.setText("TOTPull · " + pillText(activity, sState));
+        label.setTextColor(palette.onSurface);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        capsule.addView(label, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ChevronView chevron = new ChevronView(activity, false, palette.onSurfaceSecondary);
+        int chevSize = dp(activity, 16);
+        LinearLayout.LayoutParams chevLp = new LinearLayout.LayoutParams(chevSize, chevSize);
+        chevLp.setMarginStart(dp(activity, 6));
+        capsule.addView(chevron, chevLp);
+
+        capsule.setContentDescription(ModuleStrings.getOrFallback(
+                activity, "overlay_btn_expand", "展开", "Expand"));
+
+        sCollapsedPillView = capsule;
+        sCollapsedDotView = dot;
+        sCollapsedTextView = label;
+        sCollapsedChevronView = chevron;
+        sRenderedLocale = ModuleStrings.getLocaleOverride();
+        return capsule;
+    }
+
+    private static void bindCollapsedContents(Activity activity) {
+        if (sCollapsedPillView == null) {
+            return;
+        }
+        Palette palette = Palette.resolve(activity);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(palette.card);
+        bg.setCornerRadius(dp(activity, 999));
+        bg.setStroke(dp(activity, 1), palette.strokeFor(sState));
+        sCollapsedPillView.setBackground(bg);
+        if (sCollapsedDotView != null) {
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(palette.accentFor(sState));
+            sCollapsedDotView.setBackground(dotBg);
+        }
+        if (sCollapsedTextView != null) {
+            sCollapsedTextView.setText("TOTPull · " + pillText(activity, sState));
+            sCollapsedTextView.setTextColor(palette.onSurface);
+        }
+        if (sCollapsedChevronView != null) {
+            sCollapsedChevronView.setColor(palette.onSurfaceSecondary);
+        }
+        sCollapsedPillView.setContentDescription(ModuleStrings.getOrFallback(
+                activity, "overlay_btn_expand", "展开", "Expand"));
+        sRenderedLocale = ModuleStrings.getLocaleOverride();
     }
 
     private static View buildCardView(Activity activity) {
@@ -853,6 +1189,8 @@ final class TargetStatusOverlay {
         pillLabel.setTextColor(palette.accentFor(sState));
         pillLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         pillLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        pillLabel.setSingleLine(true);
+        pillLabel.setEllipsize(TextUtils.TruncateAt.END);
         pill.addView(pillLabel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -867,25 +1205,47 @@ final class TargetStatusOverlay {
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
         titleView.setSingleLine(true);
+        titleView.setMinWidth(0);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(titleView, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView closeView = new TextView(activity);
-        closeView.setText("×");
-        closeView.setTextColor(palette.onSurfaceSecondary);
-        closeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        closeView.setGravity(Gravity.CENTER);
-        GradientDrawable closeBg = new GradientDrawable();
-        closeBg.setShape(GradientDrawable.OVAL);
-        closeBg.setColor(palette.tonalFill);
-        closeView.setBackground(closeBg);
-        int closeSize = dp(activity, 28);
-        closeView.setOnClickListener(v -> {
-            sDismissedRoundId = sRoundId;
-            hideInternal();
+        ChevronView collapseBtn = new ChevronView(activity, true, palette.onSurfaceSecondary);
+        int collapseSize = dp(activity, 28);
+        int collapsePad = dp(activity, 6);
+        collapseBtn.setPadding(collapsePad, collapsePad, collapsePad, collapsePad);
+        GradientDrawable collapseBg = new GradientDrawable();
+        collapseBg.setShape(GradientDrawable.OVAL);
+        collapseBg.setColor(palette.tonalFill);
+        collapseBtn.setBackground(collapseBg);
+        collapseBtn.setContentDescription(ModuleStrings.getOrFallback(
+                activity, "overlay_btn_collapse", "折叠", "Collapse"));
+        applyPressAlphaFeedback(collapseBtn);
+        collapseBtn.setOnClickListener(v -> toggleCollapsed(activity, true));
+        LinearLayout.LayoutParams collapseLp = new LinearLayout.LayoutParams(collapseSize, collapseSize);
+        collapseLp.setMarginStart(dp(activity, 6));
+        header.addView(collapseBtn, collapseLp);
+
+        String cancelLabel = ModuleStrings.getOrFallback(
+                activity, "overlay_btn_cancel", "取消", "Cancel");
+        TextView cancelBtn = buildPillButton(
+                activity, cancelLabel, palette.tonalFill, palette.onSurfaceSecondary);
+        cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        cancelBtn.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 10), dp(activity, 4));
+        cancelBtn.setMinHeight(collapseSize);
+        cancelBtn.setContentDescription(cancelLabel);
+        cancelBtn.setOnClickListener(v -> {
+            long cancelledRound = sRoundId;
+            boolean notify = OverlayRoundPolicy.shouldCancelRound(cancelledRound, sDismissedRoundId);
+            finishRoundInternal(cancelledRound);
+            if (notify) {
+                HookCore.cancelRoundFromOverlay(cancelledRound);
+            }
         });
-        header.addView(closeView, new LinearLayout.LayoutParams(closeSize, closeSize));
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, collapseSize);
+        cancelLp.setMarginStart(dp(activity, 6));
+        header.addView(cancelBtn, cancelLp);
 
         card.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -927,6 +1287,8 @@ final class TargetStatusOverlay {
         sTitleView = titleView;
         sMessageView = msgView;
         sRetryView = retryBtn;
+        sCancelView = cancelBtn;
+        sCollapseBtnView = collapseBtn;
         sRenderedLocale = ModuleStrings.getLocaleOverride();
         return card;
     }
@@ -955,6 +1317,18 @@ final class TargetStatusOverlay {
             sMessageView.setText(sMessage == null ? "" : sMessage);
             sMessageView.setTextColor(palette.onSurfaceSecondary);
         }
+        if (sCancelView != null) {
+            String cancelLabel = ModuleStrings.getOrFallback(
+                    activity, "overlay_btn_cancel", "取消", "Cancel");
+            sCancelView.setText(cancelLabel);
+            sCancelView.setContentDescription(cancelLabel);
+            sCancelView.setTextColor(palette.onSurfaceSecondary);
+        }
+        if (sCollapseBtnView != null) {
+            sCollapseBtnView.setColor(palette.onSurfaceSecondary);
+            sCollapseBtnView.setContentDescription(ModuleStrings.getOrFallback(
+                    activity, "overlay_btn_collapse", "折叠", "Collapse"));
+        }
         if (sRetryView != null) {
             sRetryView.setText(ModuleStrings.getOrFallback(
                     activity, "overlay_btn_retry", "重试", "Retry"));
@@ -966,6 +1340,23 @@ final class TargetStatusOverlay {
             removeHostedWindow();
             renderOnActivity(activity, false);
         }
+    }
+
+    private static void applyPressAlphaFeedback(View view) {
+        view.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    v.setAlpha(0.72f);
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    v.setAlpha(1f);
+                    break;
+                default:
+                    break;
+            }
+            return false;
+        });
     }
 
     private static TextView buildPillButton(
@@ -981,20 +1372,7 @@ final class TargetStatusOverlay {
         bg.setColor(bgColor);
         bg.setCornerRadius(dp(context, 999));
         btn.setBackground(bg);
-        btn.setOnTouchListener((v, event) -> {
-            switch (event.getAction()) {
-                case android.view.MotionEvent.ACTION_DOWN:
-                    v.setAlpha(0.72f);
-                    break;
-                case android.view.MotionEvent.ACTION_UP:
-                case android.view.MotionEvent.ACTION_CANCEL:
-                    v.setAlpha(1f);
-                    break;
-                default:
-                    break;
-            }
-            return false;
-        });
+        applyPressAlphaFeedback(btn);
         return btn;
     }
 
@@ -1013,6 +1391,22 @@ final class TargetStatusOverlay {
                 .translationY(0f)
                 .setDuration(220L)
                 .setInterpolator(new OvershootInterpolator(0.75f))
+                .start();
+    }
+
+    private static void animateToggleSettle(View content) {
+        if (content == null) {
+            return;
+        }
+        content.setAlpha(0.78f);
+        content.setScaleX(0.94f);
+        content.setScaleY(0.94f);
+        content.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(160L)
+                .setInterpolator(new OvershootInterpolator(0.6f))
                 .start();
     }
 
@@ -1063,6 +1457,65 @@ final class TargetStatusOverlay {
         return dp(activity, 32);
     }
 
+    private static int resolveBottomInsetPx(Activity activity, View decor) {
+        try {
+            if (decor != null) {
+                WindowInsets insets = decor.getRootWindowInsets();
+                if (insets != null) {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        int bottom = insets.getInsetsIgnoringVisibility(
+                                WindowInsets.Type.navigationBars()).bottom;
+                        if (bottom >= 0) {
+                            return bottom;
+                        }
+                    } else {
+                        @SuppressWarnings("deprecation")
+                        int bottom = insets.getSystemWindowInsetBottom();
+                        if (bottom >= 0) {
+                            return bottom;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        int resId = activity.getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+        if (resId > 0) {
+            int h = activity.getResources().getDimensionPixelSize(resId);
+            if (h > 0) {
+                return h;
+            }
+        }
+        return dp(activity, 16);
+    }
+
+    private static int[] resolveScreenSize(Activity activity) {
+        try {
+            WindowManager wm = activity.getWindowManager();
+            if (wm != null) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Rect bounds = wm.getCurrentWindowMetrics().getBounds();
+                    if (bounds.width() > 0 && bounds.height() > 0) {
+                        return new int[]{bounds.width(), bounds.height()};
+                    }
+                } else {
+                    DisplayMetrics dm = new DisplayMetrics();
+                    @SuppressWarnings("deprecation")
+                    android.view.Display display = wm.getDefaultDisplay();
+                    if (display != null) {
+                        display.getRealMetrics(dm);
+                        if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                            return new int[]{dm.widthPixels, dm.heightPixels};
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        DisplayMetrics fallback = activity.getResources().getDisplayMetrics();
+        return new int[]{fallback.widthPixels, fallback.heightPixels};
+    }
+
     private static int dp(Context context, float value) {
         return Math.round(TypedValue.applyDimension(
                 TypedValue.COMPLEX_UNIT_DIP, value, context.getResources().getDisplayMetrics()));
@@ -1071,6 +1524,163 @@ final class TargetStatusOverlay {
     private static boolean isDarkMode(Context context) {
         int mask = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         return mask == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private interface DragCallback {
+        void onDragTo(int targetX, int targetY);
+    }
+
+    /**
+     * Pure-framework touch container that allows dragging both the expanded card and collapsed pill
+     * smoothly while preserving normal clicks on child buttons and tap-to-expand on the pill.
+     */
+    private static final class DragHostLayout extends FrameLayout {
+        private final int touchSlop;
+        private final Runnable onTap;
+        private final DragCallback dragCallback;
+        private float downRawX;
+        private float downRawY;
+        private int startX;
+        private int startY;
+        private boolean dragging;
+
+        DragHostLayout(Context context, int touchSlop, Runnable onTap, DragCallback dragCallback) {
+            super(context);
+            this.touchSlop = touchSlop;
+            this.onTap = onTap;
+            this.dragCallback = dragCallback;
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downRawX = event.getRawX();
+                downRawY = event.getRawY();
+                startX = sCurrentHostX;
+                startY = sCurrentHostY;
+                dragging = false;
+                sIsDragging = false;
+                return false;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                float dx = event.getRawX() - downRawX;
+                float dy = event.getRawY() - downRawY;
+                if (!dragging && OverlayRoundPolicy.shouldStartDrag(dx, dy, touchSlop)) {
+                    dragging = true;
+                    sIsDragging = true;
+                    setPressed(false);
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    return true;
+                }
+                return false;
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                dragging = false;
+                sIsDragging = false;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downRawX = event.getRawX();
+                downRawY = event.getRawY();
+                startX = sCurrentHostX;
+                startY = sCurrentHostY;
+                dragging = false;
+                sIsDragging = false;
+                if (onTap != null) {
+                    setAlpha(0.84f);
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                float dx = event.getRawX() - downRawX;
+                float dy = event.getRawY() - downRawY;
+                if (!dragging && OverlayRoundPolicy.shouldStartDrag(dx, dy, touchSlop)) {
+                    dragging = true;
+                    sIsDragging = true;
+                    setAlpha(1f);
+                }
+                if (dragging && dragCallback != null) {
+                    dragCallback.onDragTo(Math.round(startX + dx), Math.round(startY + dy));
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                boolean wasDragging = dragging;
+                dragging = false;
+                sIsDragging = false;
+                setAlpha(1f);
+                if (!wasDragging && onTap != null) {
+                    onTap.run();
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                dragging = false;
+                sIsDragging = false;
+                setAlpha(1f);
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
+    }
+
+    /** Crisp pure-framework chevron for collapse (up) and expand (down) affordances. */
+    private static final class ChevronView extends View {
+        private final boolean pointUp;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+
+        ChevronView(Context context, boolean pointUp, int color) {
+            super(context);
+            this.pointUp = pointUp;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeWidth(dp(context, 1.8f));
+            paint.setColor(color);
+        }
+
+        void setColor(int color) {
+            paint.setColor(color);
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float left = getPaddingLeft();
+            float right = getWidth() - getPaddingRight();
+            float top = getPaddingTop();
+            float bottom = getHeight() - getPaddingBottom();
+            float w = right - left;
+            float h = bottom - top;
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            float cx = left + w * 0.5f;
+            float cy = top + h * 0.5f;
+            float dx = w * 0.30f;
+            float dy = h * 0.16f;
+            path.reset();
+            if (pointUp) {
+                path.moveTo(cx - dx, cy + dy);
+                path.lineTo(cx, cy - dy);
+                path.lineTo(cx + dx, cy + dy);
+            } else {
+                path.moveTo(cx - dx, cy - dy);
+                path.lineTo(cx, cy + dy);
+                path.lineTo(cx + dx, cy - dy);
+            }
+            canvas.drawPath(path, paint);
+        }
     }
 
     /** prism_ui palette resolved without Compose, using Monet on API 31+ when available. */
