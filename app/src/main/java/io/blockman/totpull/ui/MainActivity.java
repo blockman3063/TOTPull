@@ -1270,6 +1270,105 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         toast(getString(R.string.auto_backup_passphrase_cleared));
     }
 
+    @Override
+    public void onRestoreAutoBackup(AutoBackupManager.BackupSnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        showWorking(R.string.import_aegis_working);
+        _importIo.execute(() -> {
+            final String text;
+            try {
+                text = AutoBackupManager.readBackupText(this, snapshot);
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    hideWorking();
+                    toast(getString(R.string.auto_backup_restore_read_failed));
+                });
+                return;
+            }
+            if (!TotpullBackup.isEncrypted(text)) {
+                runOnUiThread(() -> {
+                    hideWorking();
+                    applyImport(text);
+                });
+                return;
+            }
+            char[] saved = null;
+            String decryptedPlain = null;
+            boolean needManualPassword = false;
+            TotpullBackup.Reason fatalFailure = null;
+            try {
+                if (AutoBackupPrefs.hasWrappedPassword(this)) {
+                    try {
+                        saved = AutoBackupPrefs.unwrapBackupPassword(this);
+                    } catch (Exception e) {
+                        needManualPassword = true;
+                    }
+                    if (!needManualPassword && saved != null && saved.length > 0) {
+                        try {
+                            TotpullBackup.Decoded decoded =
+                                    TotpullBackup.decodeEncrypted(text, saved);
+                            decryptedPlain = TotpullBackup.encodePlain(
+                                    decoded.entries,
+                                    decoded.layout,
+                                    decoded.prefs,
+                                    decoded.appVersion);
+                        } catch (TotpullBackup.TotpullException e) {
+                            if (e.reason == TotpullBackup.Reason.WRONG_PASSWORD) {
+                                needManualPassword = true;
+                            } else {
+                                fatalFailure = e.reason;
+                            }
+                        } catch (Exception e) {
+                            fatalFailure = TotpullBackup.Reason.BAD_FORMAT;
+                        }
+                    } else {
+                        needManualPassword = true;
+                    }
+                } else {
+                    needManualPassword = true;
+                }
+            } finally {
+                if (saved != null && saved.length > 0) {
+                    Arrays.fill(saved, '\0');
+                }
+            }
+            final String finalDecrypted = decryptedPlain;
+            final boolean finalNeedPassword = needManualPassword;
+            final TotpullBackup.Reason finalError = fatalFailure;
+            runOnUiThread(() -> {
+                hideWorking();
+                if (finalDecrypted != null) {
+                    applyImport(finalDecrypted);
+                } else if (finalNeedPassword) {
+                    askTotpullPassword(text);
+                } else {
+                    showHostAlert(getString(R.string.import_totpull_title),
+                            totpullErrorMessage(finalError));
+                }
+            });
+        });
+    }
+
+    @Override
+    public void onDeleteAutoBackup(AutoBackupManager.BackupSnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        _importIo.execute(() -> {
+            boolean deleted = AutoBackupManager.deleteBackup(this, snapshot);
+            runOnUiThread(() -> {
+                if (deleted) {
+                    UiBridge.INSTANCE.notifyAutoBackupChanged();
+                    toast(getString(R.string.auto_backup_deleted));
+                } else {
+                    toast(getString(R.string.auto_backup_delete_failed));
+                }
+            });
+        });
+    }
+
     private void toastAutoBackupResult(AutoBackupManager.RunResult result) {
         if (result.getSuccess()) {
             toast(getString(R.string.auto_backup_ok));

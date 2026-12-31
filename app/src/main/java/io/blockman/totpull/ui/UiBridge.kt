@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import android.graphics.Bitmap
 import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
+import io.blockman.totpull.backup.AutoBackupManager
 
 /** Why an app cannot be imported from right now, with the hint shown for it. */
 enum class ExtractBlock(@param:StringRes @get:StringRes val hintRes: Int) {
@@ -248,6 +249,12 @@ object UiBridge {
 
         /** Drop the wrapped auto-backup passphrase and cancel scheduled jobs. */
         fun onClearAutoBackupPassphrase()
+
+        /** Decrypt (trying the saved auto-backup passphrase first) and restore a backup snapshot. */
+        fun onRestoreAutoBackup(snapshot: AutoBackupManager.BackupSnapshot)
+
+        /** Delete a local or SAF auto-backup restore point. */
+        fun onDeleteAutoBackup(snapshot: AutoBackupManager.BackupSnapshot)
     }
 
     @Volatile
