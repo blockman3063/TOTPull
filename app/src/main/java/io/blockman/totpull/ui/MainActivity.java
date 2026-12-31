@@ -1610,6 +1610,17 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     @Override
+    public void finish() {
+        // recreate() for theme/language does not call finish(); still skip a
+        // configuration-driven teardown so an in-flight editor/picker window
+        // is not dropped while the same task is coming back.
+        if (!isChangingConfigurations()) {
+            AppLockManager.INSTANCE.clearBackgroundSuppression();
+        }
+        super.finish();
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
