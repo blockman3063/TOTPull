@@ -142,14 +142,15 @@ Steam 的 5 位验证码没有标准 `otpauth` 表示，各验证器说法不一
 - **分享二维码清理**：分享二维码图片时会写入缓存文件、授予临时读取 URI，并在 `EXTRA_TEXT` 中放入简短说明，而不是原始 `otpauth://` URI。临时二维码文件随后会被清理。
 - **Compose 对话框（`HostDialogs`）与列表操作**：密码、进度、恢复布局和重命名分组提示使用 `prism_ui` Compose 对话框（`HostDialogs`），不再使用旧版 Material 警告框。多选可以置顶或取消置顶所选行。去重确认会列出将保留的条目。TalkBack 标签覆盖验证码列表操作。来源分组可从原应用重新同步。
 
-### Aegis 图标包
+### 多包 Aegis 图标系统
 
-- 验证码卡片默认使用字母徽章。**设置 → 外观与语言 → 图标包**可选择安装标准 Aegis 图标包 ZIP：点按 **一键下载 Aegis 图标包** 拉取官方 `aegis-icons` 发行包（下载过程中显示实时进度条、百分比及已传输/总大小，解压时显示解压状态，并禁用并发操作），或通过存储访问框架 **导入本地 Aegis 图标包 ZIP**。
-- 图标包及其 SHA-256 与发行标签元数据一起保存在应用私有目录 `filesDir/icon_pack/`。
-- 已安装图标包时，面板会提供由用户触发的 **检查更新** 操作（按 SHA-256 或发行标签/版本判断当前已是最新版本还是有新版可更新）；若已安装包与最新发布版本一致，点按 **一键下载 Aegis 图标包** 也会跳过重复下载。
-- 匹配按发行方名称忽略大小写，并支持 `github.com` 这类域名主干。SVG 图标由 AndroidSVG 渲染；未匹配的发行方仍显示字母徽章。**移除图标包**会立即删除已安装的包。
-- **逐条自定义图标（`TotpEntry.iconKey`、`IconPickerSheet`）**：每个条目可保存可选的 `iconKey` 文件名，并持久化到 `vault.bin` 与 `.totpull` / `.totpull.json` 备份中。`IconPackManager.resolveIconEntry` 会优先通过 `AegisIconPack.findByFilename` 解析 `iconKey`，若未设置或当前图标包中缺失，则回退到按发行方自动匹配（`AegisIconPack.matchIssuer`）。在 `EditEntryActivity` 中点按图标行会打开底部固定搜索栏的 `IconPickerSheet`，通过 `AegisIconPack.searchIcons` 实时检索图标（并提供清除 `iconKey` 的 **自动（按发行方匹配）** 选项）。
-- TOTPull 绝不会在后台自动检查或下载图标包；`INTERNET` 权限仅在你手动点按下载或检查更新时使用。
+- 验证码卡片默认使用字母徽章。**设置 → 外观与语言 → 图标包** 会打开 `IconPackManagerSheet`（`IconPackSheetContent`），支持同时安装并管理多个共存的 Aegis 图标包，并可通过存储访问框架执行 **导入本地 ZIP**。
+- **多包存储与旧版迁移（`IconPackRegistry`、`IconPackManager`）**：已安装的图标包分别存放在应用私有目录 `filesDir/icon_packs/<packId>/`（包含 `meta.json` 与解压后的图标文件），优先级顺序以原子写入方式持久化在 `filesDir/icon_packs/registry.json`。首次访问时，系统会自动将旧版单包目录 `filesDir/icon_pack/` 无损迁移至多包结构。
+- **4 个精选在线预设源**：`IconPackRegistry.PRESET_SOURCES` 内置来自 `beemdevelopment/aegis#icon-packs` 的 4 个社区图标包：`aegis-icons`（`aegis-icons/aegis-icons`）、`delta-aegis-icons`（`Delta-Icons/aegis`）、`aegis-simple-icons`（`alexbakker/aegis-simple-icons`）与 `aegis-simple-icons-outlined`（`michaelschattgen/aegis-simple-icons-outlined`）。`IconPackManager.downloadPresetPack` 与 `checkPresetPackUpdate` 通过 GitHub Releases API 解析带版本号的发行 ZIP 资产（`selectReleaseAsset`）及 SHA-256 摘要（`compareVersions`），若已安装包已与最新版本一致则跳过重复下载。
+- **优先级排序、更新与并发锁定（`IconPackManagerSheet`）**：已安装包按 `#1`、`#2`……优先级徽章展示，提供 **上移** / **下移** 调序、单包 **检查更新** / **更新**、覆盖全部已安装在线预设包的 **检查全部更新** 以及单包 **移除图标包**（`removePack`）。下载过程中显示带百分比与字节数的实时进度条，随后切换为解压状态指示，同时锁定界面并发操作（`actionsEnabled`）；通过 `importFromUri` 导入的本地 ZIP 也可与预设源图标包在同一个优先级列表中共存。
+- **多包优先级解析、限定键与缓存隔离**：`IconPackRegistry.resolvePackIcon`（及 `IconPackManager.resolvePackIcon`）会优先按带包名限定的 `iconKey`（`packId::filename`，通过 `encodeIconKey` / `parseIconKey` 编解码）精确定位对应图标包；若为旧版未限定文件名，则按优先级顺序依次查找已安装包；未指定或未命中时按优先级顺序对发行方执行自动匹配（`AegisIconPack.matchIssuer`，忽略大小写并支持 `github.com` 等域名主干），首个命中的图标包生效。SVG 图标由 AndroidSVG 渲染，位图缓存使用 `packId::filename@sizePx` 作为键（`loadIconBitmapForPack`），避免跨包文件名冲突。
+- **多包自定义图标选择器（`TotpEntry.iconKey`、`IconPickerSheet`）**：每个条目可保存可选的 `iconKey`，并持久化到 `vault.bin` 与 `.totpull` / `.totpull.json` 备份中。在 `EditEntryActivity` 中点按图标行会打开底部固定搜索栏的 `IconPickerSheet`，按优先级列出全部已安装图标包的图标（`listAllPackIcons`），并通过 `IconPackRegistry.searchPackIcons` 按图标名称、发行方、分类、文件名或所属图标包名称实时检索（同时提供清除 `iconKey` 的 **自动（按发行方匹配）** 选项）。
+- TOTPull 绝不会在后台自动检查或下载图标包；`INTERNET` 权限仅在你手动点按 **下载**、**更新**、**检查更新** 或 **检查全部更新** 时使用。
 
 ### 首次引导、小组件、磁贴与编辑页
 
@@ -171,7 +172,7 @@ Steam 的 5 位验证码没有标准 `otpauth` 表示，各验证器说法不一
 - **外观与语言**：
   - **语言** 会打开紧凑的 `prism_ui` 底栏面板，可选 **跟随系统**、**简体中文** 和 **English**，底部固定搜索框，可按本地化名称、原文名称和常用关键词筛选。选项行保持紧凑，筛选结果贴在搜索框正上方，中间没有空白。
   - 切换主题会在当前页做颜色渐变，切换语言会重建界面并做短暂截图渐变；两种操作都会留在 **外观与语言** 二级页。
-  - 该页的 **图标包** 显示 **无** 或已安装的包名、版本、图标数量与简短 SHA-256，并打开 `prism_ui` 图标包面板。
+  - 该页的 **图标包** 显示 **无** 或当前最高优先级包摘要（单包显示 `名称 · 数量`，多包显示 `主包名 +N · 总数`），并打开 `IconPackManagerSheet`。
 - **Xposed 页**：展示框架状态、API 级别和已勾选/已安装数量，并提供批量申请作用域、重启作用域应用、快速通道、热重载，以及按与 **从应用导入** 相同的分类再按名称排序并带作用域状态标记的支持应用列表；模块激活时，每个已安装应用行还会在右侧通过 `XposedService` API 102 提供 **申请**（未在作用域时）或 **取消**（已在作用域时）单项作用域按钮。
 - **隐私与显示页**：包含 **禁止截屏**、隐藏验证码、预览下一码、触感反馈、**清除已复制的验证码**（30 秒后 / 60 秒后 / 关闭）与 **应用锁** 设置。
 - **数据与备份页**：显示 **导出全部**、**上次加密备份**、**查找并清理重复项**、**管理分组**、**回收站**（含未过期条目计数）、**保险库体检** 与三行 **本地自动备份** 分组（**自动备份设置** 面板、**立即备份** 与 **还原点** 面板）。
