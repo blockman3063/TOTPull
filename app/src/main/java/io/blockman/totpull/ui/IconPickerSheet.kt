@@ -581,9 +581,19 @@ private fun IconPickerPreview(
     val sizePx = with(LocalDensity.current) { size.roundToPx() }
     val shape = RoundedCornerShape(cornerRadius)
     var bitmap by remember(packId, filename, issuer, packVersion, sizePx) {
-        mutableStateOf<Bitmap?>(null)
+        mutableStateOf(
+            if (!filename.isNullOrBlank() && !packId.isNullOrBlank()) {
+                IconPackManager.peekCachedIconBitmapForPack(packId, filename, sizePx)
+            } else if (!filename.isNullOrBlank()) {
+                IconPackManager.peekCachedIconBitmap(null, filename, sizePx)
+            } else {
+                IconPackManager.peekCachedIconBitmap(issuer, "", sizePx)
+            }
+        )
     }
     LaunchedEffect(packId, filename, issuer, packVersion, sizePx) {
+        val current = bitmap
+        if (current != null && !current.isRecycled) return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
             if (!filename.isNullOrBlank() && !packId.isNullOrBlank()) {
                 IconPackManager.loadIconBitmapForPack(context, packId, filename, sizePx)
