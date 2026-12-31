@@ -160,6 +160,100 @@ class OverlayRoundPolicyTest {
     }
 
     @Test
+    fun `cancelling waits for finishRound instead of dismissing on pause or stop`() {
+        assertFalse(OverlayRoundPolicy.shouldFinishOnPause(TargetStatusOverlay.State.CANCELLING))
+        assertTrue(OverlayRoundPolicy.shouldKeepHostedWindowOnPause(TargetStatusOverlay.State.CANCELLING))
+        assertFalse(OverlayRoundPolicy.shouldRemoveWindowWhenBackgrounded(TargetStatusOverlay.State.CANCELLING))
+        // Once TOTPull sends round-done, finishRound dismisses the round immediately.
+        val dismissed = OverlayRoundPolicy.dismissedAfterFinish(round, round)
+        assertTrue(OverlayRoundPolicy.isRoundDismissed(round, dismissed))
+    }
+
+    @Test
+    fun `cancelling never regresses to reading waiting success or error`() {
+        assertTrue(
+            OverlayRoundPolicy.shouldIgnoreIncomingReading(
+                TargetStatusOverlay.State.CANCELLING, TargetStatusOverlay.State.READING
+            )
+        )
+        assertTrue(
+            OverlayRoundPolicy.shouldIgnoreIncomingReading(
+                TargetStatusOverlay.State.CANCELLING, TargetStatusOverlay.State.WAITING
+            )
+        )
+        assertTrue(
+            OverlayRoundPolicy.shouldIgnoreIncomingReading(
+                TargetStatusOverlay.State.CANCELLING, TargetStatusOverlay.State.SUCCESS
+            )
+        )
+        assertTrue(
+            OverlayRoundPolicy.shouldIgnoreIncomingReading(
+                TargetStatusOverlay.State.CANCELLING, TargetStatusOverlay.State.ERROR
+            )
+        )
+        assertFalse(
+            OverlayRoundPolicy.shouldIgnoreIncomingReading(
+                TargetStatusOverlay.State.CANCELLING, TargetStatusOverlay.State.RESTRICTED
+            )
+        )
+    }
+
+    @Test
+    fun `cancelling escalates to restricted when foreground and allows exit fallback`() {
+        assertTrue(
+            OverlayRoundPolicy.canEnterRestricted(
+                TargetStatusOverlay.State.CANCELLING, round, 0L, true, true
+            )
+        )
+        assertFalse(
+            OverlayRoundPolicy.canEnterRestricted(
+                TargetStatusOverlay.State.CANCELLING, round, 0L, false, true
+            )
+        )
+        assertFalse(
+            OverlayRoundPolicy.canEnterRestricted(
+                TargetStatusOverlay.State.CANCELLING, round, 0L, true, false
+            )
+        )
+        assertFalse(
+            OverlayRoundPolicy.canEnterRestricted(
+                TargetStatusOverlay.State.CANCELLING, round, round, true, true
+            )
+        )
+        assertTrue(
+            OverlayRoundPolicy.shouldDismissInsteadOfRestricted(
+                TargetStatusOverlay.State.CANCELLING, round, 0L, false, false
+            )
+        )
+        assertTrue(
+            OverlayRoundPolicy.shouldDismissInsteadOfRestricted(
+                TargetStatusOverlay.State.CANCELLING, round, 0L, false, true
+            )
+        )
+        assertFalse(
+            OverlayRoundPolicy.shouldDismissInsteadOfRestricted(
+                TargetStatusOverlay.State.CANCELLING, round, 0L, true, true
+            )
+        )
+        assertFalse(
+            OverlayRoundPolicy.shouldDismissInsteadOfRestricted(
+                TargetStatusOverlay.State.CANCELLING, round, round, false, false
+            )
+        )
+        // After escalating to RESTRICTED, exit fallback is allowed once while foreground.
+        assertTrue(
+            OverlayRoundPolicy.canPerformExitFallback(
+                TargetStatusOverlay.State.RESTRICTED, round, 0L, true, true
+            )
+        )
+        assertFalse(
+            OverlayRoundPolicy.canPerformExitFallback(
+                TargetStatusOverlay.State.CANCELLING, round, 0L, true, true
+            )
+        )
+    }
+
+    @Test
     fun `collapsed state and custom position persist within same round and reset on new round`() {
         assertTrue(OverlayRoundPolicy.shouldKeepCollapsed(round, round, true))
         assertFalse(OverlayRoundPolicy.shouldKeepCollapsed(round, round, false))
