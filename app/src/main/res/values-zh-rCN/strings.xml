@@ -713,6 +713,10 @@
 
     <!-- 可选 Aegis 图标包 -->
     <string name="icon_pack_title">图标包</string>
+    <string name="icon_pack_page_title">图标包</string>
+    <string name="icon_pack_add">添加图标包</string>
+    <string name="icon_pack_add_sheet_title">添加图标包</string>
+    <string name="icon_pack_drag_handle_desc">长按拖动以调整图标包优先级</string>
     <string name="icon_pack_none">无</string>
     <string name="icon_pack_summary">%1$s · %2$d 个图标</string>
     <string name="icon_pack_status_none">未安装图标包 — 使用字母徽章</string>

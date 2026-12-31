@@ -713,6 +713,10 @@
 
     <!-- optional Aegis icon pack -->
     <string name="icon_pack_title">Icon pack</string>
+    <string name="icon_pack_page_title">Icon packs</string>
+    <string name="icon_pack_add">Add icon pack</string>
+    <string name="icon_pack_add_sheet_title">Add icon pack</string>
+    <string name="icon_pack_drag_handle_desc">Drag to reorder icon pack priority</string>
     <string name="icon_pack_none">None</string>
     <string name="icon_pack_summary">%1$s · %2$d icons</string>
     <string name="icon_pack_status_none">No icon pack installed — using letter badges</string>
