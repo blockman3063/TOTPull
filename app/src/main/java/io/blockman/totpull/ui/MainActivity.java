@@ -45,6 +45,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -69,6 +70,9 @@ import io.blockman.totpull.TotpStore;
 import io.blockman.totpull.backup.AutoBackupManager;
 import io.blockman.totpull.backup.AutoBackupPolicy;
 import io.blockman.totpull.backup.AutoBackupPrefs;
+import io.blockman.totpull.icons.DownloadProgress;
+import io.blockman.totpull.icons.DownloadStage;
+import io.blockman.totpull.icons.IconPackManager;
 import io.blockman.totpull.format.AegisVault;
 import io.blockman.totpull.format.AndOtpStore;
 import io.blockman.totpull.format.AuthyStore;
@@ -295,10 +299,13 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         UiBridge.INSTANCE.setSetupDone(Capabilities.isSetupDone(this));
         reload();
         refreshBackupReminder();
+        boolean showGuide = OnboardingPolicy.INSTANCE.shouldShowFirstLaunchGuide(
+                AppPrefs.firstLaunchGuideDone(this), !_entries.isEmpty(), Capabilities.isSetupDone(this));
+        UiBridge.INSTANCE.getShowFirstLaunchGuide().setValue(showGuide);
 
         handleIntent(getIntent());
 
-        if (!Capabilities.isSetupDone(this)) {
+        if (!showGuide && !Capabilities.isSetupDone(this)) {
             _handler.postDelayed(this::startFirstRun, 350);
         }
     }
@@ -505,7 +512,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         }
         UiBridge.INSTANCE.setScopeActionBusy(true);
         try {
-            service.requestScope(missing, new XposedService.OnScopeEventListener() {
+            boolean sent = HookStatus.requestScopeForPackages(missing, new XposedService.OnScopeEventListener() {
                 @Override
                 public void onScopeRequestApproved(List<String> approved) {
                     runOnUiThread(() -> {
@@ -528,11 +535,123 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     });
                 }
             });
+            if (!sent) {
+                UiBridge.INSTANCE.setScopeActionBusy(false);
+                toast(getString(R.string.scope_service_unbound));
+            }
         } catch (Throwable t) {
             UiBridge.INSTANCE.setScopeActionBusy(false);
             Log.w("TOTPull", "requestScope failed", t);
             toast(getString(R.string.scope_service_unbound));
         }
+    }
+
+    @Override
+    public void onRequestSingleScope(String packageName) {
+        if (packageName == null || packageName.isEmpty()) {
+            return;
+        }
+        if (UiBridge.INSTANCE.getScopeActionBusy().getValue()) {
+            return;
+        }
+        if (HookStatus.SERVICE == null) {
+            toast(getString(R.string.scope_service_unbound));
+            return;
+        }
+        if (HookStatus.isPackageInScope(packageName)) {
+            refreshInfo();
+            toast(getString(R.string.scope_request_one_already, labelForPackage(packageName)));
+            return;
+        }
+        final String label = labelForPackage(packageName);
+        UiBridge.INSTANCE.setScopeActionBusy(true);
+        try {
+            boolean sent = HookStatus.requestScopeForPackages(
+                    Collections.singletonList(packageName),
+                    new XposedService.OnScopeEventListener() {
+                        @Override
+                        public void onScopeRequestApproved(List<String> approved) {
+                            runOnUiThread(() -> {
+                                UiBridge.INSTANCE.setScopeActionBusy(false);
+                                refreshInfo();
+                                toast(getString(R.string.scope_request_one_ok, label));
+                            });
+                        }
+
+                        @Override
+                        public void onScopeRequestFailed(String message) {
+                            runOnUiThread(() -> {
+                                UiBridge.INSTANCE.setScopeActionBusy(false);
+                                refreshInfo();
+                                String detail = message == null || message.isEmpty()
+                                        ? getString(R.string.scope_request_failed_generic)
+                                        : message;
+                                toast(getString(R.string.scope_request_failed, detail));
+                            });
+                        }
+                    });
+            if (!sent) {
+                UiBridge.INSTANCE.setScopeActionBusy(false);
+                toast(getString(R.string.scope_service_unbound));
+            }
+        } catch (Throwable t) {
+            UiBridge.INSTANCE.setScopeActionBusy(false);
+            Log.w("TOTPull", "requestScope failed", t);
+            toast(getString(R.string.scope_service_unbound));
+        }
+    }
+
+    @Override
+    public void onRemoveSingleScope(String packageName) {
+        if (packageName == null || packageName.isEmpty()) {
+            return;
+        }
+        if (HookStatus.SERVICE == null) {
+            toast(getString(R.string.scope_service_unbound));
+            return;
+        }
+        String label = labelForPackage(packageName);
+        if (!HookStatus.removeScopeForPackage(packageName)) {
+            toast(getString(R.string.scope_remove_one_failed, label));
+            refreshInfo();
+            return;
+        }
+        refreshInfo();
+        toast(getString(R.string.scope_remove_one_ok, label));
+    }
+
+    @Override
+    public void onDownloadIconPack() {
+        DownloadProgress current = UiBridge.INSTANCE.getIconPackDownloadProgress().getValue();
+        if (current != null && current.getStage() != DownloadStage.IDLE) {
+            return;
+        }
+        UiBridge.INSTANCE.getIconPackDownloadProgress().setValue(
+                new DownloadProgress(DownloadStage.DOWNLOADING, 0L, -1L));
+        new Thread(() -> {
+            IconPackManager.ImportResult result = IconPackManager.INSTANCE.downloadOfficialPack(
+                    this, progress -> {
+                        runOnUiThread(() ->
+                                UiBridge.INSTANCE.getIconPackDownloadProgress().setValue(progress));
+                        return kotlin.Unit.INSTANCE;
+                    });
+            runOnUiThread(() -> {
+                UiBridge.INSTANCE.getIconPackDownloadProgress().setValue(new DownloadProgress());
+                if (result != null && result.getOk()) {
+                    toast(getString(R.string.icon_pack_installed));
+                } else {
+                    toast(getString(R.string.icon_pack_download_failed));
+                }
+            });
+        }, "icon-pack-download").start();
+    }
+
+    private String labelForPackage(String packageName) {
+        ExtractTarget target = findTarget(packageName);
+        if (target != null) {
+            return target.label(this);
+        }
+        return packageName;
     }
 
     @Override
@@ -2748,6 +2867,22 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         }
         if (since > 0L) {
             syncPendingProbeUi();
+            return;
+        }
+        // Overlay cancel (or another closer) already dropped the pending round while this
+        // activity was paused; clear the leftover waiting banner instead of leaving it stuck.
+        if (_pendingProbe != null
+                || UiBridge.INSTANCE.readPendingProbeLabel() != null) {
+            String targetPackage = _pendingProbe != null
+                    ? _pendingProbe.packageName : _lastProbePackage;
+            long roundId = _lastProbeRoundId != 0L
+                    ? _lastProbeRoundId : ProbeReceiver.activeRoundId(this);
+            _pendingProbe = null;
+            _handler.removeCallbacks(_probeTimeout);
+            _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
+            clearPendingProbeUi();
+            UiBridge.INSTANCE.clearPendingImportOrigin();
+            sendRoundDone(targetPackage, roundId);
         }
     }
 

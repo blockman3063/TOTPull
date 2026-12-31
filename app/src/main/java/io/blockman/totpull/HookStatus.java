@@ -77,6 +77,44 @@ public final class HookStatus {
         return packageName != null && getScopedPackages().contains(packageName);
     }
 
+    /**
+     * Asks the framework to add {@code packages} to this module's scope.
+     * Returns false when the service is unbound or the request cannot be sent.
+     */
+    public static boolean requestScopeForPackages(
+            List<String> packages, XposedService.OnScopeEventListener listener) {
+        XposedService service = SERVICE;
+        if (service == null || packages == null || packages.isEmpty() || listener == null) {
+            return false;
+        }
+        try {
+            service.requestScope(packages, listener);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "requestScope failed", t);
+            return false;
+        }
+    }
+
+    /**
+     * Drops one package from this module's scope. Returns false when the service is
+     * unbound, the package is empty, or the framework rejects the call.
+     */
+    public static boolean removeScopeForPackage(String packageName) {
+        XposedService service = SERVICE;
+        if (service == null || packageName == null || packageName.isEmpty()) {
+            return false;
+        }
+        try {
+            service.removeScope(Collections.singletonList(packageName));
+            loggedScope = null;
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "removeScope failed", t);
+            return false;
+        }
+    }
+
     /** Records a successful framework bind from {@link App}. */
     public static void onServiceBind(XposedService service) {
         SERVICE = service;

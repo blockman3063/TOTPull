@@ -273,6 +273,13 @@
     <string name="scope_restart_needs_root">重启作用域应用需要 Root</string>
     <string name="scope_restart_none">没有已安装且已勾选作用域的应用可重启</string>
     <string name="scope_restart_ok">已重启 %1$d 个作用域应用</string>
+    <string name="scope_request_one">申请</string>
+    <string name="scope_remove_one">取消</string>
+    <string name="scope_request_one_ok">已申请 %1$s 的作用域</string>
+    <string name="scope_request_one_already">%1$s 已在作用域中</string>
+    <string name="scope_remove_one_ok">已取消 %1$s 的作用域</string>
+    <string name="scope_remove_one_failed">无法取消 %1$s 的作用域</string>
+    <string name="probe_cancelled">已在目标应用中取消读取。</string>
 
 
 
@@ -720,4 +727,7 @@
     <string name="icon_pack_installed">图标包已安装</string>
     <string name="icon_pack_removed">已移除图标包</string>
     <string name="icon_pack_hint">可选。可下载或导入 Aegis 图标包 ZIP。除非你点按下载，否则不会访问网络。</string>
+    <string name="icon_pack_progress_downloading">正在下载… %1$d%%（%2$s / %3$s）</string>
+    <string name="icon_pack_progress_downloading_unknown">正在下载… %1$s</string>
+    <string name="icon_pack_progress_extracting">正在解压图标包…</string>
 </resources>
