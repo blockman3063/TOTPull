@@ -42,6 +42,11 @@ public class TotpEntry {
     public boolean pinned = false;
     public String sourcePackage = "";
     public String sourceLabel = "";
+    /**
+     * Optional custom icon override: trimmed relative filename inside the installed Aegis
+     * icon pack (for example {@code SVG/github.svg}). Empty means automatic issuer matching.
+     */
+    public String iconKey = "";
 
     public TotpEntry() {
     }
@@ -183,6 +188,7 @@ public class TotpEntry {
         o.put("pinned", pinned);
         o.put("sourcePackage", sourcePackage == null ? "" : sourcePackage);
         o.put("sourceLabel", sourceLabel == null ? "" : sourceLabel);
+        o.put("iconKey", iconKey == null ? "" : iconKey.trim());
         return o;
     }
 
@@ -206,6 +212,12 @@ public class TotpEntry {
         e.pinned = o.optBoolean("pinned", false);
         e.sourcePackage = o.optString("sourcePackage", "");
         e.sourceLabel = o.optString("sourceLabel", "");
+        e.iconKey = o.optString("iconKey", "");
+        if (e.iconKey != null) {
+            e.iconKey = e.iconKey.trim();
+        } else {
+            e.iconKey = "";
+        }
         // One-time normalization: the old Chinese label was stored verbatim; both locales
         // now use the English product name.
         if ("谷歌验证器".equals(e.sourceLabel)) {

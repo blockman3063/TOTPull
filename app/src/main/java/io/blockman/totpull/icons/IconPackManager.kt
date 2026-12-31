@@ -391,10 +391,39 @@ object IconPackManager {
         }
     }
 
-    fun loadIconBitmap(context: Context, issuer: String?, sizePx: Int): Bitmap? {
-        if (sizePx <= 0) return null
+    fun listIcons(context: Context): List<AegisIconPack.IconEntry> {
+        return loadedPack(context)?.icons ?: emptyList()
+    }
+
+    /**
+     * Resolves a pack icon for an entry. A non-empty [iconKey] wins when that filename is
+     * still in the installed pack; otherwise issuer auto-matching is used.
+     */
+    fun resolveIconEntry(
+        context: Context,
+        issuer: String?,
+        iconKey: String?
+    ): AegisIconPack.IconEntry? {
         val pack = loadedPack(context) ?: return null
-        val match = AegisIconPack.matchIssuer(pack, issuer) ?: return null
+        val key = iconKey?.trim().orEmpty()
+        if (key.isNotEmpty()) {
+            AegisIconPack.findByFilename(pack, key)?.let { return it }
+        }
+        return AegisIconPack.matchIssuer(pack, issuer)
+    }
+
+    fun loadIconBitmap(context: Context, issuer: String?, sizePx: Int): Bitmap? {
+        return loadIconBitmap(context, issuer, null, sizePx)
+    }
+
+    fun loadIconBitmap(
+        context: Context,
+        issuer: String?,
+        iconKey: String?,
+        sizePx: Int
+    ): Bitmap? {
+        if (sizePx <= 0) return null
+        val match = resolveIconEntry(context, issuer, iconKey) ?: return null
         val cacheKey = match.filename + "@" + sizePx
         cache.get(cacheKey)?.let { cached ->
             if (!cached.isRecycled) return cached

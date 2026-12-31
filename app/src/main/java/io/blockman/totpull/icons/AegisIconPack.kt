@@ -101,6 +101,33 @@ object AegisIconPack {
         return keys.toList()
     }
 
+    /**
+     * Exact filename lookup after the same path normalization used when parsing pack.json.
+     * Blank, unsafe, or unknown names return null.
+     */
+    fun findByFilename(pack: ParsedPack, filename: String?): IconEntry? {
+        if (filename.isNullOrBlank()) return null
+        val normalized = normalizeZipPath(filename)
+        if (normalized.isEmpty() || !isSafeRelativePath(normalized)) return null
+        return pack.icons.firstOrNull { it.filename == normalized }
+    }
+
+    /**
+     * Case-insensitive multi-token search across name, category, issuers, and filename.
+     * An empty query returns every icon sorted alphabetically by name.
+     */
+    fun searchIcons(pack: ParsedPack, query: String): List<IconEntry> {
+        val sorted = pack.icons.sortedWith(
+            compareBy<IconEntry> { it.name.lowercase(Locale.ROOT) }
+                .thenBy { it.filename.lowercase(Locale.ROOT) }
+        )
+        val tokens = query.trim().lowercase(Locale.ROOT)
+            .split(WHITESPACE)
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return sorted
+        return sorted.filter { icon -> iconMatchesTokens(icon, tokens) }
+    }
+
     fun matchIssuer(pack: ParsedPack, issuer: String?): IconEntry? {
         val queryKeys = issuerKeys(issuer)
         if (queryKeys.isEmpty()) return null
@@ -205,6 +232,23 @@ object AegisIconPack {
             return null
         }
         return if (file.isFile && file.length() in 1..MAX_ICON_BYTES) file else null
+    }
+
+    private val WHITESPACE = Regex("\\s+")
+
+    private fun iconMatchesTokens(icon: IconEntry, tokens: List<String>): Boolean {
+        val haystack = buildString {
+            append(icon.name.lowercase(Locale.ROOT))
+            append(' ')
+            append(icon.category?.lowercase(Locale.ROOT).orEmpty())
+            append(' ')
+            append(icon.filename.lowercase(Locale.ROOT))
+            for (issuer in icon.issuers) {
+                append(' ')
+                append(issuer.lowercase(Locale.ROOT))
+            }
+        }
+        return tokens.all { haystack.contains(it) }
     }
 
     private fun buildIndex(pack: ParsedPack): Map<String, IconEntry> {
