@@ -111,3 +111,48 @@ internal fun ImportSheetNav.restoreTransfer(parentPage: ImportSubPage) {
     }
     pushTransfer()
 }
+
+/**
+ * Resolves the transition container height for [ImportSheetContent].
+ *
+ * When one side has not yet been measured (<= 1px), it falls back to the other
+ * side so Frame 0 never snaps to 0px or an unrelated page height.
+ */
+internal fun resolveImportDisplayHeightPx(
+    topHeightPx: Float,
+    underHeightPx: Float,
+    hasUnderPage: Boolean,
+    progress: Float
+): Float {
+    val resolvedTop = if (topHeightPx > 1f) topHeightPx else underHeightPx
+    val resolvedUnder = if (underHeightPx > 1f) underHeightPx else resolvedTop
+    return if (hasUnderPage && resolvedTop > 1f && resolvedUnder > 1f) {
+        val clamped = progress.coerceIn(0f, 1f)
+        resolvedUnder + (resolvedTop - resolvedUnder) * clamped
+    } else {
+        resolvedTop
+    }
+}
+
+/**
+ * Returns true when the sliding [ImportCardLayer] surface, shadow, and dim
+ * overlay should stretch to fill the explicit height of the transition box.
+ *
+ * Only wrap-height measurement states (e.g. opening directly onto TRANSFER)
+ * leave the card surface wrap-content so max-height constraints do not stretch it.
+ */
+internal fun shouldFillImportCardContainer(
+    measuringTransfer: Boolean,
+    wrapTransfer: Boolean,
+    displayHeightPx: Float
+): Boolean = !measuringTransfer && !wrapTransfer && displayHeightPx > 1f
+
+/**
+ * Fade the leading-edge drop shadow in right after Frame 0 so an off-screen
+ * incoming page does not flash a shadow strip on the right edge of the under page.
+ */
+internal fun importCardShadowAlpha(progress: Float): Float {
+    val clamped = progress.coerceIn(0f, 1f)
+    if (clamped <= 0.001f || clamped >= 0.999f) return 0f
+    return (clamped * 10f).coerceAtMost(1f)
+}

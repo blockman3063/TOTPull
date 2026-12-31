@@ -193,6 +193,48 @@ class ImportSheetNavTest {
         assertTrue(shouldOpenStandaloneTransfer(true, request))
     }
 
+    @Test
+    fun displayHeightInterpolatesBetweenRouteAndFromAppWithoutSnapping() {
+        val level2 = 1680f
+        val route = 450f
+
+        // Pop from shorter 3rd-level route back to taller From app
+        assertEquals(route, resolveImportDisplayHeightPx(route, level2, true, 1f), 0.01f)
+        assertEquals(1065f, resolveImportDisplayHeightPx(route, level2, true, 0.5f), 0.01f)
+        assertEquals(level2, resolveImportDisplayHeightPx(route, level2, true, 0f), 0.01f)
+
+        // First push of unmeasured route falls back cleanly to under page height
+        assertEquals(level2, resolveImportDisplayHeightPx(0f, level2, true, 0f), 0.01f)
+        assertEquals(level2, resolveImportDisplayHeightPx(0f, level2, true, 0.2f), 0.01f)
+
+        // Out-of-range spring progress is clamped
+        assertEquals(level2, resolveImportDisplayHeightPx(route, level2, true, -0.1f), 0.01f)
+        assertEquals(route, resolveImportDisplayHeightPx(route, level2, true, 1.1f), 0.01f)
+
+        // Resting on route uses route height directly
+        assertEquals(route, resolveImportDisplayHeightPx(route, 0f, false, 1f), 0.01f)
+        assertEquals(level2, resolveImportDisplayHeightPx(0f, level2, false, 1f), 0.01f)
+    }
+
+    @Test
+    fun cardContainerFillsHeightWheneverContainerHasExplicitHeight() {
+        assertTrue(shouldFillImportCardContainer(measuringTransfer = false, wrapTransfer = false, displayHeightPx = 450f))
+        assertFalse(shouldFillImportCardContainer(measuringTransfer = true, wrapTransfer = false, displayHeightPx = 450f))
+        assertFalse(shouldFillImportCardContainer(measuringTransfer = false, wrapTransfer = true, displayHeightPx = 450f))
+        assertFalse(shouldFillImportCardContainer(measuringTransfer = false, wrapTransfer = false, displayHeightPx = 0f))
+    }
+
+    @Test
+    fun edgeShadowFadesOutAtTransitionEndpoints() {
+        assertEquals(0f, importCardShadowAlpha(0f), 0.0001f)
+        assertEquals(0f, importCardShadowAlpha(0.001f), 0.0001f)
+        assertEquals(0.5f, importCardShadowAlpha(0.05f), 0.0001f)
+        assertEquals(1f, importCardShadowAlpha(0.5f), 0.0001f)
+        assertEquals(1f, importCardShadowAlpha(0.95f), 0.0001f)
+        assertEquals(0f, importCardShadowAlpha(0.999f), 0.0001f)
+        assertEquals(0f, importCardShadowAlpha(1f), 0.0001f)
+    }
+
     private fun importRequest(): TransferSheetRequest {
         return TransferSheetRequest(
             "Import",
