@@ -78,6 +78,7 @@ import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.TotpStore
 import io.blockman.totpull.TrashStore
 import io.blockman.totpull.icons.IconPackManager
+import io.blockman.totpull.icons.PackIconItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -201,7 +202,12 @@ fun EditEntryScreen(
     var showIconPicker by remember { mutableStateOf(false) }
     var iconPickerBackProgress by remember { mutableFloatStateOf(0f) }
     val packVersion = UiBridge.iconPackVersion.intValue
-    val packIcons = remember(packVersion) { IconPackManager.listAllPackIcons(context) }
+    var packIcons by remember { mutableStateOf<List<PackIconItem>>(emptyList()) }
+    LaunchedEffect(packVersion) {
+        packIcons = withContext(Dispatchers.IO) {
+            IconPackManager.listAllPackIcons(context)
+        }
+    }
     val iconPackInstalled = packIcons.isNotEmpty()
     val backProgress = remember { Animatable(0f) }
     val onFinishedState = rememberUpdatedState(onFinished)

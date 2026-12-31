@@ -1,5 +1,10 @@
 package io.blockman.totpull.icons
 
+import io.blockman.totpull.ui.extractIconPickerPackOptions
+import io.blockman.totpull.ui.filterIconPickerItems
+import io.blockman.totpull.ui.formatIconDisplayLabel
+import io.blockman.totpull.ui.isIconSelectionMatch
+import io.blockman.totpull.ui.resolveActiveIconPickerPackId
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -354,6 +359,58 @@ class IconPackRegistryTest {
                 listOf("aegis-icons" to 500, "delta-aegis-icons" to 450, "aegis-simple-icons" to 300)
             )
         )
+    }
+
+    @Test
+    fun iconPickerHelpersExtractPacksFilterAndMatchQualifiedOrLegacyKeys() {
+        val items = listOf(
+            PackIconItem(
+                packId = "aegis-icons",
+                packName = "aegis-icons",
+                entry = AegisIconPack.IconEntry("SVG/github.svg", "GitHub", "Dev", listOf("GitHub"))
+            ),
+            PackIconItem(
+                packId = "delta-aegis-icons",
+                packName = "Delta Icons",
+                entry = AegisIconPack.IconEntry("SVG/github.svg", "GitHub", "Dev", listOf("GitHub"))
+            ),
+            PackIconItem(
+                packId = "delta-aegis-icons",
+                packName = "Delta Icons",
+                entry = AegisIconPack.IconEntry("SVG/gitlab.svg", "GitLab", "Dev", listOf("GitLab"))
+            )
+        )
+
+        val options = extractIconPickerPackOptions(items)
+        assertEquals(2, options.size)
+        assertEquals("aegis-icons", options[0].packId)
+        assertEquals(1, options[0].count)
+        assertEquals("delta-aegis-icons", options[1].packId)
+        assertEquals("Delta Icons", options[1].packName)
+        assertEquals(2, options[1].count)
+
+        assertEquals("delta-aegis-icons", resolveActiveIconPickerPackId(options, "delta-aegis-icons"))
+        assertNull(resolveActiveIconPickerPackId(options, "removed-pack"))
+        assertNull(resolveActiveIconPickerPackId(options.take(1), "aegis-icons"))
+
+        assertEquals(3, filterIconPickerItems(items, null, "").size)
+        assertEquals(
+            listOf("delta-aegis-icons::SVG/github.svg"),
+            filterIconPickerItems(items, "delta-aegis-icons", "github").map { it.qualifiedKey }
+        )
+
+        assertTrue(isIconSelectionMatch("delta-aegis-icons::SVG/github.svg", items[1]))
+        assertTrue(!isIconSelectionMatch("delta-aegis-icons::SVG/github.svg", items[0]))
+        assertTrue(isIconSelectionMatch("SVG/github.svg", items[0]))
+        assertTrue(isIconSelectionMatch("SVG/github.svg", items[1]))
+        assertTrue(!isIconSelectionMatch("", items[0]))
+
+        assertEquals("GitHub", formatIconDisplayLabel("GitHub", "SVG/github.svg"))
+        assertEquals("GitHub", formatIconDisplayLabel("", "icons/1_Primary/GitHub.svg"))
+        assertEquals("GitHub bg.var", formatIconDisplayLabel("", "icons/2_Variations/GitHub bg.var.svg"))
+        assertEquals("1040.com", formatIconDisplayLabel("", "icons/1_Primary/1040.com.svg"))
+        assertEquals("Steam", formatIconDisplayLabel("icons/Steam.webp", "icons/Steam.webp"))
+        assertEquals("Proton", formatIconDisplayLabel("", "icons\\Proton.JPEG"))
     }
 
     private fun asset(name: String, url: String): JSONObject {
