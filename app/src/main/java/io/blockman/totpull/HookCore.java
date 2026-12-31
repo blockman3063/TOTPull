@@ -856,6 +856,50 @@ public final class HookCore {
         }
     }
 
+    /** User tapped "Cancel" inside the target-scope status overlay. */
+    static void cancelRoundFromOverlay(long roundId) {
+        long active = activeRoundId();
+        long id = roundId != 0L ? roundId : active;
+        if (id == 0L) {
+            stopStatusHeartbeat();
+            return;
+        }
+        markRoundDone(id, id, active);
+        stopStatusHeartbeat();
+        _lastSuccessRoundId = 0L;
+        _lastSuccessEntries = null;
+        _lastSuccessOtpauth = null;
+        _lastSuccessNote = null;
+        _lastSuccessPuuid = null;
+        Context context = _application != null ? _application : TargetStatusOverlay.currentActivity();
+        if (context == null) {
+            log("overlay cancel skipped broadcast: no context round=" + id);
+            return;
+        }
+        try {
+            refreshLocaleFromPrefs();
+            String msg = ModuleStrings.getOrFallback(
+                    context,
+                    "overlay_msg_cancelled",
+                    "已在目标应用中取消读取。",
+                    "Import cancelled in target app.");
+            Intent out = new Intent(ACTION_RESULT);
+            out.setPackage(SELF_PACKAGE);
+            out.putExtra("ok", false);
+            out.putExtra("waiting", false);
+            out.putExtra("cancelled", true);
+            out.putExtra("phase", "cancelled");
+            out.putExtra("error", msg);
+            out.putExtra("source_package", _package);
+            out.putExtra("source_label", _label);
+            attachRoundAuth(out, id);
+            context.sendBroadcast(out);
+            log("overlay cancelled round=" + id);
+        } catch (Throwable t) {
+            log("overlay cancel broadcast failed: " + t);
+        }
+    }
+
     /** User tapped "Retry" inside the target-scope status overlay. */
     static void retryProbeNow(Context context) {
         if (context == null) {

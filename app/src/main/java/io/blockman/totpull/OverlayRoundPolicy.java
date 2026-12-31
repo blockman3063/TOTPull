@@ -88,4 +88,76 @@ final class OverlayRoundPolicy {
                 && activityResumed
                 && foreground;
     }
+
+    /** True when cancelling from the overlay should notify TOTPull for {@code roundId}. */
+    static boolean shouldCancelRound(long roundId, long dismissedRoundId) {
+        return roundId != 0L && !isRoundDismissed(roundId, dismissedRoundId);
+    }
+
+    /** Preserve collapsed state only within the same active round; expand on a new round. */
+    static boolean shouldKeepCollapsed(long incomingRoundId, long currentRoundId, boolean collapsed) {
+        return incomingRoundId != 0L && incomingRoundId == currentRoundId && collapsed;
+    }
+
+    /** Preserve dragged coordinates only within the same active round; reset on a new round. */
+    static boolean shouldPreservePosition(
+            long incomingRoundId, long currentRoundId, boolean hasCustomPosition) {
+        return incomingRoundId != 0L && incomingRoundId == currentRoundId && hasCustomPosition;
+    }
+
+    /** True once pointer displacement exceeds {@code touchSlop} (avoids swallowing button taps). */
+    static boolean shouldStartDrag(float dx, float dy, float touchSlop) {
+        float slop = Math.max(0f, touchSlop);
+        return dx * dx + dy * dy > slop * slop;
+    }
+
+    /** Default horizontal start coordinate before the user drags the overlay. */
+    static int defaultX(boolean collapsed, int viewWidth, int screenWidth, int horizontalMargin) {
+        int safeMargin = Math.max(0, horizontalMargin);
+        if (!collapsed) {
+            return safeMargin;
+        }
+        int safeScreenW = Math.max(0, screenWidth);
+        int safeViewW = Math.max(0, viewWidth);
+        int centered = (safeScreenW - safeViewW) / 2;
+        return Math.max(safeMargin, centered);
+    }
+
+    /**
+     * Clamps overlay {@code (x, y)} inside visible screen bounds while respecting the top status
+     * bar inset, bottom navigation bar inset, and horizontal margin.
+     */
+    static int[] clampPosition(
+            int x,
+            int y,
+            int viewWidth,
+            int viewHeight,
+            int screenWidth,
+            int screenHeight,
+            int topInset,
+            int bottomInset,
+            int horizontalMargin) {
+        int safeMargin = Math.max(0, horizontalMargin);
+        int safeScreenW = Math.max(0, screenWidth);
+        int safeScreenH = Math.max(0, screenHeight);
+        int safeViewW = Math.max(0, viewWidth);
+        int safeViewH = Math.max(0, viewHeight);
+        int safeTop = Math.max(0, topInset);
+        int safeBottom = Math.max(0, bottomInset);
+
+        int minX = safeMargin;
+        int maxX = safeScreenW - safeViewW - safeMargin;
+        int clampedX;
+        if (maxX < minX) {
+            clampedX = Math.max(0, Math.min(safeMargin, safeScreenW - safeViewW));
+        } else {
+            clampedX = Math.max(minX, Math.min(x, maxX));
+        }
+
+        int minY = safeTop;
+        int maxY = Math.max(minY, safeScreenH - safeViewH - safeBottom);
+        int clampedY = Math.max(minY, Math.min(y, maxY));
+
+        return new int[]{clampedX, clampedY};
+    }
 }

@@ -149,4 +149,100 @@ class OverlayRoundPolicyTest {
             )
         )
     }
+
+    @Test
+    fun `cancel round notifies only for active non-dismissed round`() {
+        assertTrue(OverlayRoundPolicy.shouldCancelRound(round, 0L))
+        assertTrue(OverlayRoundPolicy.shouldCancelRound(round + 10L, round))
+        assertFalse(OverlayRoundPolicy.shouldCancelRound(0L, 0L))
+        assertFalse(OverlayRoundPolicy.shouldCancelRound(round, round))
+        assertFalse(OverlayRoundPolicy.shouldCancelRound(round - 1L, round))
+    }
+
+    @Test
+    fun `collapsed state and custom position persist within same round and reset on new round`() {
+        assertTrue(OverlayRoundPolicy.shouldKeepCollapsed(round, round, true))
+        assertFalse(OverlayRoundPolicy.shouldKeepCollapsed(round, round, false))
+        assertFalse(OverlayRoundPolicy.shouldKeepCollapsed(round + 1L, round, true))
+        assertFalse(OverlayRoundPolicy.shouldKeepCollapsed(0L, round, true))
+
+        assertTrue(OverlayRoundPolicy.shouldPreservePosition(round, round, true))
+        assertFalse(OverlayRoundPolicy.shouldPreservePosition(round, round, false))
+        assertFalse(OverlayRoundPolicy.shouldPreservePosition(round + 1L, round, true))
+        assertFalse(OverlayRoundPolicy.shouldPreservePosition(0L, round, true))
+    }
+
+    @Test
+    fun `drag detection respects touch slop so normal taps are not swallowed`() {
+        val slop = 24f
+        assertFalse(OverlayRoundPolicy.shouldStartDrag(0f, 0f, slop))
+        assertFalse(OverlayRoundPolicy.shouldStartDrag(10f, 10f, slop))
+        assertFalse(OverlayRoundPolicy.shouldStartDrag(24f, 0f, slop))
+        assertTrue(OverlayRoundPolicy.shouldStartDrag(25f, 0f, slop))
+        assertTrue(OverlayRoundPolicy.shouldStartDrag(0f, -25f, slop))
+        assertTrue(OverlayRoundPolicy.shouldStartDrag(18f, 18f, slop))
+        assertTrue(OverlayRoundPolicy.shouldStartDrag(1f, 0f, -5f))
+    }
+
+    @Test
+    fun `clampPosition keeps overlay within visible bounds respecting system insets`() {
+        val screenW = 1080
+        val screenH = 2400
+        val topInset = 110
+        val bottomInset = 126
+        val marginH = 42
+        val viewW = 420
+        val viewH = 160
+
+        // Inside bounds stays unchanged
+        val inside = OverlayRoundPolicy.clampPosition(
+            300, 800, viewW, viewH, screenW, screenH, topInset, bottomInset, marginH
+        )
+        assertEquals(300, inside[0])
+        assertEquals(800, inside[1])
+
+        // Far top-left clamps to horizontal margin and status bar inset
+        val topLeft = OverlayRoundPolicy.clampPosition(
+            -500, -200, viewW, viewH, screenW, screenH, topInset, bottomInset, marginH
+        )
+        assertEquals(marginH, topLeft[0])
+        assertEquals(topInset, topLeft[1])
+
+        // Far bottom-right clamps away from right margin and navigation bar inset
+        val bottomRight = OverlayRoundPolicy.clampPosition(
+            5000, 5000, viewW, viewH, screenW, screenH, topInset, bottomInset, marginH
+        )
+        assertEquals(screenW - viewW - marginH, bottomRight[0])
+        assertEquals(screenH - viewH - bottomInset, bottomRight[1])
+    }
+
+    @Test
+    fun `clampPosition handles full-width expanded card and oversized views gracefully`() {
+        val screenW = 1080
+        val screenH = 2400
+        val topInset = 96
+        val bottomInset = 48
+        val marginH = 42
+        val expandedW = screenW - marginH * 2
+        val expandedH = 380
+
+        val dragged = OverlayRoundPolicy.clampPosition(
+            -100, 1200, expandedW, expandedH, screenW, screenH, topInset, bottomInset, marginH
+        )
+        assertEquals(marginH, dragged[0])
+        assertEquals(1200, dragged[1])
+
+        val oversized = OverlayRoundPolicy.clampPosition(
+            50, 9999, 1200, 3000, screenW, screenH, topInset, bottomInset, marginH
+        )
+        assertEquals(0, oversized[0])
+        assertEquals(topInset, oversized[1])
+    }
+
+    @Test
+    fun `defaultX aligns expanded card to margin and centers collapsed pill`() {
+        assertEquals(42, OverlayRoundPolicy.defaultX(false, 996, 1080, 42))
+        assertEquals(330, OverlayRoundPolicy.defaultX(true, 420, 1080, 42))
+        assertEquals(42, OverlayRoundPolicy.defaultX(true, 1050, 1080, 42))
+    }
 }
