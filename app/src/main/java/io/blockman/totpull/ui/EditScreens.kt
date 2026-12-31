@@ -201,7 +201,8 @@ fun EditEntryScreen(
     var showIconPicker by remember { mutableStateOf(false) }
     var iconPickerBackProgress by remember { mutableFloatStateOf(0f) }
     val packVersion = UiBridge.iconPackVersion.intValue
-    val iconPackInstalled = remember(packVersion) { IconPackManager.meta(context) != null }
+    val packIcons = remember(packVersion) { IconPackManager.listAllPackIcons(context) }
+    val iconPackInstalled = packIcons.isNotEmpty()
     val backProgress = remember { Animatable(0f) }
     val onFinishedState = rememberUpdatedState(onFinished)
 
@@ -758,6 +759,7 @@ fun EditEntryScreen(
     IconPickerSheet(
         visible = showIconPicker,
         currentIconKey = form.iconKey,
+        icons = packIcons,
         issuer = form.issuer.ifBlank { form.name },
         labels = IconPickerLabels(
             title = stringResource(R.string.icon_picker_title),
