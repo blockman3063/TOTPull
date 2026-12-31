@@ -172,7 +172,69 @@ class TotpullBackupTest {
         assertEquals(1, decoded.entries.size)
         assertEntryEquals(entry, decoded.entries[0], expectedSecret = "JBSWY3DPEHPK3PXP")
         assertEquals("none", decoded.layout.groupMode)
+        assertEquals("custom", decoded.layout.sortMode)
+        assertFalse(decoded.layout.sortDescending)
+        assertTrue(decoded.layout.collapsedSections.isEmpty())
         assertNull(decoded.prefs)
+    }
+
+    @Test
+    fun fullLayoutStateRoundTripsLosslesslyThroughPlainAndEncrypted() {
+        val layout = TotpullBackup.LayoutState().apply {
+            groupMode = "folder"
+            sortMode = "usage"
+            sortDescending = true
+            collapsedSections.add("s:com.valvesoftware.android.steam.community")
+            collapsedSections.add("f:Work & Finance")
+            collapsedSections.add("f:工作")
+        }
+        val prefs = TotpullBackup.PrefsState().apply {
+            themeMode = "dark"
+            dynamicColor = false
+            amoledDark = true
+            hideCodes = true
+            nextCodePreview = false
+            secureScreen = true
+            hapticFeedback = false
+        }
+        val entry = minimalEntry()
+        val password = "Correct-Horse-Battery-99!".toCharArray()
+
+        val plainJson = TotpullBackup.encodePlain(listOf(entry), layout, prefs, "1.0")
+        val plainDecoded = TotpullBackup.decodePlain(plainJson)
+        assertEquals("folder", plainDecoded.layout.groupMode)
+        assertEquals("usage", plainDecoded.layout.sortMode)
+        assertTrue(plainDecoded.layout.sortDescending)
+        assertEquals(
+            listOf(
+                "s:com.valvesoftware.android.steam.community",
+                "f:Work & Finance",
+                "f:工作",
+            ),
+            plainDecoded.layout.collapsedSections,
+        )
+
+        val encrypted = TotpullBackup.encodeEncrypted(listOf(entry), layout, prefs, "1.0", password)
+        val encryptedDecoded = TotpullBackup.decodeEncrypted(encrypted, password)
+        assertEquals("folder", encryptedDecoded.layout.groupMode)
+        assertEquals("usage", encryptedDecoded.layout.sortMode)
+        assertTrue(encryptedDecoded.layout.sortDescending)
+        assertEquals(
+            listOf(
+                "s:com.valvesoftware.android.steam.community",
+                "f:Work & Finance",
+                "f:工作",
+            ),
+            encryptedDecoded.layout.collapsedSections,
+        )
+        assertNotNull(encryptedDecoded.prefs)
+        assertEquals("dark", encryptedDecoded.prefs.themeMode)
+        assertFalse(encryptedDecoded.prefs.dynamicColor)
+        assertTrue(encryptedDecoded.prefs.amoledDark)
+        assertTrue(encryptedDecoded.prefs.hideCodes)
+        assertFalse(encryptedDecoded.prefs.nextCodePreview)
+        assertTrue(encryptedDecoded.prefs.secureScreen)
+        assertFalse(encryptedDecoded.prefs.hapticFeedback)
     }
 
     @Test
@@ -184,11 +246,13 @@ class TotpullBackupTest {
             "1.0",
             "right-password".toCharArray()
         )
-        try {
-            TotpullBackup.decodeEncrypted(encrypted, "wrong-password".toCharArray())
-            fail("Expected TotpullException for wrong password")
-        } catch (e: TotpullBackup.TotpullException) {
-            assertEquals(TotpullBackup.Reason.WRONG_PASSWORD, e.reason)
+        listOf("wrong-password", "right-passwor", "", "Right-Password").forEach { candidate ->
+            try {
+                TotpullBackup.decodeEncrypted(encrypted, candidate.toCharArray())
+                fail("Expected TotpullException for wrong password: $candidate")
+            } catch (e: TotpullBackup.TotpullException) {
+                assertEquals(TotpullBackup.Reason.WRONG_PASSWORD, e.reason)
+            }
         }
     }
 
