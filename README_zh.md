@@ -10,7 +10,7 @@ TOTPull 是一个离线 Android 二次验证（2FA）保险库，可从其他应
 - **广泛的导入与导出**：支持从文件、应用内相机扫码、剪贴板、分享文本与迁移链接导入，兼容 Aegis、2FAS、Stratum、Bitwarden、FreeOTP / FreeOTP+、andOTP、Proton Authenticator、Ente Auth、KeePass、Steam `.maFile` 及通用 CSV/TSV；支持导出为加密或明文备份（含 `.2fas`）、`otpauth://` 文本或 Google 验证器二维码批次。
 - **加密备份与本地自动备份**：写出无损的加密 `.totpull`（或明文 `.totpull.json`）备份，完整保留条目、分组、排序与偏好设置；支持定时本地自动备份、保留份数管理与一键还原点恢复。
 - **应用锁、回收站与保险库体检**：支持 PIN 码与可选强生物识别解锁、可配自动锁定、禁止截屏、剪贴板定时清除、在锁屏与隐藏模式下屏蔽桌面小组件和快捷磁贴的明文显示，以及加密的 30 天回收站与离线保险库体检。
-- **可选多包 Aegis 图标系统**：默认使用简洁的字母徽章，也可同时安装多个可调优先级的图标包——按需从 4 个精选 Aegis 社区源（`aegis-icons`、`delta-aegis-icons`、`aegis-simple-icons`、`aegis-simple-icons-outlined`）手动下载并检查更新，或导入本地 ZIP 压缩包——同时支持按优先级自动匹配发行方或逐条自定义选择图标。
+- **可选多包 Aegis 图标系统**：默认使用简洁的字母徽章，也可同时安装多个可调优先级的图标包——按需从 4 个精选 Aegis 社区源（`aegis-icons`、`delta-aegis-icons`、`aegis-simple-icons`、`aegis-simple-icons-outlined`）手动下载、支持打开管理页时的前台会话缓存预检与手动检查更新，或导入本地 ZIP 压缩包——同时支持按优先级自动匹配发行方、后台图标预加载与逐条自定义选择图标。
 
 ## 支持的应用与兼容性
 
