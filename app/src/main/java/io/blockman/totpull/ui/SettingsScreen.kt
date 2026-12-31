@@ -74,6 +74,8 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -129,6 +131,10 @@ enum class SettingsL2Page {
     PRIVACY,
     XPOSED,
     DATA
+}
+
+private enum class AppearanceL3Page {
+    ICON_PACKS
 }
 
 private const val SETTINGS_PUSH_STIFFNESS = 438.65f
@@ -257,6 +263,13 @@ fun SettingsScreen(
     var navJob by remember { mutableStateOf<Job?>(null) }
     var backCommitInFlight by remember { mutableStateOf(false) }
     val appearanceScroll = rememberScrollState()
+    var appearanceL3Active by remember { mutableStateOf<AppearanceL3Page?>(null) }
+    var appearanceL3Displayed by remember { mutableStateOf<AppearanceL3Page?>(null) }
+    var appearanceL3Progress by remember { mutableFloatStateOf(0f) }
+    var appearanceL3NavJob by remember { mutableStateOf<Job?>(null) }
+    var appearanceL3BackCommit by remember { mutableStateOf(false) }
+    val iconPackState = rememberIconPackManagerState()
+    val rootOverlayCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val privacyScroll = rememberScrollState()
     val xposedScroll = rememberScrollState()
     val dataScroll = rememberScrollState()
@@ -296,11 +309,20 @@ fun SettingsScreen(
         progress = to
     }
 
+    fun settleAppearanceL3Closed() {
+        appearanceL3Active = null
+        appearanceL3Displayed = null
+        appearanceL3Progress = 0f
+        appearanceL3BackCommit = false
+        iconPackState.resetOverlays()
+    }
+
     fun settleClosed() {
         activeSubPage = null
         displayedSubPage = null
         progress = 0f
         backCommitInFlight = false
+        settleAppearanceL3Closed()
         UiBridge.settingsSubPage.value = null
     }
 
@@ -316,8 +338,61 @@ fun SettingsScreen(
         }
     }
 
+    suspend fun animateAppearanceL3Progress(to: Float, initialVelocity: Float) {
+        val from = appearanceL3Progress
+        if (abs(from - to) < 0.0005f) {
+            appearanceL3Progress = to
+            return
+        }
+        val motion = AnalyticalSpring(
+            stiffness = SETTINGS_PUSH_STIFFNESS,
+            dampingRatio = 1f,
+            from = from,
+            to = to,
+            initialVelocity = initialVelocity
+        )
+        var lastNanos = 0L
+        var elapsed = 0f
+        while (!motion.isDone(elapsed) && elapsed < 1.2f) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    elapsed += (now - lastNanos) / 1_000_000_000f
+                }
+                lastNanos = now
+                appearanceL3Progress = motion.x(elapsed)
+            }
+        }
+        appearanceL3Progress = to
+    }
+
+    fun openAppearanceL3(page: AppearanceL3Page) {
+        if (displayedSubPage != SettingsL2Page.APPEARANCE) return
+        if (appearanceL3Active == page && appearanceL3Progress >= 0.999f) return
+        appearanceL3NavJob?.cancel()
+        appearanceL3Active = page
+        appearanceL3Displayed = page
+        appearanceL3Progress = 0f
+        appearanceL3NavJob = scope.launch {
+            animateAppearanceL3Progress(1f, SETTINGS_PUSH_SPEED)
+        }
+    }
+
+    fun popAppearanceL3() {
+        if (appearanceL3Displayed == null) return
+        appearanceL3NavJob?.cancel()
+        appearanceL3NavJob = scope.launch {
+            val from = appearanceL3Progress
+            animateAppearanceL3Progress(0f, -SETTINGS_PUSH_SPEED * from)
+            settleAppearanceL3Closed()
+        }
+    }
+
     fun popSubPage() {
         if (displayedSubPage == null) return
+        if (appearanceL3Displayed != null) {
+            popAppearanceL3()
+            return
+        }
         navJob?.cancel()
         navJob = scope.launch {
             val from = progress
@@ -340,6 +415,7 @@ fun SettingsScreen(
             confirmEmptyTrash = false
             healthSheet = false
             healthSheetBackProgress = 0f
+            iconPackState.resetOverlays()
         }
     }
 
@@ -408,7 +484,49 @@ fun SettingsScreen(
 
     PredictiveBackHandler(
         enabled = tabActive &&
+            displayedSubPage == SettingsL2Page.APPEARANCE &&
+            appearanceL3Displayed != null &&
+            !overlayBlockingBack &&
+            localConfirm == null &&
+            autoBackupSheet == null &&
+            !confirmClearPassphrase &&
+            pendingDeleteSnapshot == null &&
+            !trashSheet &&
+            !healthSheet &&
+            !confirmEmptyTrash &&
+            !iconPackState.blockingBack &&
+            !appearanceL3BackCommit
+    ) { progressFlow ->
+        appearanceL3NavJob?.cancel()
+        var committed = false
+        try {
+            progressFlow.collect { event ->
+                appearanceL3Progress = (1f - event.progress).coerceIn(0f, 1f)
+            }
+            committed = true
+            appearanceL3BackCommit = true
+            appearanceL3NavJob = scope.launch {
+                try {
+                    val from = appearanceL3Progress
+                    animateAppearanceL3Progress(0f, -SETTINGS_PUSH_SPEED * from)
+                    settleAppearanceL3Closed()
+                } finally {
+                    appearanceL3BackCommit = false
+                }
+            }
+        } catch (_: CancellationException) {
+            if (!committed) {
+                withContext(NonCancellable) {
+                    animateAppearanceL3Progress(1f, 0f)
+                }
+            }
+        }
+    }
+
+    PredictiveBackHandler(
+        enabled = tabActive &&
             displayedSubPage != null &&
+            appearanceL3Displayed == null &&
             !overlayBlockingBack &&
             localConfirm == null &&
             autoBackupSheet == null &&
@@ -499,7 +617,15 @@ fun SettingsScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(colors.page)) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(colors.page)
+            .onGloballyPositioned { coords ->
+                rootOverlayCoords[0] = coords
+                iconPackState.refreshMenuAnchor(coords)
+            }
+    ) {
         val covered = progress.coerceIn(0f, 1f)
         Column(
             modifier = Modifier
@@ -643,12 +769,22 @@ fun SettingsScreen(
                 SettingsL2Page.XPOSED -> stringResource(R.string.row_lsposed)
                 SettingsL2Page.DATA -> stringResource(R.string.settings_data_backup)
             }
+            val l3Covered = if (page == SettingsL2Page.APPEARANCE && appearanceL3Displayed != null) {
+                appearanceL3Progress.coerceIn(0f, 1f)
+            } else {
+                0f
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(1f)
                     .graphicsLayer {
-                        translationX = dir * size.width * (1f - covered)
+                        translationX = dir * size.width * (1f - covered) -
+                            dir * SETTINGS_COVERED_SLIDE * size.width * l3Covered
+                        val scale = 1f - 0.04f * l3Covered
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin.Center
                     }
                     .background(colors.page)
             ) {
@@ -667,7 +803,10 @@ fun SettingsScreen(
                             themeMode = themeMode,
                             dynamicColor = dynamicColor,
                             amoledDark = amoledDark,
-                            langLabel = langLabel
+                            langLabel = langLabel,
+                            onOpenIconPacks = {
+                                openAppearanceL3(AppearanceL3Page.ICON_PACKS)
+                            }
                         )
                         SettingsL2Page.PRIVACY -> PrivacyL2(
                             secureScreen = secureScreen,
@@ -761,6 +900,47 @@ fun SettingsScreen(
                     Spacer(Modifier.navigationBarsPadding())
                 }
             }
+
+            if (page == SettingsL2Page.APPEARANCE &&
+                appearanceL3Displayed == AppearanceL3Page.ICON_PACKS
+            ) {
+                if (l3Covered > 0.002f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(1.4f)
+                            .background(Color.Black.copy(alpha = 0.10f * l3Covered))
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(1.5f)
+                        .graphicsLayer {
+                            translationX = dir * size.width * (1f - l3Covered)
+                        }
+                        .background(colors.page)
+                ) {
+                    SettingsL2Header(
+                        title = stringResource(R.string.icon_pack_page_title),
+                        onBack = { popAppearanceL3() }
+                    )
+                    IconPackManagerPage(
+                        state = iconPackState,
+                        overlayCoordsProvider = { rootOverlayCoords[0] },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        if (displayedSubPage == SettingsL2Page.APPEARANCE &&
+            appearanceL3Displayed == AppearanceL3Page.ICON_PACKS
+        ) {
+            IconPackManagerOverlays(
+                state = iconPackState,
+                enabled = tabActive && !overlayBlockingBack
+            )
         }
 
         if (displayedTrashSheet) {
@@ -1031,7 +1211,8 @@ private fun AppearanceL2(
     themeMode: String,
     dynamicColor: Boolean,
     amoledDark: Boolean,
-    langLabel: String
+    langLabel: String,
+    onOpenIconPacks: () -> Unit
 ) {
     FlSectionGroup {
         ThemeModeRow(
@@ -1072,7 +1253,7 @@ private fun AppearanceL2(
             title = stringResource(R.string.icon_pack_title),
             value = packValue,
             showChevron = true,
-            onClick = { UiBridge.requestIconPackSheet() }
+            onClick = onOpenIconPacks
         )
     }
 }
