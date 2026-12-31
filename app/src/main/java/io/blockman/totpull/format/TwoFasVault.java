@@ -8,6 +8,13 @@ import java.security.SecureRandom;
 import java.security.spec.KeySpec;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import io.blockman.totpull.TotpEntry;
+import io.blockman.totpull.TotpGenerator;
 
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
@@ -42,8 +49,54 @@ public final class TwoFasVault {
     private static final int ITERATIONS = 10_000;
     private static final int KEY_BITS = 256;
     private static final int TAG_BITS = 128;
+    private static final int EXPORT_VERSION_CODE = 1;
+    private static final String EXPORT_VERSION_NAME = "1.0";
 
     private TwoFasVault() {
+    }
+
+    /** Schema v4 plaintext {@code .2fas} JSON with a populated {@code services} array. */
+    public static String exportPlain(List<TotpEntry> entries) throws TwoFasException {
+        try {
+            BuiltBackup built = buildServicesAndGroups(entries);
+            JSONObject root = new JSONObject();
+            putSchemaMetadata(root);
+            root.put("groups", built.groups);
+            root.put("services", built.services);
+            return root.toString();
+        } catch (Exception e) {
+            throw new TwoFasException(Reason.BAD_FORMAT, "failed to build plaintext 2FAS export", e);
+        }
+    }
+
+    /** Password-encrypted schema v4 {@code .2fas} using {@link #encrypt}. */
+    public static String exportEncrypted(List<TotpEntry> entries, char[] password)
+            throws TwoFasException {
+        byte[] servicesBytes = null;
+        byte[] groupsBytes = null;
+        try {
+            BuiltBackup built = buildServicesAndGroups(entries);
+            String servicesJson = built.services.toString();
+            String groupsJson = built.groups.length() > 0 ? built.groups.toString() : null;
+            servicesBytes = servicesJson.getBytes(StandardCharsets.UTF_8);
+            if (groupsJson != null) {
+                groupsBytes = groupsJson.getBytes(StandardCharsets.UTF_8);
+            }
+            JSONObject root = new JSONObject(encrypt(servicesJson, groupsJson, password));
+            putSchemaMetadata(root);
+            return root.toString();
+        } catch (TwoFasException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TwoFasException(Reason.BAD_FORMAT, "failed to build encrypted 2FAS export", e);
+        } finally {
+            if (servicesBytes != null) {
+                Arrays.fill(servicesBytes, (byte) 0);
+            }
+            if (groupsBytes != null) {
+                Arrays.fill(groupsBytes, (byte) 0);
+            }
+        }
     }
 
     public static boolean isEncrypted(String text) {
@@ -170,5 +223,84 @@ public final class TwoFasVault {
 
     private static String encode(byte[] data) {
         return Base64.getEncoder().encodeToString(data);
+    }
+
+    private static void putSchemaMetadata(JSONObject root) throws Exception {
+        root.put("schemaVersion", 4);
+        root.put("appVersionCode", EXPORT_VERSION_CODE);
+        root.put("appVersionName", EXPORT_VERSION_NAME);
+        root.put("appOrigin", "android");
+    }
+
+    private static final class BuiltBackup {
+        final JSONArray services;
+        final JSONArray groups;
+
+        BuiltBackup(JSONArray services, JSONArray groups) {
+            this.services = services;
+            this.groups = groups;
+        }
+    }
+
+    private static BuiltBackup buildServicesAndGroups(List<TotpEntry> entries) throws Exception {
+        Map<String, String> groupIds = new LinkedHashMap<>();
+        for (TotpEntry entry : entries) {
+            if (entry == null || !entry.isSupported()) {
+                continue;
+            }
+            String group = entry.group == null ? "" : entry.group;
+            if (!group.isEmpty() && !groupIds.containsKey(group)) {
+                groupIds.put(group, UUID.nameUUIDFromBytes(
+                        ("2fas-group:" + group).getBytes(StandardCharsets.UTF_8)).toString());
+            }
+        }
+
+        JSONArray groups = new JSONArray();
+        for (Map.Entry<String, String> row : groupIds.entrySet()) {
+            groups.put(new JSONObject()
+                    .put("id", row.getValue())
+                    .put("name", row.getKey())
+                    .put("isExpanded", true));
+        }
+
+        JSONArray services = new JSONArray();
+        for (TotpEntry entry : entries) {
+            if (entry == null || !entry.isSupported()) {
+                continue;
+            }
+            JSONObject otp = new JSONObject();
+            otp.put("account", entry.name == null ? "" : entry.name);
+            otp.put("issuer", entry.issuer == null ? "" : entry.issuer);
+            otp.put("digits", entry.digits);
+            otp.put("period", entry.period);
+            otp.put("algorithm", entry.getAlgorithmForMac());
+            otp.put("tokenType", tokenType(entry));
+            otp.put("source", "Link");
+            if (entry.isHotp()) {
+                otp.put("counter", entry.counter);
+            }
+
+            JSONObject service = new JSONObject();
+            service.put("name", entry.displayName());
+            service.put("secret", TotpGenerator.canonicalSecret(entry.secret));
+            service.put("otp", otp);
+
+            String group = entry.group == null ? "" : entry.group;
+            if (!group.isEmpty()) {
+                service.put("groupId", groupIds.get(group));
+            }
+            services.put(service);
+        }
+        return new BuiltBackup(services, groups);
+    }
+
+    private static String tokenType(TotpEntry entry) {
+        if (entry.isSteam()) {
+            return "STEAM";
+        }
+        if (entry.isHotp()) {
+            return "HOTP";
+        }
+        return "TOTP";
     }
 }
