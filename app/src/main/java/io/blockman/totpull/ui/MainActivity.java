@@ -330,6 +330,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     public void onGroupEdit(String packageName) {
         Intent intent = new Intent(this, EditGroupActivity.class);
         intent.putExtra(EditGroupActivity.EXTRA_PACKAGE, packageName == null ? "" : packageName);
+        AppLockManager.INSTANCE.suppressNextBackgroundLock();
         startActivityForResult(intent, REQ_EDIT_GROUP);
     }
 
@@ -1191,6 +1192,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        AppLockManager.INSTANCE.suppressNextBackgroundLock();
         startActivityForResult(intent, REQ_OPEN_TREE);
     }
 
@@ -2135,6 +2137,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                         create.addCategory(Intent.CATEGORY_OPENABLE);
                         create.setType(mime);
                         create.putExtra(Intent.EXTRA_TITLE, filename);
+                        AppLockManager.INSTANCE.suppressNextBackgroundLock();
                         startActivityForResult(create, REQ_SAVE_FILE);
                     } else {
                         shareExport(mime, subject, body);
@@ -3466,6 +3469,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             android.util.Log.w("TOTPull", "no launch intent for " + target.packageName);
             return;
         }
+        AppLockManager.INSTANCE.suppressNextBackgroundLock();
         android.content.ComponentName component = base.getComponent();
         if (component != null) {
             try {
@@ -3506,6 +3510,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private void scanQr() {
+        AppLockManager.INSTANCE.suppressNextBackgroundLock();
         startActivityForResult(new Intent(this, ScanActivity.class), REQ_SCAN);
     }
 
@@ -3513,6 +3518,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
+        AppLockManager.INSTANCE.suppressNextBackgroundLock();
         startActivityForResult(intent, REQ_OPEN_FILE);
     }
 
@@ -3951,6 +3957,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (entryId != null) {
             intent.putExtra(EditEntryActivity.EXTRA_ID, entryId);
         }
+        AppLockManager.INSTANCE.suppressNextBackgroundLock();
         startActivity(intent);
     }
 
