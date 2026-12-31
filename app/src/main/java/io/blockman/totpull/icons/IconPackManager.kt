@@ -15,6 +15,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import javax.net.ssl.HttpsURLConnection
 
@@ -31,15 +32,92 @@ data class DownloadProgress(
         get() = fraction?.let { (it * 100f).toInt().coerceIn(0, 100) }
 }
 
+enum class UpdateCheckState {
+    IDLE,
+    CHECKING,
+    UP_TO_DATE,
+    UPDATE_AVAILABLE,
+    NOT_INSTALLED,
+    ERROR
+}
+
+data class UpdateCheckResult(
+    val state: UpdateCheckState,
+    val localVersion: String = "",
+    val remoteVersion: String = "",
+    val localSha256: String = "",
+    val remoteSha256: String = "",
+    val downloadUrl: String = IconPackManager.OFFICIAL_PACK_URL,
+    val error: String = ""
+)
+
+/**
+ * Pure comparison of an installed pack against a remote release tag / SHA-256.
+ * SHA-256 wins when both sides have a hash; otherwise tags are compared after
+ * stripping a leading `v`/`V`, surrounding whitespace, and date separators.
+ */
+fun compareVersions(
+    installed: IconPackManager.PackMeta?,
+    remoteTag: String,
+    remoteSha256: String
+): UpdateCheckState {
+    if (installed == null) return UpdateCheckState.NOT_INSTALLED
+    val localHash = installed.sha256.trim()
+    val remoteHash = remoteSha256.trim()
+    if (localHash.isNotBlank() && remoteHash.isNotBlank()) {
+        return if (localHash.equals(remoteHash, ignoreCase = true)) {
+            UpdateCheckState.UP_TO_DATE
+        } else {
+            UpdateCheckState.UPDATE_AVAILABLE
+        }
+    }
+    val localTag = normalizePackVersion(installed.releaseTag.ifBlank { installed.version })
+    val remote = normalizePackVersion(remoteTag)
+    return if (localTag.isNotBlank() && localTag.equals(remote, ignoreCase = true)) {
+        UpdateCheckState.UP_TO_DATE
+    } else {
+        UpdateCheckState.UPDATE_AVAILABLE
+    }
+}
+
+internal fun normalizePackVersion(raw: String): String {
+    var value = raw.trim()
+    if (value.startsWith("v") || value.startsWith("V")) {
+        value = value.substring(1).trim()
+    }
+    return value
+        .replace("-", "")
+        .replace(".", "")
+        .replace("_", "")
+        .replace(" ", "")
+}
+
+internal fun stripSha256Digest(raw: String): String {
+    val trimmed = raw.trim()
+    val prefix = "sha256:"
+    val hex = if (trimmed.startsWith(prefix, ignoreCase = true)) {
+        trimmed.substring(prefix.length).trim()
+    } else {
+        trimmed
+    }
+    return if (hex.length == 64 && hex.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
+        hex.lowercase(Locale.ROOT)
+    } else {
+        ""
+    }
+}
+
 /**
  * Installed Aegis icon pack stored privately under [Context.getFilesDir]/icon_pack/.
  *
- * Network access happens only from [downloadOfficialPack], and only after the user
- * explicitly taps Download Aegis icon pack.
+ * Network access happens only from [downloadOfficialPack] and [checkOfficialPackUpdate],
+ * and only after the user explicitly taps Download or Check for updates.
  */
 object IconPackManager {
     const val OFFICIAL_PACK_URL =
         "https://github.com/aegis-icons/aegis-icons/releases/latest/download/aegis-icons.zip"
+    const val OFFICIAL_RELEASE_API =
+        "https://api.github.com/repos/aegis-icons/aegis-icons/releases/latest"
 
     private const val DIR_NAME = "icon_pack"
     private const val META_NAME = "meta.json"
@@ -48,18 +126,29 @@ object IconPackManager {
     private const val MAX_REDIRECTS = 5
     private const val PROGRESS_STEP_BYTES = 64L * 1024L
     private const val PROGRESS_STEP_MS = 80L
+    private const val MAX_JSON_BYTES = 512 * 1024
 
     data class PackMeta(
         val name: String,
         val version: String,
         val iconCount: Int,
-        val uuid: String
+        val uuid: String,
+        val sha256: String = "",
+        val releaseTag: String = ""
     )
 
     data class ImportResult(
         val ok: Boolean,
         val meta: PackMeta? = null,
-        val error: String? = null
+        val error: String? = null,
+        val alreadyUpToDate: Boolean = false,
+        val updatedFromVersion: String = ""
+    )
+
+    private data class OfficialRelease(
+        val tag: String,
+        val sha256: String,
+        val downloadUrl: String
     )
 
     private val cache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
@@ -85,7 +174,9 @@ object IconPackManager {
                     name = obj.optString("name").ifBlank { "Icon pack" },
                     version = obj.optString("version").ifBlank { "0" },
                     iconCount = obj.optInt("iconCount"),
-                    uuid = obj.optString("uuid")
+                    uuid = obj.optString("uuid"),
+                    sha256 = obj.optString("sha256"),
+                    releaseTag = obj.optString("releaseTag")
                 )
             } else {
                 val parsed = AegisIconPack.parsePackJson(packJson.readText(Charsets.UTF_8))
@@ -118,13 +209,18 @@ object IconPackManager {
         }
     }
 
-    fun importFromStream(context: Context, input: InputStream): ImportResult {
+    fun importFromStream(
+        context: Context,
+        input: InputStream,
+        releaseTag: String = ""
+    ): ImportResult {
         val staging = File(context.cacheDir, "icon_pack_staging")
         val zipFile = File(context.cacheDir, "icon_pack_import.zip")
         return try {
             deleteRecursively(staging)
             zipFile.delete()
             copyBounded(input, zipFile, AegisIconPack.MAX_PACK_BYTES)
+            val sha256 = sha256Hex(zipFile)
             staging.mkdirs()
             val parsed = FileInputStream(zipFile).use { zipIn ->
                 AegisIconPack.extractZip(zipIn, staging, zipFile.length())
@@ -135,7 +231,14 @@ object IconPackManager {
                 copyDirectory(staging, dest)
                 deleteRecursively(staging)
             }
-            val meta = PackMeta(parsed.name, parsed.version, parsed.iconCount, parsed.uuid)
+            val meta = PackMeta(
+                name = parsed.name,
+                version = parsed.version,
+                iconCount = parsed.iconCount,
+                uuid = parsed.uuid,
+                sha256 = sha256,
+                releaseTag = releaseTag.trim()
+            )
             writeMeta(dest, meta)
             cachedPack = parsed
             cache.evictAll()
@@ -150,6 +253,33 @@ object IconPackManager {
     }
 
     /**
+     * User-triggered HTTPS query of the official aegis-icons latest release.
+     * Must never be called automatically or from a background job.
+     */
+    fun checkOfficialPackUpdate(context: Context): UpdateCheckResult {
+        val installed = meta(context)
+        return try {
+            val release = fetchLatestRelease()
+            val state = compareVersions(installed, release.tag, release.sha256)
+            UpdateCheckResult(
+                state = state,
+                localVersion = installed?.releaseTag?.ifBlank { installed.version } ?: "",
+                remoteVersion = release.tag,
+                localSha256 = installed?.sha256 ?: "",
+                remoteSha256 = release.sha256,
+                downloadUrl = release.downloadUrl
+            )
+        } catch (t: Throwable) {
+            UpdateCheckResult(
+                state = UpdateCheckState.ERROR,
+                localVersion = installed?.releaseTag?.ifBlank { installed.version } ?: "",
+                localSha256 = installed?.sha256 ?: "",
+                error = t.message ?: "Check failed"
+            )
+        }
+    }
+
+    /**
      * User-triggered HTTPS download of the official aegis-icons release ZIP.
      * Must never be called automatically or from a background job.
      */
@@ -160,16 +290,70 @@ object IconPackManager {
     /**
      * Same as [downloadOfficialPack] with download/extract progress callbacks.
      * [onProgress] is invoked on the calling thread.
+     *
+     * When a pack is already installed, the latest release metadata is checked first.
+     * An identical pack is left untouched. If the GitHub API is unavailable, the ZIP
+     * is downloaded and compared by SHA-256 and pack.json version.
      */
     fun downloadOfficialPack(
         context: Context,
         onProgress: (DownloadProgress) -> Unit
     ): ImportResult {
         val zipFile = File(context.cacheDir, "aegis-icons-download.zip")
+        val installed = meta(context)
+        var releaseTag = ""
+        var remoteSha256 = ""
+        var downloadUrl = OFFICIAL_PACK_URL
         return try {
+            if (installed != null) {
+                try {
+                    val release = fetchLatestRelease()
+                    releaseTag = release.tag
+                    remoteSha256 = release.sha256
+                    if (release.downloadUrl.isNotBlank()) {
+                        downloadUrl = release.downloadUrl
+                    }
+                    if (compareVersions(installed, release.tag, release.sha256) ==
+                        UpdateCheckState.UP_TO_DATE
+                    ) {
+                        return ImportResult(
+                            ok = true,
+                            meta = installed,
+                            alreadyUpToDate = true
+                        )
+                    }
+                } catch (_: Throwable) {
+                    // Rate-limited or offline API: fall through to a normal download.
+                }
+            } else {
+                try {
+                    val release = fetchLatestRelease()
+                    releaseTag = release.tag
+                    remoteSha256 = release.sha256
+                    if (release.downloadUrl.isNotBlank()) {
+                        downloadUrl = release.downloadUrl
+                    }
+                } catch (_: Throwable) {
+                    // Fresh install can still use the latest/download ZIP URL.
+                }
+            }
             zipFile.delete()
             onProgress(DownloadProgress(DownloadStage.DOWNLOADING, 0L, -1L))
-            downloadHttps(OFFICIAL_PACK_URL, zipFile, onProgress)
+            downloadHttps(downloadUrl, zipFile, onProgress)
+            val downloadedSha = sha256Hex(zipFile)
+            if (installed != null &&
+                installed.sha256.isNotBlank() &&
+                installed.sha256.equals(downloadedSha, ignoreCase = true)
+            ) {
+                return ImportResult(ok = true, meta = installed, alreadyUpToDate = true)
+            }
+            if (installed != null &&
+                remoteSha256.isNotBlank() &&
+                remoteSha256.equals(downloadedSha, ignoreCase = true) &&
+                compareVersions(installed, releaseTag, remoteSha256) == UpdateCheckState.UP_TO_DATE
+            ) {
+                return ImportResult(ok = true, meta = installed, alreadyUpToDate = true)
+            }
             onProgress(
                 DownloadProgress(
                     DownloadStage.EXTRACTING,
@@ -177,7 +361,28 @@ object IconPackManager {
                     zipFile.length()
                 )
             )
-            FileInputStream(zipFile).use { importFromStream(context, it) }
+            val imported = FileInputStream(zipFile).use {
+                importFromStream(context, it, releaseTag)
+            }
+            if (!imported.ok || imported.meta == null) {
+                imported
+            } else if (installed == null) {
+                imported
+            } else {
+                val after = compareVersions(
+                    installed,
+                    imported.meta.releaseTag.ifBlank { imported.meta.version },
+                    imported.meta.sha256
+                )
+                if (after == UpdateCheckState.UP_TO_DATE) {
+                    ImportResult(ok = true, meta = imported.meta, alreadyUpToDate = true)
+                } else {
+                    imported.copy(
+                        alreadyUpToDate = false,
+                        updatedFromVersion = installed.releaseTag.ifBlank { installed.version }
+                    )
+                }
+            }
         } catch (t: Throwable) {
             ImportResult(false, error = t.message ?: "Download failed")
         } finally {
@@ -215,6 +420,52 @@ object IconPackManager {
             meta.name + " · " + meta.iconCount
         }
         UiBridge.iconPackVersion.intValue++
+    }
+
+    internal fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { byte ->
+            String.format(Locale.ROOT, "%02x", byte)
+        }
+    }
+
+    private fun fetchLatestRelease(): OfficialRelease {
+        val body = getHttpsText(OFFICIAL_RELEASE_API)
+        val obj = JSONObject(body)
+        val tag = obj.optString("tag_name").trim()
+        if (tag.isEmpty()) {
+            throw AegisIconPack.PackException("Latest release is missing a tag")
+        }
+        val assets = obj.optJSONArray("assets")
+        var chosen: JSONObject? = null
+        var fallback: JSONObject? = null
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val name = asset.optString("name")
+                if (name.equals("aegis-icons.zip", ignoreCase = true)) {
+                    chosen = asset
+                    break
+                }
+                if (fallback == null && name.endsWith(".zip", ignoreCase = true)) {
+                    fallback = asset
+                }
+            }
+        }
+        val asset = chosen ?: fallback
+        val downloadUrl = asset?.optString("browser_download_url")
+            ?.ifBlank { OFFICIAL_PACK_URL }
+            ?: OFFICIAL_PACK_URL
+        val sha256 = stripSha256Digest(asset?.optString("digest").orEmpty())
+        return OfficialRelease(tag = tag, sha256 = sha256, downloadUrl = downloadUrl)
     }
 
     private fun loadedPack(context: Context): AegisIconPack.ParsedPack? {
@@ -276,7 +527,55 @@ object IconPackManager {
         obj.put("version", meta.version)
         obj.put("iconCount", meta.iconCount)
         obj.put("uuid", meta.uuid)
+        obj.put("sha256", meta.sha256)
+        obj.put("releaseTag", meta.releaseTag)
         File(dir, META_NAME).writeText(obj.toString(), Charsets.UTF_8)
+    }
+
+    private fun getHttpsText(startUrl: String): String {
+        var current = startUrl
+        var redirects = 0
+        while (true) {
+            val connection = openHttps(current, accept = "application/vnd.github+json,application/json")
+            try {
+                val code = connection.responseCode
+                if (code in 300..399) {
+                    val location = connection.getHeaderField("Location")
+                        ?: throw AegisIconPack.PackException("Release check redirect missing Location")
+                    redirects++
+                    if (redirects > MAX_REDIRECTS) {
+                        throw AegisIconPack.PackException("Too many release check redirects")
+                    }
+                    current = URL(URL(current), location).toString()
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw AegisIconPack.PackException("Release check failed (HTTP $code)")
+                }
+                val length = connection.contentLengthLong
+                if (length > MAX_JSON_BYTES) {
+                    throw AegisIconPack.PackException("Release metadata exceeds size limit")
+                }
+                val bytes = connection.inputStream.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_JSON_BYTES) {
+                            throw AegisIconPack.PackException("Release metadata exceeds size limit")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                    out.toByteArray()
+                }
+                return String(bytes, Charsets.UTF_8)
+            } finally {
+                connection.disconnect()
+            }
+        }
     }
 
     private fun downloadHttps(
@@ -287,23 +586,10 @@ object IconPackManager {
         var current = startUrl
         var redirects = 0
         while (true) {
-            val url = URL(current)
-            if (!url.protocol.equals("https", ignoreCase = true)) {
-                throw AegisIconPack.PackException("Icon pack download requires HTTPS")
-            }
-            val connection = (url.openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                requestMethod = "GET"
-                setRequestProperty("Accept", "application/zip,application/octet-stream,*/*")
-                setRequestProperty("User-Agent", "TOTPull-icon-pack")
-            }
-            if (connection is HttpsURLConnection) {
-                // Keep the platform default hostname verifier and trust managers.
-                connection.hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
-                connection.sslSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory()
-            }
+            val connection = openHttps(
+                current,
+                accept = "application/zip,application/octet-stream,*/*"
+            )
             try {
                 val code = connection.responseCode
                 if (code in 300..399) {
@@ -313,7 +599,7 @@ object IconPackManager {
                     if (redirects > MAX_REDIRECTS) {
                         throw AegisIconPack.PackException("Too many download redirects")
                     }
-                    current = URL(url, location).toString()
+                    current = URL(URL(current), location).toString()
                     continue
                 }
                 if (code !in 200..299) {
@@ -337,6 +623,26 @@ object IconPackManager {
                 connection.disconnect()
             }
         }
+    }
+
+    private fun openHttps(current: String, accept: String): HttpURLConnection {
+        val url = URL(current)
+        if (!url.protocol.equals("https", ignoreCase = true)) {
+            throw AegisIconPack.PackException("Icon pack download requires HTTPS")
+        }
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            requestMethod = "GET"
+            setRequestProperty("Accept", accept)
+            setRequestProperty("User-Agent", "TOTPull-icon-pack")
+        }
+        if (connection is HttpsURLConnection) {
+            connection.hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+            connection.sslSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory()
+        }
+        return connection
     }
 
     private fun copyBounded(

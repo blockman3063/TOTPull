@@ -726,8 +726,21 @@
     <string name="icon_pack_import_failed">Could not import that ZIP as an Aegis icon pack.</string>
     <string name="icon_pack_installed">Icon pack installed</string>
     <string name="icon_pack_removed">Icon pack removed</string>
-    <string name="icon_pack_hint">Optional. Download or import an Aegis icon pack ZIP. Nothing is fetched unless you tap Download.</string>
+    <string name="icon_pack_hint">Optional. Download or import an Aegis icon pack ZIP. Nothing is fetched unless you tap Download or Check for updates.</string>
     <string name="icon_pack_progress_downloading">Downloading… %1$d%% (%2$s / %3$s)</string>
     <string name="icon_pack_progress_downloading_unknown">Downloading… %1$s</string>
     <string name="icon_pack_progress_extracting">Extracting icon pack…</string>
+    <string name="icon_pack_check_update">Check for updates</string>
+    <string name="icon_pack_checking">Checking for updates…</string>
+    <string name="icon_pack_up_to_date">Icon pack is already up to date</string>
+    <string name="icon_pack_up_to_date_version">Icon pack is already up to date (%1$s)</string>
+    <string name="icon_pack_up_to_date_hash">Icon pack is already up to date (%1$s)</string>
+    <string name="icon_pack_up_to_date_detail">Icon pack is already up to date (%1$s · %2$s)</string>
+    <string name="icon_pack_update_available">New icon pack available (%1$s). Tap download to update</string>
+    <string name="icon_pack_check_failed">Could not check for icon pack updates. Check the network and try again.</string>
+    <string name="icon_pack_check_failed_detail">Could not check for icon pack updates: %1$s</string>
+    <string name="icon_pack_skip_download">Icon pack is already up to date</string>
+    <string name="icon_pack_updated">Icon pack updated</string>
+    <string name="icon_pack_status_installed_hash">%1$s · version %2$s · %3$d icons · %4$s</string>
+    <string name="icon_pack_short_hash">SHA-256 %1$s</string>
 </resources>

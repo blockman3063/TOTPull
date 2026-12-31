@@ -726,8 +726,21 @@
     <string name="icon_pack_import_failed">无法将该 ZIP 作为 Aegis 图标包导入。</string>
     <string name="icon_pack_installed">图标包已安装</string>
     <string name="icon_pack_removed">已移除图标包</string>
-    <string name="icon_pack_hint">可选。可下载或导入 Aegis 图标包 ZIP。除非你点按下载，否则不会访问网络。</string>
+    <string name="icon_pack_hint">可选。可下载或导入 Aegis 图标包 ZIP。除非你点按下载或检查更新，否则不会访问网络。</string>
     <string name="icon_pack_progress_downloading">正在下载… %1$d%%（%2$s / %3$s）</string>
     <string name="icon_pack_progress_downloading_unknown">正在下载… %1$s</string>
     <string name="icon_pack_progress_extracting">正在解压图标包…</string>
+    <string name="icon_pack_check_update">检查更新</string>
+    <string name="icon_pack_checking">正在检查更新…</string>
+    <string name="icon_pack_up_to_date">图标包已是最新版本</string>
+    <string name="icon_pack_up_to_date_version">图标包已是最新版本（%1$s）</string>
+    <string name="icon_pack_up_to_date_hash">图标包已是最新版本（%1$s）</string>
+    <string name="icon_pack_up_to_date_detail">图标包已是最新版本（%1$s · %2$s）</string>
+    <string name="icon_pack_update_available">发现新版图标包（%1$s），点击下载更新</string>
+    <string name="icon_pack_check_failed">无法检查图标包更新。请检查网络后重试。</string>
+    <string name="icon_pack_check_failed_detail">无法检查图标包更新：%1$s</string>
+    <string name="icon_pack_skip_download">图标包已是最新版本，无需重复下载</string>
+    <string name="icon_pack_updated">已更新图标包</string>
+    <string name="icon_pack_status_installed_hash">%1$s · 版本 %2$s · %3$d 个图标 · %4$s</string>
+    <string name="icon_pack_short_hash">SHA-256 %1$s</string>
 </resources>

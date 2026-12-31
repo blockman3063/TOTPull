@@ -13,6 +13,8 @@ import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
 import io.blockman.totpull.backup.AutoBackupManager
 import io.blockman.totpull.icons.DownloadProgress
+import io.blockman.totpull.icons.UpdateCheckResult
+import io.blockman.totpull.icons.UpdateCheckState
 
 /** Why an app cannot be imported from right now, with the hint shown for it. */
 enum class ExtractBlock(@param:StringRes @get:StringRes val hintRes: Int) {
@@ -265,6 +267,9 @@ object UiBridge {
 
         /** User-triggered HTTPS download of the official Aegis icon pack, with live progress. */
         fun onDownloadIconPack()
+
+        /** User-triggered HTTPS check of the official Aegis icon pack release. */
+        fun onCheckIconPackUpdate()
     }
 
     @Volatile
@@ -302,6 +307,9 @@ object UiBridge {
 
     /** Live download/extract progress for the Icon Pack sheet. */
     val iconPackDownloadProgress = mutableStateOf(DownloadProgress())
+
+    /** Last user-triggered official icon pack update check. */
+    val iconPackCheckResult = mutableStateOf(UpdateCheckResult(UpdateCheckState.IDLE))
 
     /**
      * Pending prism_ui transfer-manager sheet. Java callers keep using

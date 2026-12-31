@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -97,6 +98,7 @@ import io.blockman.totpull.backup.AutoBackupPrefs
 import io.blockman.totpull.icons.DownloadProgress
 import io.blockman.totpull.icons.DownloadStage
 import io.blockman.totpull.icons.IconPackManager
+import io.blockman.totpull.icons.UpdateCheckState
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -875,10 +877,15 @@ internal fun IconPackSheetContent(onDismiss: () -> Unit) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val downloadProgress = UiBridge.iconPackDownloadProgress.value
     val downloading = downloadProgress.stage != DownloadStage.IDLE
-    val actionsEnabled = !busy && !downloading
+    val checkResult = UiBridge.iconPackCheckResult.value
+    val checking = checkResult.state == UpdateCheckState.CHECKING
+    val actionsEnabled = !busy && !downloading && !checking
     val importFailed = stringResource(R.string.icon_pack_import_failed)
     val installedToast = stringResource(R.string.icon_pack_installed)
     val removedToast = stringResource(R.string.icon_pack_removed)
+    val checkingLabel = stringResource(R.string.icon_pack_checking)
+    val upToDateLabel = stringResource(R.string.icon_pack_up_to_date)
+    val checkFailedLabel = stringResource(R.string.icon_pack_check_failed)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true
@@ -925,11 +932,19 @@ internal fun IconPackSheetContent(onDismiss: () -> Unit) {
             BasicText(
                 text = if (meta == null) {
                     stringResource(R.string.icon_pack_status_none)
+                } else if (meta.sha256.isNotBlank()) {
+                    stringResource(
+                        R.string.icon_pack_status_installed_hash,
+                        meta.name,
+                        meta.releaseTag.ifBlank { meta.version },
+                        meta.iconCount,
+                        stringResource(R.string.icon_pack_short_hash, shortIconPackHash(meta.sha256))
+                    )
                 } else {
                     stringResource(
                         R.string.icon_pack_status_installed,
                         meta.name,
-                        meta.version,
+                        meta.releaseTag.ifBlank { meta.version },
                         meta.iconCount
                     )
                 },
@@ -952,12 +967,47 @@ internal fun IconPackSheetContent(onDismiss: () -> Unit) {
             )
         }
         Spacer(Modifier.height(10.dp))
+        val checkStatusText = when (checkResult.state) {
+            UpdateCheckState.CHECKING -> checkingLabel
+            UpdateCheckState.UP_TO_DATE -> iconPackUpToDateText(
+                version = checkResult.localVersion.ifBlank { checkResult.remoteVersion },
+                sha256 = checkResult.localSha256.ifBlank { checkResult.remoteSha256 },
+                fallback = upToDateLabel
+            )
+            UpdateCheckState.UPDATE_AVAILABLE -> stringResource(
+                R.string.icon_pack_update_available,
+                checkResult.remoteVersion.ifBlank { shortIconPackHash(checkResult.remoteSha256) }
+            )
+            UpdateCheckState.ERROR -> if (checkResult.error.isBlank()) {
+                checkFailedLabel
+            } else {
+                stringResource(R.string.icon_pack_check_failed_detail, checkResult.error)
+            }
+            UpdateCheckState.NOT_INSTALLED -> stringResource(R.string.icon_pack_status_none)
+            UpdateCheckState.IDLE -> null
+        }
         if (statusMessage != null) {
             BasicText(
                 text = statusMessage ?: "",
                 style = TextStyle(
                     color = colors.onSurfaceSecondary,
                     fontSize = 13.sp,
+                    letterSpacing = 0.sp
+                )
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        if (checkStatusText != null && statusMessage == null) {
+            BasicText(
+                text = checkStatusText,
+                style = TextStyle(
+                    color = if (checkResult.state == UpdateCheckState.ERROR) {
+                        colors.danger
+                    } else {
+                        colors.onSurfaceSecondary
+                    },
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
                     letterSpacing = 0.sp
                 )
             )
@@ -977,6 +1027,18 @@ internal fun IconPackSheetContent(onDismiss: () -> Unit) {
         if (downloading) {
             IconPackProgressCard(progress = downloadProgress)
             Spacer(Modifier.height(10.dp))
+        }
+        if (meta != null) {
+            IconPackActionRow(
+                iconRes = R.drawable.ic_check,
+                label = stringResource(R.string.icon_pack_check_update),
+                enabled = actionsEnabled,
+                onClick = {
+                    errorMessage = null
+                    statusMessage = null
+                    UiBridge.host?.onCheckIconPackUpdate()
+                }
+            )
         }
         IconPackActionRow(
             iconRes = R.drawable.ic_download,
@@ -1002,6 +1064,8 @@ internal fun IconPackSheetContent(onDismiss: () -> Unit) {
                 danger = true,
                 onClick = {
                     IconPackManager.clearPack(context)
+                    UiBridge.iconPackCheckResult.value =
+                        io.blockman.totpull.icons.UpdateCheckResult(UpdateCheckState.IDLE)
                     errorMessage = null
                     Toast.makeText(context, removedToast, Toast.LENGTH_SHORT).show()
                 }
@@ -1135,6 +1199,25 @@ private fun IconPackProgressCard(progress: DownloadProgress) {
                 )
             }
         }
+    }
+}
+
+private fun shortIconPackHash(sha256: String): String {
+    val trimmed = sha256.trim()
+    return if (trimmed.length <= 12) trimmed else trimmed.substring(0, 12)
+}
+
+@Composable
+private fun iconPackUpToDateText(version: String, sha256: String, fallback: String): String {
+    val hash = shortIconPackHash(sha256)
+    return when {
+        version.isNotBlank() && hash.isNotBlank() ->
+            stringResource(R.string.icon_pack_up_to_date_detail, version, hash)
+        version.isNotBlank() ->
+            stringResource(R.string.icon_pack_up_to_date_version, version)
+        hash.isNotBlank() ->
+            stringResource(R.string.icon_pack_up_to_date_hash, hash)
+        else -> fallback
     }
 }
 
@@ -1546,64 +1629,68 @@ private fun SettingsTargetScopeRow(target: ExtractTargetInfo, moduleReady: Boole
     val hapticFeedback = UiBridge.hapticFeedback.value
     val haptics = LocalHapticFeedback.current
     val scopeActionBusy = UiBridge.scopeActionBusy.value
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        BasicText(
-            text = target.label,
-            style = TextStyle(
-                color = if (target.installed) colors.onSurface else colors.onSurfaceTertiary,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.sp
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.height(2.dp))
-        BasicText(
-            text = target.packageName,
-            style = TextStyle(
-                color = colors.onSurfaceTertiary,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                fontWeight = FontWeight.Normal,
-                letterSpacing = 0.sp
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.height(8.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            badges.forEach { badge ->
-                SettingsScopePill(badge = badge)
+        Column(modifier = Modifier.weight(1f)) {
+            BasicText(
+                text = target.label,
+                style = TextStyle(
+                    color = if (target.installed) colors.onSurface else colors.onSurfaceTertiary,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            BasicText(
+                text = target.packageName,
+                style = TextStyle(
+                    color = colors.onSurfaceTertiary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                badges.forEach { badge ->
+                    SettingsScopePill(badge = badge)
+                }
             }
-            if (target.installed && moduleReady) {
-                val inScope = target.xposedAvailable
-                SettingsScopeActionPill(
-                    label = stringResource(
-                        if (inScope) R.string.scope_remove_one else R.string.scope_request_one
-                    ),
-                    enabled = !scopeActionBusy,
-                    danger = inScope,
-                    onClick = {
-                        if (hapticFeedback) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                        if (inScope) {
-                            UiBridge.host?.onRemoveSingleScope(target.packageName)
-                        } else {
-                            UiBridge.host?.onRequestSingleScope(target.packageName)
-                        }
+        }
+        if (target.installed && moduleReady) {
+            val inScope = target.xposedAvailable
+            Spacer(Modifier.width(12.dp))
+            SettingsScopeActionPill(
+                label = stringResource(
+                    if (inScope) R.string.scope_remove_one else R.string.scope_request_one
+                ),
+                enabled = !scopeActionBusy,
+                danger = inScope,
+                onClick = {
+                    if (hapticFeedback) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
-                )
-            }
+                    if (inScope) {
+                        UiBridge.host?.onRemoveSingleScope(target.packageName)
+                    } else {
+                        UiBridge.host?.onRequestSingleScope(target.packageName)
+                    }
+                }
+            )
         }
     }
 }
@@ -1616,25 +1703,30 @@ private fun SettingsScopeActionPill(
     onClick: () -> Unit
 ) {
     val colors = FlTheme.colors
-    val bg = if (danger) colors.dangerContainer else colors.primaryContainer
+    val bg = if (danger) colors.danger.copy(alpha = 0.12f) else colors.primaryContainer
     val fg = if (danger) colors.danger else colors.primary
-    BasicText(
-        text = label,
-        style = TextStyle(
-            color = fg,
-            fontSize = 11.5.sp,
-            lineHeight = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.sp
-        ),
+    Box(
         modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
             .clip(RoundedCornerShape(FlCorners.Pill))
             .background(bg)
             .alpha(if (enabled) 1f else 0.52f)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        maxLines = 1
-    )
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        BasicText(
+            text = label,
+            style = TextStyle(
+                color = fg,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp
+            ),
+            maxLines = 1
+        )
+    }
 }
 
 @Composable

@@ -73,6 +73,8 @@ import io.blockman.totpull.backup.AutoBackupPrefs;
 import io.blockman.totpull.icons.DownloadProgress;
 import io.blockman.totpull.icons.DownloadStage;
 import io.blockman.totpull.icons.IconPackManager;
+import io.blockman.totpull.icons.UpdateCheckResult;
+import io.blockman.totpull.icons.UpdateCheckState;
 import io.blockman.totpull.format.AegisVault;
 import io.blockman.totpull.format.AndOtpStore;
 import io.blockman.totpull.format.AuthyStore;
@@ -638,12 +640,96 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             runOnUiThread(() -> {
                 UiBridge.INSTANCE.getIconPackDownloadProgress().setValue(new DownloadProgress());
                 if (result != null && result.getOk()) {
-                    toast(getString(R.string.icon_pack_installed));
+                    if (result.getAlreadyUpToDate()) {
+                        toast(getString(R.string.icon_pack_skip_download));
+                    } else if (result.getUpdatedFromVersion() != null
+                            && !result.getUpdatedFromVersion().isEmpty()) {
+                        toast(getString(R.string.icon_pack_updated));
+                    } else {
+                        toast(getString(R.string.icon_pack_installed));
+                    }
                 } else {
                     toast(getString(R.string.icon_pack_download_failed));
                 }
             });
         }, "icon-pack-download").start();
+    }
+
+    @Override
+    public void onCheckIconPackUpdate() {
+        UpdateCheckResult current = UiBridge.INSTANCE.getIconPackCheckResult().getValue();
+        if (current != null && current.getState() == UpdateCheckState.CHECKING) {
+            return;
+        }
+        DownloadProgress download = UiBridge.INSTANCE.getIconPackDownloadProgress().getValue();
+        if (download != null && download.getStage() != DownloadStage.IDLE) {
+            return;
+        }
+        UiBridge.INSTANCE.getIconPackCheckResult().setValue(
+                new UpdateCheckResult(
+                        UpdateCheckState.CHECKING, "", "", "", "",
+                        IconPackManager.OFFICIAL_PACK_URL, ""));
+        new Thread(() -> {
+            UpdateCheckResult result = IconPackManager.INSTANCE.checkOfficialPackUpdate(this);
+            runOnUiThread(() -> {
+                UiBridge.INSTANCE.getIconPackCheckResult().setValue(result);
+                if (result == null) {
+                    toast(getString(R.string.icon_pack_check_failed));
+                    return;
+                }
+                UpdateCheckState state = result.getState();
+                if (state == UpdateCheckState.UP_TO_DATE) {
+                    toast(iconPackUpToDateMessage(result));
+                } else if (state == UpdateCheckState.UPDATE_AVAILABLE) {
+                    String remote = result.getRemoteVersion();
+                    if (remote == null || remote.isEmpty()) {
+                        remote = result.getRemoteSha256();
+                    }
+                    toast(getString(R.string.icon_pack_update_available, remote));
+                } else if (state == UpdateCheckState.NOT_INSTALLED) {
+                    toast(getString(R.string.icon_pack_status_none));
+                } else {
+                    String detail = result.getError();
+                    if (detail == null || detail.isEmpty()) {
+                        toast(getString(R.string.icon_pack_check_failed));
+                    } else {
+                        toast(getString(R.string.icon_pack_check_failed_detail, detail));
+                    }
+                }
+            });
+        }, "icon-pack-check").start();
+    }
+
+    private String iconPackUpToDateMessage(UpdateCheckResult result) {
+        String version = result.getLocalVersion();
+        if (version == null || version.isEmpty()) {
+            version = result.getRemoteVersion();
+        }
+        String hash = shortSha256(result.getLocalSha256());
+        if (hash.isEmpty()) {
+            hash = shortSha256(result.getRemoteSha256());
+        }
+        if ((version == null || version.isEmpty()) && hash.isEmpty()) {
+            return getString(R.string.icon_pack_up_to_date);
+        }
+        if (hash.isEmpty()) {
+            return getString(R.string.icon_pack_up_to_date_version, version);
+        }
+        if (version == null || version.isEmpty()) {
+            return getString(R.string.icon_pack_up_to_date_hash, hash);
+        }
+        return getString(R.string.icon_pack_up_to_date_detail, version, hash);
+    }
+
+    private static String shortSha256(String sha256) {
+        if (sha256 == null) {
+            return "";
+        }
+        String trimmed = sha256.trim();
+        if (trimmed.length() <= 12) {
+            return trimmed;
+        }
+        return trimmed.substring(0, 12);
     }
 
     private String labelForPackage(String packageName) {
@@ -1745,6 +1831,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         setIntent(intent);
         handleIntent(intent);
         reload();
+        showProbeReport();
     }
 
     /** Single place that records module readiness, in memory and across restarts. */
@@ -1801,6 +1888,12 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
             return;
         }
         boolean handledImport = false;
+        if (isCancelledProbeIntent(intent)) {
+            closeCancelledRoundFromOverlay(intent);
+            intent.removeExtra("cancelled");
+            intent.removeExtra("phase");
+            handledImport = true;
+        }
         if (ProbeReceiver.acceptDirectResult(this, intent)) {
             intent.removeExtra("entries");
             intent.removeExtra("otpauth");
@@ -2807,6 +2900,12 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                     ? _pendingProbe.packageName : _lastProbePackage;
             long roundId = _lastProbeRoundId != 0L
                     ? _lastProbeRoundId : ProbeReceiver.pendingSince(this);
+            if (roundId == 0L) {
+                roundId = report.optLong("round_id", 0L);
+            }
+            if (roundId == 0L) {
+                roundId = ProbeReceiver.activeRoundId(this);
+            }
             _pendingProbe = null;
             _handler.removeCallbacks(_probeTimeout);
             _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
@@ -2873,17 +2972,45 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         // activity was paused; clear the leftover waiting banner instead of leaving it stuck.
         if (_pendingProbe != null
                 || UiBridge.INSTANCE.readPendingProbeLabel() != null) {
-            String targetPackage = _pendingProbe != null
-                    ? _pendingProbe.packageName : _lastProbePackage;
-            long roundId = _lastProbeRoundId != 0L
-                    ? _lastProbeRoundId : ProbeReceiver.activeRoundId(this);
-            _pendingProbe = null;
-            _handler.removeCallbacks(_probeTimeout);
-            _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
-            clearPendingProbeUi();
-            UiBridge.INSTANCE.clearPendingImportOrigin();
-            sendRoundDone(targetPackage, roundId);
+            closeCancelledRoundFromOverlay(null);
         }
+    }
+
+    /** Overlay Cancel extras on a bring-back Intent: {@code cancelled} / {@code phase=cancelled}. */
+    private static boolean isCancelledProbeIntent(Intent intent) {
+        if (intent == null) {
+            return false;
+        }
+        if (intent.getBooleanExtra("cancelled", false)) {
+            return true;
+        }
+        return "cancelled".equals(intent.getStringExtra("phase"));
+    }
+
+    /**
+     * Overlay cancel reached TOTPull: drop the waiting banner and confirm ROUND_DONE so the
+     * target overlay can dismiss.
+     */
+    private void closeCancelledRoundFromOverlay(Intent intent) {
+        String targetPackage = _pendingProbe != null ? _pendingProbe.packageName : _lastProbePackage;
+        if ((targetPackage == null || targetPackage.isEmpty()) && intent != null) {
+            targetPackage = intent.getStringExtra("source_package");
+        }
+        long roundId = _lastProbeRoundId != 0L
+                ? _lastProbeRoundId : ProbeReceiver.pendingSince(this);
+        if (roundId == 0L && intent != null) {
+            roundId = intent.getLongExtra(ProbeReceiver.EXTRA_ROUND_ID, 0L);
+        }
+        if (roundId == 0L) {
+            roundId = ProbeReceiver.activeRoundId(this);
+        }
+        _pendingProbe = null;
+        _handler.removeCallbacks(_probeTimeout);
+        _handler.removeCallbacksAndMessages(PROBE_RETRY_TOKEN);
+        ProbeReceiver.clearPending(this);
+        clearPendingProbeUi();
+        UiBridge.INSTANCE.clearPendingImportOrigin();
+        sendRoundDone(targetPackage, roundId);
     }
 
     /**
