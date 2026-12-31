@@ -72,6 +72,17 @@ public final class ExportEngine {
         return TotpullBackup.encodeEncrypted(entries, layout, prefs, appVersion, password);
     }
 
+    /** Plaintext 2FAS Auth schema v4 {@code .2fas}. */
+    public static String toTwoFasPlain(List<TotpEntry> entries) throws TwoFasVault.TwoFasException {
+        return TwoFasVault.exportPlain(entries);
+    }
+
+    /** Password-encrypted 2FAS Auth schema v4 {@code .2fas}. */
+    public static String toTwoFasEncrypted(List<TotpEntry> entries, char[] password)
+            throws TwoFasVault.TwoFasException {
+        return TwoFasVault.exportEncrypted(entries, password);
+    }
+
     private static JSONObject buildAegisDb(List<TotpEntry> entries) throws Exception {
         // One Aegis group per TOTPull group name; entries reference groups by uuid.
         Map<String, String> groupUuids = new LinkedHashMap<>();

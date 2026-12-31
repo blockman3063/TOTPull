@@ -14,6 +14,8 @@ object ExportFormats {
     const val OTPAUTH = 4
     const val MIGRATION_LINK = 5
     const val MIGRATION_QR = 6
+    const val TWOFAS_ENCRYPTED = 7
+    const val TWOFAS_PLAIN = 8
 
     fun isMigration(mode: Int): Boolean =
         mode == MIGRATION_LINK || mode == MIGRATION_QR
