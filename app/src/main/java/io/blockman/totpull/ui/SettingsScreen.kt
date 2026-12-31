@@ -92,6 +92,7 @@ import io.blockman.totpull.Capabilities
 import io.blockman.totpull.HookStatus
 import io.blockman.totpull.LocaleHelper
 import io.blockman.totpull.R
+import io.blockman.totpull.TrashEntry
 import io.blockman.totpull.backup.AutoBackupManager
 import io.blockman.totpull.backup.AutoBackupPolicy
 import io.blockman.totpull.backup.AutoBackupPrefs
@@ -167,6 +168,17 @@ fun SettingsScreen(
     var autoBackupSheetCover by remember { mutableFloatStateOf(0f) }
     var confirmClearPassphrase by remember { mutableStateOf(false) }
     var pendingDeleteSnapshot by remember { mutableStateOf<AutoBackupManager.BackupSnapshot?>(null) }
+    var trashSheet by remember { mutableStateOf(false) }
+    var displayedTrashSheet by remember { mutableStateOf(false) }
+    var trashSheetBackProgress by remember { mutableFloatStateOf(0f) }
+    var trashSheetCover by remember { mutableFloatStateOf(0f) }
+    var trashEntries by remember { mutableStateOf<List<TrashEntry>>(emptyList()) }
+    var confirmEmptyTrash by remember { mutableStateOf(false) }
+    var healthSheet by remember { mutableStateOf(false) }
+    var displayedHealthSheet by remember { mutableStateOf(false) }
+    var healthSheetBackProgress by remember { mutableFloatStateOf(0f) }
+    var healthSheetCover by remember { mutableFloatStateOf(0f) }
+    var healthReport by remember { mutableStateOf<VaultHealthReport?>(null) }
     var displayedDeleteSnapshot by remember { mutableStateOf<AutoBackupManager.BackupSnapshot?>(null) }
     if (autoBackupSheet != null) {
         displayedAutoBackupSheet = autoBackupSheet
@@ -174,11 +186,37 @@ fun SettingsScreen(
     if (pendingDeleteSnapshot != null) {
         displayedDeleteSnapshot = pendingDeleteSnapshot
     }
+    if (trashSheet) {
+        displayedTrashSheet = true
+    }
+    if (healthSheet) {
+        displayedHealthSheet = true
+    }
+    val trashRevision = UiBridge.trashRevision.intValue
+    LaunchedEffect(trashSheet, trashRevision) {
+        if (trashSheet) {
+            trashEntries = UiBridge.host?.trashEntries() ?: emptyList()
+        }
+    }
     LaunchedEffect(autoBackupSheet) {
         if (autoBackupSheet == null) {
             autoBackupSheetBackProgress = 0f
             snapshotFlow { autoBackupSheetCover <= 0.005f }.first { it }
             displayedAutoBackupSheet = null
+        }
+    }
+    LaunchedEffect(trashSheet) {
+        if (!trashSheet) {
+            trashSheetBackProgress = 0f
+            snapshotFlow { trashSheetCover <= 0.005f }.first { it }
+            displayedTrashSheet = false
+        }
+    }
+    LaunchedEffect(healthSheet) {
+        if (!healthSheet) {
+            healthSheetBackProgress = 0f
+            snapshotFlow { healthSheetCover <= 0.005f }.first { it }
+            displayedHealthSheet = false
         }
     }
 
@@ -297,6 +335,51 @@ fun SettingsScreen(
             autoBackupSheetBackProgress = 0f
             confirmClearPassphrase = false
             pendingDeleteSnapshot = null
+            trashSheet = false
+            trashSheetBackProgress = 0f
+            confirmEmptyTrash = false
+            healthSheet = false
+            healthSheetBackProgress = 0f
+        }
+    }
+
+    PredictiveBackHandler(
+        enabled = tabActive &&
+            trashSheet &&
+            !overlayBlockingBack &&
+            !confirmEmptyTrash
+    ) { progressFlow ->
+        var committed = false
+        try {
+            progressFlow.collect { event ->
+                trashSheetBackProgress = event.progress.coerceIn(0f, 1f)
+            }
+            committed = true
+            trashSheet = false
+        } catch (_: CancellationException) {
+            if (!committed) {
+                trashSheetBackProgress = 0f
+            }
+        }
+    }
+
+    PredictiveBackHandler(
+        enabled = tabActive &&
+            healthSheet &&
+            !overlayBlockingBack &&
+            !trashSheet
+    ) { progressFlow ->
+        var committed = false
+        try {
+            progressFlow.collect { event ->
+                healthSheetBackProgress = event.progress.coerceIn(0f, 1f)
+            }
+            committed = true
+            healthSheet = false
+        } catch (_: CancellationException) {
+            if (!committed) {
+                healthSheetBackProgress = 0f
+            }
         }
     }
 
@@ -305,7 +388,9 @@ fun SettingsScreen(
             autoBackupSheet != null &&
             !overlayBlockingBack &&
             !confirmClearPassphrase &&
-            pendingDeleteSnapshot == null
+            pendingDeleteSnapshot == null &&
+            !trashSheet &&
+            !healthSheet
     ) { progressFlow ->
         var committed = false
         try {
@@ -329,6 +414,9 @@ fun SettingsScreen(
             autoBackupSheet == null &&
             !confirmClearPassphrase &&
             pendingDeleteSnapshot == null &&
+            !trashSheet &&
+            !healthSheet &&
+            !confirmEmptyTrash &&
             !backCommitInFlight
     ) { progressFlow ->
         navJob?.cancel()
@@ -503,6 +591,16 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(18.dp))
 
+            FlSectionGroup {
+                SettingsClickableRow(
+                    title = stringResource(R.string.settings_replay_onboarding),
+                    showChevron = false,
+                    onClick = { UiBridge.host?.onReplayOnboarding() }
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+
             FlSectionGroup(title = stringResource(R.string.info_section_about)) {
                 val version = remember { UiBridge.host?.appVersionName() ?: "1.0" }
                 SettingsValueRow(
@@ -634,12 +732,112 @@ fun SettingsScreen(
                                 } else {
                                     localConfirm = SettingsLocalConfirm.ClearVault
                                 }
+                            },
+                            onOpenTrash = {
+                                trashEntries = UiBridge.host?.trashEntries() ?: emptyList()
+                                trashSheetBackProgress = 0f
+                                trashSheet = true
+                            },
+                            onOpenVaultHealth = {
+                                val lastBackupAt = UiBridge.lastEncryptedBackupAt.value
+                                val autoOn = AutoBackupPrefs.enabled(context) ||
+                                    (AutoBackupPrefs.intervalDays(context) > AutoBackupPolicy.INTERVAL_OFF &&
+                                        AutoBackupPrefs.hasWrappedPassword(context))
+                                healthReport = VaultHealthPolicy.audit(
+                                    entries = UiBridge.host?.entries() ?: emptyList(),
+                                    appLockEnabled = UiBridge.appLockEnabled.value,
+                                    hasRecentEncryptedBackup = VaultHealthPolicy.hasRecentEncryptedBackup(
+                                        lastBackupAt,
+                                        System.currentTimeMillis()
+                                    ),
+                                    autoBackupEnabled = autoOn
+                                )
+                                healthSheetBackProgress = 0f
+                                healthSheet = true
                             }
                         )
                     }
                     Spacer(Modifier.height(28.dp))
                     Spacer(Modifier.navigationBarsPadding())
                 }
+            }
+        }
+
+        if (displayedTrashSheet) {
+            Box(Modifier.fillMaxSize().zIndex(2f)) {
+                TrashSheet(
+                    visible = trashSheet,
+                    backProgress = trashSheetBackProgress,
+                    entries = trashEntries,
+                    onDismiss = { trashSheet = false },
+                    onRestore = { item ->
+                        val id = item.entry.id
+                        if (!id.isNullOrEmpty()) {
+                            UiBridge.host?.onRestoreTrash(id)
+                        }
+                    },
+                    onDeletePermanently = { item ->
+                        val id = item.entry.id
+                        if (!id.isNullOrEmpty()) {
+                            UiBridge.host?.onPermanentlyDeleteTrash(id)
+                        }
+                    },
+                    onEmptyTrash = { confirmEmptyTrash = true },
+                    onCoverProgress = { trashSheetCover = it },
+                    labels = TrashSheetLabels(
+                        title = stringResource(R.string.trash_title),
+                        subtitle = stringResource(R.string.trash_subtitle),
+                        emptyTitle = stringResource(R.string.trash_empty_title),
+                        emptySubtitle = stringResource(R.string.trash_empty_subtitle),
+                        restore = stringResource(R.string.trash_restore),
+                        deletePermanently = stringResource(R.string.trash_delete_permanently),
+                        emptyTrash = stringResource(R.string.trash_empty),
+                        unnamed = stringResource(R.string.trash_unnamed),
+                        countFormat = { count ->
+                            if (count == 1) {
+                                context.getString(R.string.trash_count_one)
+                            } else {
+                                context.getString(R.string.trash_count, count)
+                            }
+                        },
+                        remainingDaysFormat = { days ->
+                            when {
+                                days <= 0 -> context.getString(R.string.trash_expiring)
+                                days == 1 -> context.getString(R.string.trash_days_left_one)
+                                else -> context.getString(R.string.trash_days_left, days)
+                            }
+                        }
+                    )
+                )
+            }
+        }
+
+        val displayedHealthReport = healthReport
+        if (displayedHealthSheet && displayedHealthReport != null) {
+            Box(Modifier.fillMaxSize().zIndex(2f)) {
+                VaultHealthSheet(
+                    visible = healthSheet,
+                    report = displayedHealthReport,
+                    backProgress = healthSheetBackProgress,
+                    onDismiss = { healthSheet = false },
+                    onDeduplicate = {
+                        healthSheet = false
+                        if (onRequestDeduplicate != null) {
+                            onRequestDeduplicate()
+                        } else {
+                            UiBridge.host?.onDeduplicateVault()
+                        }
+                    },
+                    onOpenAppLock = {
+                        healthSheet = false
+                        openSubPage(SettingsL2Page.PRIVACY)
+                    },
+                    onBackupNow = {
+                        healthSheet = false
+                        UiBridge.host?.onBackupNow()
+                    },
+                    onCoverProgress = { healthSheetCover = it }
+                )
             }
         }
 
@@ -668,6 +866,22 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        Box(Modifier.fillMaxSize().zIndex(4f)) {
+            FlAlertDialog(
+                visible = confirmEmptyTrash,
+                title = stringResource(R.string.trash_empty_confirm_title),
+                message = stringResource(R.string.trash_empty_confirm_message),
+                confirmText = stringResource(R.string.trash_empty),
+                cancelText = stringResource(R.string.cancel),
+                destructive = true,
+                onConfirm = {
+                    confirmEmptyTrash = false
+                    UiBridge.host?.onEmptyTrash()
+                },
+                onDismiss = { confirmEmptyTrash = false }
+            )
         }
 
         FlAlertDialog(
@@ -1780,7 +1994,9 @@ private fun DataBackupL2(
     onOpenAutoBackupSettings: () -> Unit,
     onOpenRestorePoints: () -> Unit,
     onRequestDeduplicate: () -> Unit,
-    onRequestClearVault: () -> Unit
+    onRequestClearVault: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenVaultHealth: () -> Unit
 ) {
     val colors = FlTheme.colors
     val context = LocalContext.current
@@ -1854,6 +2070,16 @@ private fun DataBackupL2(
         1 -> stringResource(R.string.auto_backup_restore_points_count_one)
         else -> stringResource(R.string.auto_backup_restore_points_count, count)
     }
+    val trashRevision = UiBridge.trashRevision.intValue
+    val dataVersion = UiBridge.dataVersion.intValue
+    val trashCount = remember(trashRevision, dataVersion) {
+        UiBridge.host?.trashCount() ?: 0
+    }
+    val trashCountLabel = when (trashCount) {
+        0 -> stringResource(R.string.trash_count_empty)
+        1 -> stringResource(R.string.trash_count_one)
+        else -> stringResource(R.string.trash_count, trashCount)
+    }
 
     FlSectionGroup {
         SettingsClickableRow(
@@ -1879,6 +2105,19 @@ private fun DataBackupL2(
             iconRes = R.drawable.ic_folder,
             title = stringResource(R.string.tool_manage_folders),
             onClick = onOpenFolderManager
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_delete,
+            title = stringResource(R.string.settings_trash),
+            value = trashCountLabel,
+            onClick = onOpenTrash
+        )
+        FlSectionDivider()
+        SettingsClickableRow(
+            iconRes = R.drawable.ic_check,
+            title = stringResource(R.string.settings_vault_health),
+            onClick = onOpenVaultHealth
         )
     }
     Spacer(Modifier.height(18.dp))

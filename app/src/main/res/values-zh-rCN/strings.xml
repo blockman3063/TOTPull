@@ -743,4 +743,73 @@
     <string name="icon_pack_updated">已更新图标包</string>
     <string name="icon_pack_status_installed_hash">%1$s · 版本 %2$s · %3$d 个图标 · %4$s</string>
     <string name="icon_pack_short_hash">SHA-256 %1$s</string>
+
+    <!-- 回收站 -->
+    <string name="settings_trash">回收站</string>
+    <string name="trash_count">%1$d 项</string>
+    <string name="trash_count_one">1 项</string>
+    <string name="trash_count_empty">空</string>
+    <string name="trash_title">回收站</string>
+    <string name="trash_subtitle">已删除的条目会保留 30 天，之后永久清除。</string>
+    <string name="trash_empty_title">回收站是空的</string>
+    <string name="trash_empty_subtitle">删除的验证码会在这里保留 30 天。</string>
+    <string name="trash_restore">恢复</string>
+    <string name="trash_delete_permanently">删除</string>
+    <string name="trash_empty">清空回收站</string>
+    <string name="trash_unnamed">未命名</string>
+    <string name="trash_days_left">剩余 %1$d 天</string>
+    <string name="trash_days_left_one">剩余 1 天</string>
+    <string name="trash_expiring">即将清除</string>
+    <string name="trash_empty_confirm_title">清空回收站？</string>
+    <string name="trash_empty_confirm_message">这将永久删除回收站中的全部条目，且无法撤销。</string>
+    <string name="trash_restored">已从回收站恢复</string>
+    <string name="trash_deleted">已永久删除</string>
+    <string name="trash_emptied">回收站已清空</string>
+    <string name="app_lock_reauth_empty_trash">请输入 PIN 或使用生物识别以清空回收站</string>
+
+    <!-- 自定义图标 -->
+    <string name="field_icon">图标</string>
+    <string name="icon_auto_badge">自动</string>
+    <string name="icon_picker_title">选择图标</string>
+    <string name="icon_picker_search">搜索图标</string>
+    <string name="icon_picker_auto">自动（按发行方匹配）</string>
+    <string name="icon_picker_auto_subtitle">使用发行方名称</string>
+    <string name="icon_picker_empty">没有匹配的图标</string>
+    <string name="icon_picker_no_pack">尚未安装图标包</string>
+    <string name="icon_picker_uncategorized">未分类</string>
+
+    <!-- 2FAS 导出 -->
+    <string name="export_twofas_encrypted_title">2FAS 加密</string>
+    <string name="export_twofas_plain_title">2FAS 明文</string>
+    <string name="export_twofas_badge">.2fas</string>
+    <string name="export_twofas_encrypted_desc">带密码保护的 2FAS 备份，可由 2FAS Auth 导入。</string>
+    <string name="export_twofas_plain_desc">未加密的 2FAS 备份。任何拿到该文件的人都能读取密钥。</string>
+
+    <!-- 保险库体检 -->
+    <string name="settings_vault_health">保险库体检</string>
+    <string name="vault_health_title">保险库体检</string>
+    <string name="vault_health_subtitle">离线检查安全设置与条目完整性。</string>
+    <string name="vault_health_status_healthy">健康</string>
+    <string name="vault_health_status_attention">需要留意</string>
+    <string name="vault_health_status_action">需要处理</string>
+    <string name="vault_health_issues">%1$d 项问题</string>
+    <string name="vault_health_issues_one">1 项问题</string>
+    <string name="vault_health_security">安全</string>
+    <string name="vault_health_app_lock">应用锁</string>
+    <string name="vault_health_backup">加密备份（30 天）</string>
+    <string name="vault_health_auto_backup">本地自动备份</string>
+    <string name="vault_health_on">已开启</string>
+    <string name="vault_health_off">未开启</string>
+    <string name="vault_health_backup_recent">近期已备份</string>
+    <string name="vault_health_backup_stale">缺失或过期</string>
+    <string name="vault_health_hygiene">条目检查</string>
+    <string name="vault_health_duplicates">重复密钥</string>
+    <string name="vault_health_weak">弱密钥</string>
+    <string name="vault_health_missing_issuer">缺少发行方</string>
+    <string name="vault_health_ungrouped">未分组</string>
+    <string name="vault_health_none">无</string>
+    <string name="vault_health_action_dedup">去重</string>
+    <string name="vault_health_action_app_lock">打开应用锁</string>
+    <string name="vault_health_action_backup">立即备份</string>
+    <string name="settings_replay_onboarding">重新查看使用引导</string>
 </resources>

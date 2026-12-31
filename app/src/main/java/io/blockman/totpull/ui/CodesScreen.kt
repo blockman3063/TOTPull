@@ -4124,14 +4124,19 @@ private fun IssuerBadge(entry: TotpEntry, dark: Boolean, modifier: Modifier = Mo
     val packVersion = UiBridge.iconPackVersion.intValue
     val issuerKey = entry.issuer?.ifEmpty { null } ?: entry.name ?: entry.displayName()
     val fallbackKey = entry.displayName()
+    val iconKey = entry.iconKey?.trim().orEmpty()
     val sizePx = with(LocalDensity.current) { 38.dp.roundToPx() }
-    var packIcon by remember(issuerKey, fallbackKey, packVersion, sizePx) {
+    var packIcon by remember(issuerKey, fallbackKey, iconKey, packVersion, sizePx) {
         mutableStateOf<android.graphics.Bitmap?>(null)
     }
-    LaunchedEffect(issuerKey, fallbackKey, packVersion, sizePx) {
+    LaunchedEffect(issuerKey, fallbackKey, iconKey, packVersion, sizePx) {
         packIcon = withContext(Dispatchers.IO) {
-            IconPackManager.loadIconBitmap(context, issuerKey, sizePx)
-                ?: IconPackManager.loadIconBitmap(context, fallbackKey, sizePx)
+            IconPackManager.loadIconBitmap(context, issuerKey, iconKey, sizePx)
+                ?: if (iconKey.isEmpty()) {
+                    IconPackManager.loadIconBitmap(context, fallbackKey, "", sizePx)
+                } else {
+                    null
+                }
         }
     }
     val loaded = packIcon

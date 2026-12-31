@@ -39,6 +39,7 @@ data class EditEntryFormState(
     val digits: String = "6",
     val counter: String = "0",
     val pin: String = "",
+    val iconKey: String = "",
 ) {
     fun snapshot(): String {
         return listOf(
@@ -52,7 +53,8 @@ data class EditEntryFormState(
             period,
             digits,
             counter,
-            pin
+            pin,
+            iconKey
         ).joinToString("\u0000")
     }
 
@@ -70,7 +72,8 @@ data class EditEntryFormState(
                 period = entry.period.toString(),
                 digits = entry.digits.toString(),
                 counter = entry.counter.toString(),
-                pin = entry.pin.orEmpty()
+                pin = entry.pin.orEmpty(),
+                iconKey = entry.iconKey.orEmpty().trim()
             )
         }
     }
@@ -158,6 +161,7 @@ object EditEntryValidation {
         entry.digits = digits
         entry.counter = parseLong(state.counter, 0L)
         entry.pin = state.pin.trim()
+        entry.iconKey = state.iconKey.trim()
         if (entry.issuer.isEmpty()) {
             entry.issuer = entry.name
         }

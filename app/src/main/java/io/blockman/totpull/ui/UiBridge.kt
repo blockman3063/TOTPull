@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import android.graphics.Bitmap
 import io.blockman.totpull.R
 import io.blockman.totpull.TotpEntry
+import io.blockman.totpull.TrashEntry
 import io.blockman.totpull.backup.AutoBackupManager
 import io.blockman.totpull.icons.DownloadProgress
 import io.blockman.totpull.icons.UpdateCheckResult
@@ -270,6 +271,21 @@ object UiBridge {
 
         /** User-triggered HTTPS check of the official Aegis icon pack release. */
         fun onCheckIconPackUpdate()
+
+        /** Unexpired trash rows, newest first, after auto-purging items older than 30 days. */
+        fun trashEntries(): List<TrashEntry>
+
+        fun trashCount(): Int
+
+        fun onRestoreTrash(id: String)
+
+        fun onPermanentlyDeleteTrash(id: String)
+
+        /** Empty Trash after confirmation; App Lock re-auth runs here when enabled. */
+        fun onEmptyTrash()
+
+        /** Replay the 3-page first-launch guide on demand. */
+        fun onReplayOnboarding()
     }
 
     @Volatile
@@ -455,6 +471,7 @@ object UiBridge {
     val lastEncryptedBackupAt = mutableStateOf(0L)
     /** Bumped after local auto-backup prefs change so Settings recomposes. */
     val autoBackupRevision = mutableIntStateOf(0)
+    val trashRevision = mutableIntStateOf(0)
     val appLockSheetRequest = mutableStateOf<AppLockSetupMode?>(null)
     val appLockReauthRequest = mutableStateOf<AppLockReauthRequest?>(null)
     val passwordPromptRequest = mutableStateOf<PasswordPromptRequest?>(null)
@@ -630,6 +647,10 @@ object UiBridge {
 
     fun setLastEncryptedBackupAt(value: Long) {
         lastEncryptedBackupAt.value = value
+    }
+
+    fun notifyTrashChanged() {
+        trashRevision.intValue++
     }
 
     fun notifyAutoBackupChanged() {

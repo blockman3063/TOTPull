@@ -480,6 +480,20 @@ internal fun ExportFormatsPage(
                 )
                 FlSectionDivider()
                 ExportFormatRow(
+                    title = stringResource(R.string.export_twofas_encrypted_title),
+                    badge = stringResource(R.string.export_twofas_badge),
+                    description = stringResource(R.string.export_twofas_encrypted_desc),
+                    onClick = { onPick(ExportFormats.TWOFAS_ENCRYPTED) }
+                )
+                FlSectionDivider()
+                ExportFormatRow(
+                    title = stringResource(R.string.export_twofas_plain_title),
+                    badge = stringResource(R.string.export_twofas_badge),
+                    description = stringResource(R.string.export_twofas_plain_desc),
+                    onClick = { onPick(ExportFormats.TWOFAS_PLAIN) }
+                )
+                FlSectionDivider()
+                ExportFormatRow(
                     title = stringResource(R.string.export_otpauth_title),
                     badge = stringResource(R.string.export_otpauth_badge),
                     description = stringResource(R.string.export_otpauth_desc),

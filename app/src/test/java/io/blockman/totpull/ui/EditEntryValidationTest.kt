@@ -80,4 +80,20 @@ class EditEntryValidationTest {
     fun previewReturnsNullForBadSecret() {
         assertNull(EditEntryValidation.preview(EditEntryFormState(secret = "bad")))
     }
+
+    @Test
+    fun applyToEntryPersistsIconKey() {
+        val state = EditEntryFormState(
+            name = "Account",
+            secret = TotpGenerator.normalizeSecret("JBSWY3DPEHPK3PXP"),
+            iconKey = "  SVG/github.svg  "
+        )
+        val entry = TotpEntry()
+        EditEntryValidation.applyToEntry(state, entry)
+        assertEquals("SVG/github.svg", entry.iconKey)
+
+        val reset = state.copy(iconKey = "")
+        EditEntryValidation.applyToEntry(reset, entry)
+        assertEquals("", entry.iconKey)
+    }
 }
