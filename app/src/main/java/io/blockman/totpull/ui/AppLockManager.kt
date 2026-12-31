@@ -1,6 +1,7 @@
 package io.blockman.totpull.ui
 
 import android.content.Context
+import android.os.SystemClock
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.SecretKeyFactory
@@ -94,16 +95,19 @@ class AppLockSession {
     var timeoutMs: Long = AppPrefs.APP_LOCK_TIMEOUT_DEFAULT_MS
     var locked: Boolean = false
     var lastBackgroundAt: Long = 0L
+    var suppressUntilElapsedMs: Long = 0L
 
     fun lockIfEnabled() {
         if (enabled && hasPin) {
             locked = true
         }
+        suppressUntilElapsedMs = 0L
     }
 
     fun unlock() {
         locked = false
         lastBackgroundAt = 0L
+        suppressUntilElapsedMs = 0L
     }
 
     fun recordBackground(nowElapsedMs: Long) {
@@ -111,9 +115,25 @@ class AppLockSession {
     }
 
     /**
+     * Keep the next background trip from locking until [windowMs] elapses.
+     * Repeated calls extend the window; they never shorten an already later deadline.
+     */
+    fun suppressNextBackgroundLock(
+        nowElapsedMs: Long,
+        windowMs: Long = AppLockManager.DEFAULT_SUPPRESS_WINDOW_MS
+    ) {
+        suppressUntilElapsedMs = maxOf(suppressUntilElapsedMs, nowElapsedMs + windowMs.coerceAtLeast(0L))
+    }
+
+    fun clearBackgroundSuppression() {
+        suppressUntilElapsedMs = 0L
+    }
+
+    /**
      * Immediate timeout is 0 ms, so any recorded background trip locks on resume.
      * A cold start that never recorded a background stays unlocked unless [locked]
-     * was already set.
+     * was already set. An in-flight one-shot suppression can skip that lock once,
+     * but never unlocks a vault that is already locked.
      */
     fun shouldLockOnResume(nowElapsedMs: Long): Boolean {
         if (!enabled || !hasPin) {
@@ -121,6 +141,14 @@ class AppLockSession {
         }
         if (locked) {
             return true
+        }
+        if (lastBackgroundAt > 0L && suppressUntilElapsedMs > 0L && nowElapsedMs <= suppressUntilElapsedMs) {
+            suppressUntilElapsedMs = 0L
+            lastBackgroundAt = 0L
+            return false
+        }
+        if (nowElapsedMs > suppressUntilElapsedMs) {
+            suppressUntilElapsedMs = 0L
         }
         if (lastBackgroundAt <= 0L) {
             return false
@@ -164,6 +192,8 @@ sealed class PinVerifyResult {
  * Process-wide app lock: crypto, persisted settings, and resume/background policy.
  */
 object AppLockManager {
+    const val DEFAULT_SUPPRESS_WINDOW_MS = 180_000L
+
     val session = AppLockSession()
 
     @Volatile
@@ -213,6 +243,15 @@ object AppLockManager {
 
     fun shouldLockOnResume(nowElapsedMs: Long): Boolean {
         return session.shouldLockOnResume(nowElapsedMs)
+    }
+
+    /**
+     * Skip the next auto-lock caused by a short in-app background trip
+     * (camera, picker, secondary activity, or Xposed target launch).
+     */
+    @JvmOverloads
+    fun suppressNextBackgroundLock(windowMs: Long = DEFAULT_SUPPRESS_WINDOW_MS) {
+        session.suppressNextBackgroundLock(SystemClock.elapsedRealtime(), windowMs)
     }
 
     /**

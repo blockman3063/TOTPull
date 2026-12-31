@@ -282,28 +282,41 @@ fun AppLockScreen(
     val activity = context as? Activity
     val biometricReady = AppLockManager.biometricEnabled(context)
             && AppLockBiometrics.isAvailable(context)
+    val promptUnlockBiometric = {
+        if (activity != null && AppLockManager.remainingLockoutMs(context) == 0L) {
+            AppLockBiometrics.prompt(
+                activity = activity,
+                title = context.getString(R.string.app_lock_biometric_title),
+                subtitle = context.getString(R.string.app_lock_biometric_subtitle),
+                negative = context.getString(R.string.app_lock_use_pin),
+                onSuccess = {
+                    AppLockManager.clearLockout(context)
+                    AppLockManager.unlock()
+                    onUnlocked()
+                },
+                onError = { }
+            )
+        }
+    }
+    var autoPrompted by remember { mutableStateOf(false) }
+    LaunchedEffect(biometricReady) {
+        if (!biometricReady || activity == null || autoPrompted) {
+            return@LaunchedEffect
+        }
+        if (AppLockManager.remainingLockoutMs(context) > 0L) {
+            return@LaunchedEffect
+        }
+        autoPrompted = true
+        delay(120L)
+        promptUnlockBiometric()
+    }
     PinGate(
         title = stringResource(R.string.app_lock_title),
         subtitle = stringResource(R.string.app_lock_subtitle),
         errorSubtitle = stringResource(R.string.app_lock_wrong_pin),
         confirmLabel = stringResource(R.string.app_lock_unlock),
         showBiometric = biometricReady,
-        onBiometric = {
-            if (activity != null && AppLockManager.remainingLockoutMs(context) == 0L) {
-                AppLockBiometrics.prompt(
-                    activity = activity,
-                    title = context.getString(R.string.app_lock_biometric_title),
-                    subtitle = context.getString(R.string.app_lock_biometric_subtitle),
-                    negative = context.getString(R.string.app_lock_use_pin),
-                    onSuccess = {
-                        AppLockManager.clearLockout(context)
-                        AppLockManager.unlock()
-                        onUnlocked()
-                    },
-                    onError = { }
-                )
-            }
-        },
+        onBiometric = promptUnlockBiometric,
         lockoutEnabled = true,
         onSubmit = { pin ->
             val result = withContext(Dispatchers.Default) {
@@ -339,6 +352,33 @@ fun AppLockReauthSheet(
     val activity = context as? Activity
     val biometricReady = AppLockManager.biometricEnabled(context)
             && AppLockBiometrics.isAvailable(context)
+    val promptReauthBiometric = {
+        if (activity != null && AppLockManager.remainingLockoutMs(context) == 0L) {
+            AppLockBiometrics.promptStrong(
+                activity = activity,
+                title = context.getString(R.string.app_lock_biometric_title),
+                subtitle = context.getString(R.string.app_lock_biometric_subtitle),
+                negative = context.getString(R.string.app_lock_use_pin),
+                onSuccess = {
+                    AppLockManager.clearLockout(context)
+                    onAuthenticated()
+                },
+                onError = { }
+            )
+        }
+    }
+    var autoPrompted by remember { mutableStateOf(false) }
+    LaunchedEffect(biometricReady) {
+        if (!biometricReady || activity == null || autoPrompted) {
+            return@LaunchedEffect
+        }
+        if (AppLockManager.remainingLockoutMs(context) > 0L) {
+            return@LaunchedEffect
+        }
+        autoPrompted = true
+        delay(120L)
+        promptReauthBiometric()
+    }
     PinGate(
         title = title,
         subtitle = subtitle,
@@ -348,21 +388,7 @@ fun AppLockReauthSheet(
         compact = true,
         lockoutEnabled = true,
         onCancel = onDismiss,
-        onBiometric = {
-            if (activity != null && AppLockManager.remainingLockoutMs(context) == 0L) {
-                AppLockBiometrics.promptStrong(
-                    activity = activity,
-                    title = context.getString(R.string.app_lock_biometric_title),
-                    subtitle = context.getString(R.string.app_lock_biometric_subtitle),
-                    negative = context.getString(R.string.app_lock_use_pin),
-                    onSuccess = {
-                        AppLockManager.clearLockout(context)
-                        onAuthenticated()
-                    },
-                    onError = { }
-                )
-            }
-        },
+        onBiometric = promptReauthBiometric,
         onSubmit = { pin ->
             val result = withContext(Dispatchers.Default) {
                 AppLockManager.verifyPinWithLockout(context, pin)

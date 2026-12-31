@@ -47,6 +47,11 @@ class EditEntryActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    override fun finish() {
+        AppLockGate.suppressNextBackgroundLock()
+        super.finish()
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         installBackDispatcherOwners()

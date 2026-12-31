@@ -27,4 +27,8 @@ object AppLockGate {
     fun recordBackground() {
         AppLockManager.recordBackground(SystemClock.elapsedRealtime())
     }
+
+    fun suppressNextBackgroundLock(windowMs: Long = AppLockManager.DEFAULT_SUPPRESS_WINDOW_MS) {
+        AppLockManager.suppressNextBackgroundLock(windowMs)
+    }
 }
