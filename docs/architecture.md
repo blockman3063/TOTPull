@@ -1,0 +1,174 @@
+# Architecture & Internals
+
+[English](architecture.md) | [简体中文](architecture_zh.md) | [README](../README.md)
+
+This document covers TOTPull's import/export pipeline, `prism_ui` transfer sheets and motion, `.totpull` private backup and local auto-backup, supported third-party formats, Steam deeplink dialects, vault storage security, App Lock and privacy controls, predictive back handling, and the Settings architecture.
+
+## Import and Export Internals
+
+### Unified parser
+
+Imports from file, clipboard, shared text, `otpauth://` / `otpauth-migration://` deeplinks, and the camera scanner all go through the same parser:
+
+- Valid short Base32 secrets are accepted inside structured imports where the format allows.
+- Unrecognized JSON is walked recursively for nested secret fields.
+- CSV/TSV handling recognizes a broad set of OTP column headers.
+- Exports are scanned for embedded `otpauth://` URIs after unescaping common JSON/XML encodings.
+- Duplicate secrets are kept; de-duplication is a separate vault tool.
+- Imports that skip Yandex or mOTP rows show an explicit skipped-count warning.
+
+### Export sheet, transfer picker, and navigation stack
+
+- **Export all sheet**: Opens a `prism_ui` bottom sheet from Settings → Data & backup, the Codes overflow menu, Vault Tools, the multi-select bar, and group export. The sheet keeps **Export all** and the candidate count pinned at the top while the featured **TOTPull Encrypted Backup** card and the grouped backup-file and migration rows (with format pills and short descriptions) scroll beneath.
+- **Trailing chevron rules**: Trailing right chevrons appear only on rows that open a submenu: **From an app** keeps its chevron, and inside that list only extractable apps that also support root show a chevron before the Level-3 route page. File-format rows and Xposed/Root route rows start the action directly.
+- **Export Level-2 transition**: Tapping an export format stays in the same sheet and pushes a Level-2 transfer picker with the `prism_ui` horizontal slide, covered-page dim, and height morph; the circular back button and nested predictive back return to the format list. If the chosen mode has no exportable entries, TOTPull shows the empty-export toast and stays on the format list.
+- **Transfer picker layout & sizing**:
+  - Displays entries in alphabetical order with live multi-token search in a bottom-anchored search bar, muted unsupported rows, already-in-vault badges, and a compact Cancel / Confirm row that stays disabled until at least one entry is ticked.
+  - Each entry is a compact two-line row: issuer or name with an inline type pill, then a single secondary line of account and source.
+  - The header and summary stay at the top; the entry list sits in the middle; and the **All / Invert / New only** chips sit in the bottom control cluster directly above Cancel / Confirm and the search bar, so every interactive control stays within thumb reach.
+  - A short picker, including a 1-entry clipboard, QR, Steam, or Riot import, wraps to its natural height with no empty gap above those bottom controls. A long list grows up to `640.dp` and then scrolls.
+  - Typing a search query locks that unfiltered height so the sheet does not jump, while the filtered rows stay anchored directly above the chips, Cancel / Confirm, and the search bar, including when Export Level-2 is filtered down to one row.
+  - Confirming returns the selected entries in the original input order. The transfer request is consumed as soon as the sheet opens, and a handled import intent is cleared, so dismissing with back and later switching language cannot reopen the previous picker.
+- **In-app import navigation stack**:
+  - **Paste from clipboard**, **Scan QR code**, **Import from file**, and **Root import** stay inside the open Import sheet and push a nested **Import confirmation** page with the same `prism_ui` horizontal slide, covered-page dim, and height morph used by Export Level-2.
+  - The circular back button, Cancel, and nested predictive back return to the exact previous Import page (**Add**, file formats, or the app route page), and from there Back continues stepping back through **From an app** to **Add** and then closes the sheet.
+  - Leaving TOTPull for an external Xposed app or **Manual entry** still dismisses Import first so the pending-probe banner stays visible on the codes list.
+  - When that Xposed probe returns with entries, TOTPull reopens the nested **Import confirmation** on the same Import stack: Back goes **Import confirmation → From an app → Add** for Steam, Riot, and Google Authenticator, and **Import confirmation → the app route page → From an app → Add** for Aegis or Microsoft Authenticator module reads.
+  - External deeplinks and share intents that arrive with Import closed and no pending Xposed return still open a standalone transfer sheet with the spring slide-up.
+  - Opening Import, pushing **From an app** and an extract route, then predictive-back popping each level, uses the sheet's own height morph without an outer size animation.
+
+### Codes page dock, haptics, and drag-and-drop motion
+
+On the Codes page, the floating dock sits close to the gesture navigation pill. With haptic feedback enabled, tapping Codes or Settings, dragging across the dock, flicking to the other tab, and tapping **+** each produce a short hardware tick. Long-pressing a drag handle lifts the card with a spring scale and shadow, sinks the bottom dock pill, and scales the **+** button out in place. On release the floating card flies back, shrinks slightly past rest, then rebounds to full size. The dock pill and the **+** button stay hidden through finger-up and that settle, then the dock returns and the **+** button scales and fades back in after the card has landed in its slot.
+
+## TOTPull Private Backup and Local Auto-Backup
+
+### Private backup format (`.totpull` / `.totpull.json`)
+
+- **Encrypted `.totpull`**: JSON envelope with `format: "totpull-backup"`, `version: 1`, `encrypted: true`. The inner document is derived with scrypt (`N=32768`, `r=8`, `p=1`, 32-byte salt, 32-byte key) and encrypted with AES-256-GCM (12-byte IV, 128-bit tag).
+- **Plaintext `.totpull.json`**: The same document with `encrypted: false`.
+
+The plaintext document preserves, in exact custom vault order:
+
+- Every entry field: `id`, `name`, `issuer`, `group`, `note`, `secret`, `type`, `algorithm`, `digits`, `period`, `counter`, `pin`, `usageCount`, `lastUsedAt`, `pinned`, `sourcePackage`, `sourceLabel`.
+- Grouping mode (`groupMode`: `source`, `folder`, or `none`).
+- Sort mode (`sortMode`: `custom`, `name`, `account`, `recent`, `usage`, `group`) and sort direction (`sortDescending`).
+- Collapsed sections (`collapsedSections`).
+- Display and behavior preferences: theme mode, dynamic color, AMOLED dark, hide codes, next-code preview, secure screen, haptic feedback.
+
+On import, after confirming which rows to add, TOTPull asks whether to **Restore layout and order** or keep **Entries only**. Restoring layout applies grouping, sorting, collapsed sections, and preferences. Custom vault order is restored as a 1:1 list when the vault was empty; a merge appends the imported rows in the backup's order.
+
+When creating a new backup passphrase for encrypted export or auto-backup, TOTPull shows a real-time strength hint; decrypting an existing backup does not show that hint and is never blocked by it.
+
+### Local auto-backup
+
+**Settings → Data & backup** offers a streamlined 3-row **Local auto-backup** section: **Auto-backup settings**, **Back up now**, and **Restore points**:
+
+- **Auto-backup settings**: Opens a `prism_ui` sheet where you pick a schedule (**Off**, **Daily**, **Every 3 days**, or **Weekly**), set, change, or clear the backup passphrase, choose retention (**Keep backups**: **3**, **5**, or **10** copies; default **5**), and manage the storage folder. Files go to a default app-managed backups folder (`getExternalFilesDir("backups")`, or `filesDir/backups` when external storage is unavailable), so no Storage Access Framework folder is required; **Choose custom folder** can still point auto-backup at a SAF tree, and **Reset to default folder** returns to the app-managed directory.
+- **Scheduled execution**: Scheduled runs use a persisted `JobScheduler` job with no network requirement; `AutoBackupJobService` executes each due check on a background thread.
+- **Back up now**: Writes an immediate encrypted `.totpull` backup through `AutoBackupManager`, bypassing the periodic interval wait, and stores the full vault layout (`groupMode`, `sortMode`, `sortDescending`, `collapsedSections`) together with display and behavior preferences while reporting the latest success, skip, or error (including Keystore invalidation and revoked SAF permission).
+- **Restore points**: Opens a `prism_ui` sheet listing saved `.totpull` snapshots newest-first with timestamps and file sizes; tapping a snapshot restores it using the saved passphrase (or falls back to a manual password prompt if no passphrase is saved or it does not match), and individual snapshots can be deleted from the sheet.
+
+## Standard and Third-Party Formats
+
+### Export formats (whole vault or one source group)
+
+- TOTPull encrypted backup (`.totpull`)
+- TOTPull plaintext backup (`.totpull.json`)
+- Encrypted Aegis JSON
+- Plaintext Aegis JSON — importable by Aegis itself
+- `otpauth://` text — one URI per line
+- Deep link — sends `otpauth-migration://offline?data=…` intents through the system chooser. Google's migration protobuf carries at most ten entries per link, so the vault is batched and you pick a batch first. Field numbering follows Google's schema: `1 secret, 2 name, 3 issuer, 4 algorithm, 5 digits (SIX=1 / EIGHT=2), 6 type (HOTP=1 / TOTP=2), 7 counter`. Almost no validator registers a handler for the migration scheme; Google Authenticator and Aegis read it as QR codes, and TOTPull itself is listed as a round-trip target. Steam tokens have no migration representation and are left out of this mode.
+- **Google Authenticator QR** — the same migration payloads rendered as QR codes, ten entries per page.
+- Single-entry **Send to authenticator** (entry menu) — one `otpauth://` deep link handed to the validator of your choice. Validators that never registered the scheme (notably Google Authenticator) will not appear; use a QR export for those.
+
+### Unprivileged import formats (no root, no module)
+
+- Encrypted or plaintext Aegis JSON
+- `otpauth://` text, including URIs embedded in JSON, XML, or HTML
+- Google Migration deep link and QR, including multi-page batches
+- In-app camera scanner for single `otpauth://` codes and Google migration QR codes
+- 2FAS plain `.2fas` JSON and password-encrypted `.2fas` (`servicesEncrypted` / optional `groupsEncrypted`; PBKDF2-HMAC-SHA256, 10,000 iterations, AES-256-GCM)
+- Stratum / Authenticator Pro JSON (`Authenticators[]`)
+- Proton Authenticator JSON (`entries[].content.uri`)
+- FreeOTP / FreeOTP+ JSON (`tokens[]`)
+- Bitwarden JSON (`items[].login.totp`) and CSV (`login_totp`)
+- andOTP JSON
+- Steam `.maFile` (`shared_secret` is base64)
+- Ente Auth plaintext `.txt` (`otpauth://` lines) and `.json` (`rawData` / `codes`)
+- KeePass / KeePassXC / KeePassDX XML (`<KeePassFile>`) and CSV
+- Generic CSV / TSV with an OTP column (KeePassXC, 1Password, spreadsheets)
+- A bare base32, hex, or base64 secret
+
+Encrypted Ente Auth exports are recognized and rejected with a localized message that asks for a plaintext `.txt` or `.json` export. TOTPull does not prompt for the Ente export password.
+
+**Import from file** lists these formats in a `prism_ui` sheet with a bottom-anchored search bar.
+
+### Steam entries and deeplink dialects
+
+Steam's 5-character code type has no standard `otpauth` representation, and every validator speaks a different dialect:
+
+- `otpauth://steam/...` — What TOTPull exports; understood by Stratum (Authenticator Pro) and TOTPull itself. Bitwarden's parser ignores this host, so it never appears in the chooser.
+- `otpauth://totp/Steam:...&issuer=Steam` — The common convention (Aegis exports this), but Bitwarden imports it **wrong**: the generated code comes out numeric instead of Steam's alphanumeric 5-character set (unfixed as of 2026-06, steamguard-cli#468). KeePassXC / gopass additionally want an `encoder=steam` parameter Bitwarden ignores.
+- `steam://SECRET` — Bitwarden's only Steam format. The **Bitwarden Authenticator** app reads it (the password-manager app itself dropped the hand-typed field), so for Bitwarden the entry menu offers **Copy Bitwarden Authenticator secret**: it puts `steam://<secret>` on the clipboard for pasting or importing there. The deep-link item still works for Stratum-style validators.
+- **Scan QR code** — The in-app camera scanner reads single `otpauth://` QR codes and Google migration QR codes (ten-entry batches included), so you can pull entries in from any validator that exports them as images without file or clipboard round-trips.
+
+## Vault Storage and Security
+
+- **Encrypted vault blob (`vault.bin`)**: Entries are written as a single AES/GCM blob (`vault.bin`) in the app's private directory. The key lives in the Android keystore, so the file is useless when copied off the device. Changing the package name changes the uid and therefore the key; a renamed build starts with an empty vault.
+- **Buffer zeroing**: After a vault read or write, `TotpStore` zeros the plaintext buffer. Encrypted `.totpull` encode and decode in `TotpullBackup` zero the plaintext document and derived key, and `AutoBackupPasswordCipher` zeros wrap and unwrap buffers after the auto-backup passphrase is sealed or opened.
+- **Cloud backup & transfer exclusion**: The manifest sets `allowBackup="false"` and, on Android 12+, `dataExtractionRules` plus `fullBackupContent` exclude every domain so cloud backup and device-to-device transfer cannot copy vault or preference files.
+- **Corruption handling**: If the vault ever becomes unreadable, writing is refused rather than overwriting it with an empty list. The contents cannot be recovered from TOTPull, but clearing this app's data from system settings removes the broken file and key and lets you import again. The original source apps still hold their copies when extraction was used.
+- **Startup Base32 normalization**: On startup the vault is normalised once: secrets that an older build double-encoded are rewritten to canonical base32 so exports and de-duplication use the same value as code generation.
+
+## Privacy, App Lock, and Vault Actions
+
+### App Lock and Biometrics
+
+- **PIN & lockout**: **App Lock** lives under **Settings → Privacy & display**. Enabling it asks for a 4-to-8 digit PIN, stored only as a salted PBKDF2-HMAC-SHA256 hash. PIN verification runs off the main thread. Failed PIN attempts persist across process restarts: 5–7 failures start a 30-second cooldown, 8–9 failures 2 minutes, and 10 or more 5 minutes. If the wall clock jumps backward, remaining lockout is clamped to that 5-minute maximum.
+- **Lock gate & accessibility isolation**: After a cold start, or after the configurable auto-lock timeout (**Immediately**, 30 seconds, 1 minute, or 5 minutes), TOTPull shows a full-screen `prism_ui` lock gate. While that gate is showing, the codes list, Settings, sheets, and dialogs are unmounted so TalkBack and accessibility dumps see only the lock screen.
+- **Biometrics**: Optional biometric unlock uses `BiometricPrompt` when the device has enrolled biometrics; on API 30+ TOTPull requires `BIOMETRIC_STRONG`. Turning biometric unlock on first runs a live biometric check; canceling or failing that check leaves the option off. When biometric unlock is enabled, both the lock screen and the re-authentication sheet automatically prompt biometrics first (once on open, with PIN fallback).
+- **One-shot suppression for `Immediately` auto-lock**: Setting **Auto-lock** to **Immediately** temporarily suppresses false locks during Xposed target-app imports, camera/QR scanning, entry/group editors, and file/folder pickers via a bounded 3-minute one-shot window, while normal backgrounding (Home, app switcher, or screen off) still locks immediately. Finishing `MainActivity` (for example pressing Back from the codes list to Home) clears any leftover one-shot suppression so the next launch locks immediately. Theme or language recreation does not clear that window.
+- **Re-authentication & secondary activities**: When App Lock is enabled, **Export all** / backup export, **Back up now**, and **Clear vault** require PIN or strong-biometric re-authentication. Edit, group-edit, and QR-scan activities return to that lock gate if the vault is locked, including a cold launch of those screens.
+
+### Screenshot blocking, clipboard, and vault actions
+
+- **Block screenshots**: Applies `FLAG_SECURE` on the codes list, settings, lock gate, Compose entry editor, group editor, and scanner, matching the `secure_screen` preference.
+- **Clipboard & Undo**: Tapping a card copies the current code and shows **Code copied**. The toast does not echo the plaintext OTP digits. **Settings → Privacy & display → Clear copied codes** can wipe that clipboard value after **30 seconds**, **60 seconds**, or leave it (**Off**), unless you copied something else in the meantime. If a vault write fails, the in-memory list rolls back to the previous snapshot. Deleting entries, and advancing an HOTP counter by copying, shows a `prism_ui` Undo banner for five seconds so the previous vault state can be restored.
+- **Backup reminder**: When the vault has entries and no encrypted `.totpull` backup has been saved, or the last encrypted backup is older than 30 days, the codes list shows a backup reminder and **Data & backup** reports **Last encrypted backup**.
+- **QR share cleanup**: Sharing a QR image writes a cache file, grants a temporary read URI, and puts a short caption in `EXTRA_TEXT` rather than the raw `otpauth://` URI. Temporary QR files are cleaned up afterwards.
+- **Compose dialogs (`HostDialogs`) & list actions**: Password, progress, restore-layout, and folder-rename prompts use `prism_ui` Compose dialogs (`HostDialogs`) instead of legacy Material alert dialogs. Multi-select can pin or unpin the chosen rows. Deduplicate confirmation names the keeper entries that will stay. TalkBack labels cover the codes list actions. A source group can be re-synced from its original app.
+
+### Aegis icon pack
+
+- Codes cards use letter badges by default. **Settings → Appearance & language → Icon pack** can optionally install a standard Aegis icon pack ZIP: tap **Download Aegis icon pack** to fetch the official `aegis-icons` release (displaying a live progress bar with percentage and byte size during download and an extraction indicator while unpacking, with concurrent sheet actions disabled), or **Import local ZIP** through the Storage Access Framework.
+- The pack is stored privately under `filesDir/icon_pack/` together with its SHA-256 and release-tag metadata.
+- When a pack is installed, the sheet offers a user-triggered **Check for updates** action (reporting whether the pack is already up to date by SHA-256 or release tag/version, or whether a newer release is available), and **Download Aegis icon pack** skips redundant downloads when the installed pack already matches the latest release.
+- Matching is case-insensitive against issuer names, including domain stems such as `github.com`. SVG icons are rendered with AndroidSVG; unmatched issuers keep the letter badge. **Remove icon pack** deletes the pack immediately.
+- TOTPull never checks for or downloads an icon pack in the background; the `INTERNET` permission is used only when you manually tap Download or Check for updates.
+
+### Onboarding, Widget, Tile, and Editors
+
+- **First-run onboarding (`FirstLaunchOnboardingScreen`)**: Runs as a full-screen 3-page `prism_ui` guide on brand-new installs with an empty vault and unfinished setup, covering offline vault & multi-app extraction, automatic encrypted `.totpull` backups & restore points, and privacy/app lock (with **Skip**, **Start Importing**, and **Enter Vault**; upgrading users with existing entries or completed setup are not interrupted).
+- **Home-screen widget & Quick Settings tile**: `TotpWidgetProvider` and `TotpTileService` never show plaintext codes while App Lock or Hide Codes is on; they show a locked or hidden placeholder instead.
+- **Entry & group editors**: Manual entry and group editing use `prism_ui` Compose `EditEntryActivity` and `EditGroupActivity`. The editor Name field keeps inner padding so text is not clipped by the rounded card corners.
+
+## Predictive Back, System Bars, and Settings Architecture
+
+### Predictive back and transparent system bars
+
+- **ColorOS 17 predictive back workaround**: On ColorOS 17, home-screen predictive back can still play the system return-to-home animation after a cold start, while in-app menus, nested submenus, sheets, dialogs, and editors freeze at the start of the gesture until the window attributes are pushed again. TOTPull re-applies the current window attributes when those activities attach, which restores follow-the-finger progress without toggling **Block screenshots**.
+- **Transparent system bars**: The status and navigation bars stay transparent, including during predictive-back animations, so the gesture pill sits on the page or wallpaper instead of an opaque bar.
+
+### Settings hub and Level-2 pages
+
+- **Level-1 hub**: Short hub with the current-mode card, **Appearance & language**, **Privacy & display**, **Root**, **Xposed**, **Data & backup**, **Version**, and **Project repository** (`https://github.com/blockman3063/TOTPull`). Tapping the repository row opens that URL in the browser; if no browser handles the intent, TOTPull copies the URL and shows a toast.
+- **Level-2 pages & chevrons**: Detailed controls live on `prism_ui` Level-2 pages with a circular back button and follow-the-finger predictive back. Trailing right chevrons appear only on rows that open a Level-2 page or a sheet: **Appearance & language**, **Privacy & display**, **Xposed**, **Data & backup**, **Export all**, and **Manage folders**. Direct actions such as **Language**, **Request scope**, **Restart scoped apps**, **Hot reload**, **Deduplicate vault**, **Clear vault**, and **Project repository** have no trailing chevron.
+- **Appearance & language**:
+  - **Language** opens a compact `prism_ui` bottom sheet with **System default**, **Simplified Chinese**, and **English**, plus a bottom-anchored search bar that filters those options by localized label, native name, and common keywords. The option rows stay dense, and filtered results sit directly above the search bar with no empty gap.
+  - Switching theme crossfades colors in place, and switching language recreates the activity with a short snapshot crossfade; both stay on the **Appearance & language** Level-2 page.
+  - **Icon pack** on that page shows **None** or the installed pack name, version, icon count, and short SHA-256, and opens the `prism_ui` icon-pack sheet.
+- **Xposed page**: Shows framework status, API level, and scoped-versus-installed counts, plus bulk scope request, restart scoped apps, fast path, hot reload, and the supported-apps list with scope badges in the same category-then-label order as **From an app**; when the module is active, each installed app row also places a right-aligned **Request** (when unscoped) or **Remove** (when scoped) scope button via `XposedService` API 102.
+- **Privacy & display page**: Holds **Block screenshots**, hide codes, next-code preview, haptic feedback, **Clear copied codes** (30 seconds / 60 seconds / Off), and **App lock** settings.
+- **Data & backup page**: Shows **Last encrypted backup** and the 3-row **Local auto-backup** section (**Auto-backup settings** sheet, **Back up now**, and **Restore points** sheet).
+- **Dock synchronization**: The floating dock follows live Level-2 progress, so it glides back in with Level-1 as soon as the page slides back or during interactive predictive back, and dock taps stay blocked only while Level-2 is still covering the hub.
