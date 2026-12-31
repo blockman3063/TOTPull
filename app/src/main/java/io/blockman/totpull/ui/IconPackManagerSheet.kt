@@ -10,6 +10,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -19,19 +20,28 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -40,13 +50,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -62,14 +72,22 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -85,9 +103,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** Shared state between the Icon packs L3 subpage and root-level overlays in [SettingsScreen]. */
 @Stable
@@ -101,9 +121,14 @@ internal class IconPackManagerState(
     var isDragging by mutableStateOf(false)
 
     val packCheckResults = mutableStateMapOf<String, UpdateCheckResult>()
+    private val inFlightChecks = mutableSetOf<String>()
+    private var activeCheckCount by mutableIntStateOf(0)
     var bulkChecking by mutableStateOf(false)
     var activeSourceId by mutableStateOf<String?>(null)
     var downloadProgress by mutableStateOf(DownloadProgress())
+
+    val anyChecking: Boolean
+        get() = bulkChecking || activeCheckCount > 0
 
     var showAddSheet by mutableStateOf(false)
     var displayedAddSheet by mutableStateOf(false)
@@ -162,6 +187,7 @@ internal class IconPackManagerState(
         addSheetBackProgress = 0f
         displayedAddSheet = true
         showAddSheet = true
+        ensureOnlineChecked()
     }
 
     fun dismissAddSheet() {
@@ -178,6 +204,12 @@ internal class IconPackManagerState(
         menuPackId = meta.id
         menuMetaSnapshot = meta
         menuExpanded = true
+        if (meta.sourceId.isNotBlank()) {
+            val cached = packCheckResults[meta.sourceId]
+            if (cached == null || cached.state == UpdateCheckState.IDLE) {
+                checkPack(meta.sourceId)
+            }
+        }
     }
 
     fun refreshMenuAnchor(overlayCoords: LayoutCoordinates?) {
@@ -212,34 +244,72 @@ internal class IconPackManagerState(
     }
 
     fun checkPack(sourceId: String) {
-        if (sourceId.isBlank()) return
+        if (sourceId.isBlank() || !inFlightChecks.add(sourceId)) return
+        activeCheckCount++
         packCheckResults[sourceId] = UpdateCheckResult(
             state = UpdateCheckState.CHECKING,
             downloadUrl = ""
         )
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                IconPackManager.checkPresetPackUpdate(context, sourceId)
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    IconPackManager.checkPresetPackUpdate(context, sourceId)
+                }
+                if (installed.any { it.sourceId == sourceId }) {
+                    packCheckResults[sourceId] = result
+                } else {
+                    packCheckResults.remove(sourceId)
+                }
+            } finally {
+                inFlightChecks.remove(sourceId)
+                activeCheckCount = (activeCheckCount - 1).coerceAtLeast(0)
             }
-            packCheckResults[sourceId] = result
+        }
+    }
+
+    /** Automatically checks installed preset packs once per session (cached in [packCheckResults]). */
+    fun ensureOnlineChecked() {
+        val unchecked = installed
+            .filter { it.sourceId.isNotBlank() }
+            .map { it.sourceId }
+            .distinct()
+            .filter { sourceId ->
+                sourceId !in inFlightChecks &&
+                    packCheckResults[sourceId]?.state.let {
+                        it == null || it == UpdateCheckState.IDLE
+                    }
+            }
+        for (sourceId in unchecked) {
+            checkPack(sourceId)
         }
     }
 
     fun checkAllOnline() {
         val online = installed.filter { it.sourceId.isNotBlank() }.map { it.sourceId }.distinct()
-        if (online.isEmpty() || bulkChecking) return
+        if (online.isEmpty() || anyChecking) return
         bulkChecking = true
         scope.launch {
             try {
                 for (sourceId in online) {
+                    if (!inFlightChecks.add(sourceId)) continue
+                    activeCheckCount++
                     packCheckResults[sourceId] = UpdateCheckResult(
                         state = UpdateCheckState.CHECKING,
                         downloadUrl = ""
                     )
-                    val result = withContext(Dispatchers.IO) {
-                        IconPackManager.checkPresetPackUpdate(context, sourceId)
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            IconPackManager.checkPresetPackUpdate(context, sourceId)
+                        }
+                        if (installed.any { it.sourceId == sourceId }) {
+                            packCheckResults[sourceId] = result
+                        } else {
+                            packCheckResults.remove(sourceId)
+                        }
+                    } finally {
+                        inFlightChecks.remove(sourceId)
+                        activeCheckCount = (activeCheckCount - 1).coerceAtLeast(0)
                     }
-                    packCheckResults[sourceId] = result
                 }
             } finally {
                 bulkChecking = false
@@ -265,24 +335,29 @@ internal class IconPackManagerState(
             downloadProgress = DownloadProgress()
             bumpList()
             when {
-                result.ok && result.alreadyUpToDate ->
+                result.ok -> {
+                    val installedMeta = result.meta
+                    val version = installedMeta?.releaseTag?.ifBlank { installedMeta.version }.orEmpty()
+                    val sha = installedMeta?.sha256.orEmpty()
+                    packCheckResults[sourceId] = UpdateCheckResult(
+                        state = UpdateCheckState.UP_TO_DATE,
+                        localVersion = version,
+                        remoteVersion = version,
+                        localSha256 = sha,
+                        remoteSha256 = sha,
+                        downloadUrl = ""
+                    )
+                    val toastRes = when {
+                        result.alreadyUpToDate -> R.string.icon_pack_skip_download
+                        result.updatedFromVersion.isNotBlank() -> R.string.icon_pack_updated
+                        else -> R.string.icon_pack_installed
+                    }
                     Toast.makeText(
                         context,
-                        context.getString(R.string.icon_pack_skip_download),
+                        context.getString(toastRes),
                         Toast.LENGTH_SHORT
                     ).show()
-                result.ok && result.updatedFromVersion.isNotBlank() ->
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.icon_pack_updated),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                result.ok ->
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.icon_pack_installed),
-                        Toast.LENGTH_SHORT
-                    ).show()
+                }
                 else -> {
                     val msg = context.getString(R.string.icon_pack_download_failed)
                     onError?.invoke(msg)
@@ -344,6 +419,9 @@ internal fun IconPackManagerPage(
     overlayCoordsProvider: () -> LayoutCoordinates?,
     modifier: Modifier = Modifier
 ) {
+    LaunchedEffect(state.installed) {
+        state.ensureOnlineChecked()
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -351,7 +429,7 @@ internal fun IconPackManagerPage(
     ) {
         IconPackManagerToolbar(
             showCheckAll = state.onlineInstalled,
-            checkAllEnabled = !state.bulkChecking && !state.downloading,
+            checkAllEnabled = !state.anyChecking && !state.downloading,
             onCheckAll = { state.checkAllOnline() },
             onAdd = { state.openAddSheet() }
         )
@@ -382,6 +460,9 @@ internal fun IconPackManagerOverlays(
         ?: state.menuPackId?.let { id -> state.installed.find { it.id == id } }
     if (menuMeta != null || state.menuAnimating) {
         val currentMeta = menuMeta
+        val menuCheckResult = currentMeta?.let {
+            state.packCheckResults[it.sourceId.ifBlank { it.id }]
+        }
         Box(Modifier.fillMaxSize().zIndex(3f)) {
             FlClashPopoverMenu(
                 expanded = state.menuExpanded && currentMeta != null,
@@ -391,6 +472,7 @@ internal fun IconPackManagerOverlays(
                 items = if (currentMeta != null) {
                     iconPackRowMenuItems(
                         meta = currentMeta,
+                        checkResult = menuCheckResult,
                         downloading = state.downloading,
                         onCheckUpdate = {
                             state.dismissMenu()
@@ -424,6 +506,9 @@ internal fun IconPackManagerOverlays(
                     installed = state.installed,
                     externalActiveSourceId = state.activeSourceId,
                     externalDownloadProgress = state.downloadProgress,
+                    externalPackCheckResults = state.packCheckResults,
+                    externalOnCheckPack = { sourceId -> state.checkPack(sourceId) },
+                    externalOnEnsureChecked = { state.ensureOnlineChecked() },
                     externalStartDownload = { sourceId, onError ->
                         state.startDownload(sourceId, onError)
                     },
@@ -498,6 +583,141 @@ private fun IconPackManagerToolbar(
     }
 }
 
+/**
+ * Local drag-reorder state mirroring [DragVisualState] + [DragOverlay] in `CodesScreen.kt`.
+ */
+@Stable
+private class IconPackDragState {
+    var activeKey by mutableStateOf<String?>(null)
+    var dy by mutableFloatStateOf(0f)
+    var baseOffset by mutableFloatStateOf(0f)
+    var grabFingerYInList by mutableFloatStateOf(0f)
+    var lastFingerY by mutableFloatStateOf(-1f)
+    var containerTopInRoot by mutableFloatStateOf(0f)
+    var settling by mutableStateOf(false)
+
+    var overlayMeta by mutableStateOf<IconPackManager.PackMeta?>(null)
+    var overlayRank by mutableIntStateOf(1)
+    var overlayCheckResult by mutableStateOf<UpdateCheckResult?>(null)
+    var overlayDownloading by mutableStateOf(false)
+    var overlayDownloadProgress by mutableStateOf(DownloadProgress())
+
+    var slotOffset: () -> Float = { 0f }
+    var onSettledCommit: () -> Unit = {}
+
+    fun settled() {
+        settling = false
+        activeKey = null
+        overlayMeta = null
+        lastFingerY = -1f
+        onSettledCommit()
+    }
+}
+
+@Composable
+private fun IconPackDragOverlay(
+    drag: IconPackDragState,
+    overlayRootTopInRoot: Float
+) {
+    val meta = drag.overlayMeta ?: return
+
+    val flyBack = remember { Animatable(0f) }
+    val liftScale = remember { Animatable(1f) }
+    val liftShadow = remember { Animatable(0f) }
+
+    LaunchedEffect(meta.id) {
+        liftScale.snapTo(1f)
+        liftShadow.snapTo(0f)
+        flyBack.snapTo(0f)
+        launch {
+            liftScale.animateTo(
+                1.045f,
+                spring(dampingRatio = 0.76f, stiffness = 460f)
+            )
+        }
+        liftShadow.animateTo(
+            22f,
+            spring(dampingRatio = 0.76f, stiffness = 460f)
+        )
+    }
+
+    LaunchedEffect(drag.settling) {
+        if (drag.settling) {
+            // Wait one layout frame so any swap triggered right before release has already
+            // updated LazyListState.layoutInfo before computing the fly-back target.
+            withFrameNanos { }
+            val startY = drag.baseOffset + drag.dy
+            val delta = drag.slotOffset() - startY
+            flyBack.snapTo(0f)
+            coroutineScope {
+                launch {
+                    flyBack.animateTo(
+                        delta,
+                        spring(dampingRatio = 0.88f, stiffness = 420f)
+                    )
+                }
+                launch {
+                    liftScale.animateTo(
+                        0.955f,
+                        tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                    )
+                    liftScale.animateTo(
+                        1.00f,
+                        spring(dampingRatio = 0.62f, stiffness = 480f)
+                    )
+                }
+                launch {
+                    liftShadow.animateTo(
+                        0f,
+                        tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    )
+                }
+            }
+            liftScale.snapTo(1f)
+            liftShadow.snapTo(0f)
+            drag.settled()
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .offset {
+                IntOffset(
+                    0,
+                    (drag.containerTopInRoot - overlayRootTopInRoot +
+                        drag.baseOffset + drag.dy + flyBack.value).roundToInt()
+                )
+            }
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .graphicsLayer {
+                    shape = RoundedCornerShape(FlCorners.Card)
+                    shadowElevation = liftShadow.value
+                    scaleX = liftScale.value
+                    scaleY = liftScale.value
+                }
+        ) {
+            InstalledPackCard(
+                rank = drag.overlayRank,
+                meta = meta,
+                checkResult = drag.overlayCheckResult,
+                downloading = drag.overlayDownloading,
+                downloadProgress = drag.overlayDownloadProgress,
+                dragActive = false,
+                onMenuClick = {},
+                onDragStart = { _, _ -> },
+                onDragMove = { _, _ -> },
+                onDragEnd = {},
+                onHandleCoords = {}
+            )
+        }
+    }
+}
+
 @Composable
 private fun IconPackInstalledReorderList(
     packs: List<IconPackManager.PackMeta>,
@@ -513,103 +733,121 @@ private fun IconPackInstalledReorderList(
 ) {
     val haptics = LocalHapticFeedback.current
     val colors = FlTheme.colors
-    val scrollState = rememberScrollState()
-    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val listState = rememberLazyListState()
+    val drag = remember { IconPackDragState() }
+    val listCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val handleCoordsMap = remember { mutableMapOf<String, LayoutCoordinates?>() }
+    var overlayRootTopInRoot by remember { mutableFloatStateOf(0f) }
 
-    var dragId by remember { mutableStateOf<String?>(null) }
-    var dragInitialCenter by remember { mutableFloatStateOf(0f) }
-    var dragFingerDeltaY by remember { mutableFloatStateOf(0f) }
-    var settling by remember { mutableStateOf(false) }
-
-    val itemSlotTops = remember { mutableStateMapOf<String, Float>() }
-    val itemHeights = remember { mutableStateMapOf<String, Float>() }
-    val listContentCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val currentOrder = remember { mutableListOf<String>() }
+    val packsState = rememberUpdatedState(packs)
+    val onReorderState = rememberUpdatedState(onReorder)
+    val onReorderCommitState = rememberUpdatedState(onReorderCommit)
+    val onDragActiveChangedState = rememberUpdatedState(onDragActiveChanged)
 
     LaunchedEffect(packs) {
-        if (dragId == null && !settling) {
+        if (drag.activeKey == null && !drag.settling) {
             currentOrder.clear()
             currentOrder.addAll(packs.map { it.id })
         }
     }
 
-    val liftScale = remember { Animatable(1f) }
-    val liftShadow = remember { Animatable(0f) }
-    val flyBack = remember { Animatable(0f) }
+    val checkSwap: (Float) -> Unit = checkSwap@{ rawY ->
+        val draggedKey = drag.activeKey ?: return@checkSwap
+        if (currentOrder.size < 2 || drag.settling) return@checkSwap
+        val layout = listState.layoutInfo
+        val y = rawY.coerceIn(
+            layout.viewportStartOffset.toFloat(),
+            (layout.viewportEndOffset.toFloat() - 1f).coerceAtLeast(
+                layout.viewportStartOffset.toFloat()
+            )
+        )
+        val draggedInfo = layout.visibleItemsInfo.firstOrNull { it.key == draggedKey }
+            ?: return@checkSwap
+        val targetInfo = layout.visibleItemsInfo.firstOrNull {
+            it.key in currentOrder && y >= it.offset && y < it.offset + it.size
+        } ?: return@checkSwap
+        val targetKey = targetInfo.key as? String ?: return@checkSwap
+        if (targetKey == draggedKey) return@checkSwap
 
-    LaunchedEffect(dragId) {
-        if (dragId != null) {
-            liftScale.snapTo(1f)
-            liftShadow.snapTo(0f)
-            launch {
-                liftScale.animateTo(1.04f, spring(dampingRatio = 0.76f, stiffness = 460f))
-            }
-            launch {
-                liftShadow.animateTo(22f, spring(dampingRatio = 0.76f, stiffness = 460f))
-            }
+        val draggedCenter = draggedInfo.offset + draggedInfo.size / 2f
+        val targetCenter = targetInfo.offset + targetInfo.size / 2f
+        val crossed = if (targetCenter > draggedCenter) {
+            y >= targetCenter
+        } else {
+            y <= targetCenter
         }
-    }
+        if (!crossed) return@checkSwap
 
-    fun slotCenter(id: String): Float {
-        return (itemSlotTops[id] ?: 0f) + (itemHeights[id] ?: 0f) / 2f
-    }
-
-    fun swapIfNeeded() {
-        val dragged = dragId ?: return
-        if (currentOrder.size < 2) return
-        val fromIdx = currentOrder.indexOf(dragged)
-        if (fromIdx < 0) return
-        val desiredCenter = dragInitialCenter + dragFingerDeltaY
-
-        var targetIdx = -1
-        for (idx in currentOrder.indices) {
-            if (idx == fromIdx) continue
-            val candidateId = currentOrder[idx]
-            if (candidateId !in itemSlotTops || candidateId !in itemHeights) continue
-            val center = slotCenter(candidateId)
-            val crossed = (idx > fromIdx && desiredCenter > center) ||
-                (idx < fromIdx && desiredCenter < center)
-            if (crossed) {
-                targetIdx = idx
-                break
-            }
-        }
-        if (targetIdx < 0) return
+        val fromIdx = currentOrder.indexOf(draggedKey)
+        val toIdx = currentOrder.indexOf(targetKey)
+        if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) return@checkSwap
 
         val moved = currentOrder.removeAt(fromIdx)
-        currentOrder.add(targetIdx, moved)
+        currentOrder.add(toIdx, moved)
+        drag.overlayRank = toIdx + 1
         if (UiBridge.hapticFeedback.value) {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
-        onReorder(currentOrder.toList())
+        onReorderState.value(currentOrder.toList())
+    }
+
+    LaunchedEffect(drag.activeKey) {
+        val edge = with(density) { 56.dp.toPx() }
+        val maxSpeed = with(density) { 16.dp.toPx() }
+        while (drag.activeKey != null && !drag.settling && isActive) {
+            val y = drag.lastFingerY
+            if (y != -1f) {
+                val layout = listState.layoutInfo
+                val top = layout.viewportStartOffset.toFloat()
+                val bottom = layout.viewportEndOffset.toFloat()
+                val delta = when {
+                    y < top + edge -> {
+                        val depth = ((top + edge - y) / edge).coerceIn(0f, 1f)
+                        -maxSpeed * depth
+                    }
+                    y > bottom - edge -> {
+                        val depth = ((y - (bottom - edge)) / edge).coerceIn(0f, 1f)
+                        maxSpeed * depth
+                    }
+                    else -> 0f
+                }
+                if (delta != 0f) {
+                    listState.scrollBy(delta)
+                    checkSwap(drag.lastFingerY)
+                }
+            }
+            withFrameNanos { }
+        }
+    }
+
+    drag.slotOffset = {
+        val layout = listState.layoutInfo
+        val info = layout.visibleItemsInfo.firstOrNull { it.key == drag.activeKey }
+        if (info != null) {
+            info.offset.toFloat()
+        } else {
+            val idx = currentOrder.indexOfFirst { it == drag.activeKey }
+            val listIdx = if (idx >= 0) idx + 2 else -1
+            when {
+                listIdx < 0 -> drag.baseOffset
+                listIdx <= listState.firstVisibleItemIndex ->
+                    layout.viewportStartOffset.toFloat()
+                else -> layout.viewportEndOffset.toFloat()
+            }
+        }
+    }
+    drag.onSettledCommit = {
+        val finalIds = currentOrder.toList()
+        onDragActiveChangedState.value(false)
+        onReorderCommitState.value(finalIds)
     }
 
     fun endDrag(id: String) {
-        if (dragId != id || settling) return
-        settling = true
-        scope.launch {
-            withFrameNanos { }
-            val startTranslation = (dragInitialCenter + dragFingerDeltaY) - slotCenter(id)
-            flyBack.snapTo(startTranslation)
-            coroutineScope {
-                launch {
-                    flyBack.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 420f))
-                }
-                launch {
-                    liftShadow.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
-                }
-                launch {
-                    liftScale.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 480f))
-                }
-            }
-            val finalIds = currentOrder.toList()
-            dragId = null
-            dragFingerDeltaY = 0f
-            settling = false
-            flyBack.snapTo(0f)
-            onDragActiveChanged(false)
-            onReorderCommit(finalIds)
-        }
+        if (drag.activeKey != id || drag.settling) return
+        drag.lastFingerY = -1f
+        drag.settling = true
     }
 
     if (packs.isEmpty()) {
@@ -652,101 +890,143 @@ private fun IconPackInstalledReorderList(
         return
     }
 
-    val cardShape = RoundedCornerShape(FlCorners.Card)
     val downloading = downloadProgress.stage != DownloadStage.IDLE
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Column(
+    Box(
         modifier
             .fillMaxSize()
-            .verticalScroll(scrollState, enabled = dragId == null)
-            .onGloballyPositioned { coords -> listContentCoords[0] = coords }
-            .padding(bottom = 28.dp)
-            .navigationBarsPadding()
+            .onGloballyPositioned { coords ->
+                overlayRootTopInRoot = coords.positionInRoot().y
+            }
     ) {
-        BasicText(
-            text = stringResource(R.string.icon_pack_priority_hint),
-            style = TextStyle(
-                color = colors.onSurfaceSecondary,
-                fontSize = 12.5.sp,
-                lineHeight = 17.sp,
-                letterSpacing = 0.sp
-            ),
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = drag.activeKey == null && !drag.settling,
+            contentPadding = PaddingValues(bottom = 28.dp + navBottom),
             modifier = Modifier
-                .padding(horizontal = 4.dp)
-                .padding(bottom = 10.dp)
-        )
-        packs.forEachIndexed { index, meta ->
-            key(meta.id) {
-                val dragging = dragId == meta.id
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    listCoordsRef[0] = coords
+                    drag.containerTopInRoot = coords.positionInRoot().y
+                }
+        ) {
+            // Static non-moving anchor at index 0: keeps LazyColumn from auto-scrolling
+            // when the first real pack card swaps positions.
+            item(key = "__top_anchor__") {
+                Spacer(Modifier.height(2.dp))
+            }
+            item(key = "__priority_hint__") {
+                BasicText(
+                    text = stringResource(R.string.icon_pack_priority_hint),
+                    style = TextStyle(
+                        color = colors.onSurfaceSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        letterSpacing = 0.sp
+                    ),
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .padding(bottom = 10.dp)
+                )
+            }
+            itemsIndexed(packs, key = { _, meta -> meta.id }) { index, meta ->
+                val dragging = drag.activeKey == meta.id
                 val rank = index + 1
                 val checkKey = meta.sourceId.ifBlank { meta.id }
+                val checkResult = packCheckResults[checkKey]
                 val rowDownloading = downloading &&
                     meta.sourceId.isNotBlank() &&
                     activeSourceId == meta.sourceId
                 Box(
                     Modifier
+                        .animateItem(
+                            placementSpec = if (dragging) {
+                                null
+                            } else {
+                                spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            }
+                        )
+                        .zIndex(if (dragging) 1f else 0f)
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
-                        .zIndex(if (dragging) 2f else 0f)
-                        .onGloballyPositioned { coords ->
-                            val parent = listContentCoords[0]
-                            if (parent != null && parent.isAttached && coords.isAttached) {
-                                val top = parent.localPositionOf(coords, Offset.Zero).y
-                                itemSlotTops[meta.id] = top
-                                itemHeights[meta.id] = coords.size.height.toFloat()
-                            }
-                        }
-                        .graphicsLayer {
-                            if (dragging && !settling) {
-                                translationY = (dragInitialCenter + dragFingerDeltaY) -
-                                    slotCenter(meta.id)
-                            } else if (dragging && settling) {
-                                translationY = flyBack.value
-                            }
-                            if (dragging) {
-                                scaleX = liftScale.value
-                                scaleY = liftScale.value
-                                shadowElevation = liftShadow.value
-                                shape = cardShape
-                                clip = false
-                            }
-                        }
+                        .alpha(if (dragging) 0f else 1f)
                 ) {
                     InstalledPackCard(
                         rank = rank,
                         meta = meta,
-                        checkResult = packCheckResults[checkKey],
+                        checkResult = checkResult,
                         downloading = rowDownloading,
                         downloadProgress = if (rowDownloading) downloadProgress else DownloadProgress(),
-                        dragGhost = dragging,
+                        dragActive = drag.activeKey != null || drag.settling,
                         onMenuClick = { anchorCoords -> onOpenMenu(meta, anchorCoords) },
-                        dragHandleModifier = Modifier.pointerInput(meta.id) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    if (dragId != null || settling) return@detectDragGesturesAfterLongPress
-                                    if (UiBridge.hapticFeedback.value) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    }
-                                    currentOrder.clear()
-                                    currentOrder.addAll(packs.map { it.id })
-                                    dragId = meta.id
-                                    dragInitialCenter = slotCenter(meta.id)
-                                    dragFingerDeltaY = 0f
-                                    onDragActiveChanged(true)
-                                },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    if (dragId == meta.id && !settling) {
-                                        dragFingerDeltaY += amount.y
-                                        swapIfNeeded()
-                                    }
-                                },
-                                onDragEnd = { endDrag(meta.id) },
-                                onDragCancel = { endDrag(meta.id) }
-                            )
-                        }
+                        onHandleCoords = { coords -> handleCoordsMap[meta.id] = coords },
+                        onDragStart = { startOffset, handleCoords ->
+                            if (drag.activeKey != null || drag.settling) return@InstalledPackCard
+                            val info = listState.layoutInfo.visibleItemsInfo
+                                .firstOrNull { it.key == meta.id }
+                                ?: return@InstalledPackCard
+                            val listCoords = listCoordsRef[0]
+                            val fingerY = if (listCoords != null &&
+                                handleCoords != null &&
+                                listCoords.isAttached &&
+                                handleCoords.isAttached
+                            ) {
+                                listCoords.localPositionOf(handleCoords, startOffset).y
+                            } else {
+                                info.offset.toFloat() + info.size / 2f
+                            }
+                            if (UiBridge.hapticFeedback.value) {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                            currentOrder.clear()
+                            currentOrder.addAll(packsState.value.map { it.id })
+                            drag.activeKey = meta.id
+                            drag.baseOffset = info.offset.toFloat()
+                            drag.grabFingerYInList = fingerY
+                            drag.dy = 0f
+                            drag.lastFingerY = fingerY
+                            drag.overlayMeta = meta
+                            drag.overlayRank = currentOrder.indexOf(meta.id).let {
+                                if (it >= 0) it + 1 else rank
+                            }
+                            drag.overlayCheckResult = checkResult
+                            drag.overlayDownloading = rowDownloading
+                            drag.overlayDownloadProgress = if (rowDownloading) {
+                                downloadProgress
+                            } else {
+                                DownloadProgress()
+                            }
+                            onDragActiveChangedState.value(true)
+                        },
+                        onDragMove = { pointerPos, deltaY ->
+                            if (drag.activeKey == meta.id && !drag.settling) {
+                                val handleCoords = handleCoordsMap[meta.id]
+                                val fingerY = if (handleCoords != null && handleCoords.isAttached) {
+                                    handleCoords.localToRoot(pointerPos).y - drag.containerTopInRoot
+                                } else {
+                                    drag.lastFingerY + deltaY
+                                }
+                                drag.dy = fingerY - drag.grabFingerYInList
+                                drag.lastFingerY = fingerY
+                                checkSwap(fingerY)
+                            }
+                        },
+                        onDragEnd = { endDrag(meta.id) }
                     )
                 }
+            }
+        }
+
+        if (drag.overlayMeta != null) {
+            Box(Modifier.fillMaxSize().zIndex(2f)) {
+                IconPackDragOverlay(
+                    drag = drag,
+                    overlayRootTopInRoot = overlayRootTopInRoot
+                )
             }
         }
     }
@@ -759,9 +1039,12 @@ private fun InstalledPackCard(
     checkResult: UpdateCheckResult?,
     downloading: Boolean,
     downloadProgress: DownloadProgress,
-    dragGhost: Boolean,
+    dragActive: Boolean,
     onMenuClick: (LayoutCoordinates?) -> Unit,
-    dragHandleModifier: Modifier
+    onHandleCoords: (LayoutCoordinates?) -> Unit,
+    onDragStart: (Offset, LayoutCoordinates?) -> Unit,
+    onDragMove: (Offset, Float) -> Unit,
+    onDragEnd: () -> Unit
 ) {
     val colors = FlTheme.colors
     val version = meta.releaseTag.ifBlank { meta.version }
@@ -771,11 +1054,16 @@ private fun InstalledPackCard(
     } else {
         stringResource(R.string.icon_pack_row_meta, version, meta.iconCount)
     }
-    val cardAlpha = if (dragGhost) 0.96f else 1f
+    val onMenuClickState = rememberUpdatedState(onMenuClick)
+    val onDragStartState = rememberUpdatedState(onDragStart)
+    val onDragMoveState = rememberUpdatedState(onDragMove)
+    val onDragEndState = rememberUpdatedState(onDragEnd)
+    val dragActiveState = rememberUpdatedState(dragActive)
+    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(cardAlpha)
             .clip(RoundedCornerShape(FlCorners.Card))
             .background(colors.card)
             .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
@@ -847,32 +1135,77 @@ private fun InstalledPackCard(
                 }
             }
         }
+        val handleDesc = stringResource(R.string.icon_pack_drag_handle_desc)
+        // Single merged trailing handle mirroring CodesScreen's MenuDragHandle:
+        // tap opens the anchored FlPopoverMenu, long-press + drag reorders priority.
         Box(
-            modifier = dragHandleModifier
-                .width(42.dp)
-                .height(44.dp),
+            modifier = Modifier
+                .size(44.dp)
+                .onGloballyPositioned { coords ->
+                    handleCoords = coords
+                    onHandleCoords(coords)
+                }
+                .semantics {
+                    contentDescription = handleDesc
+                    role = Role.Button
+                    onClick {
+                        if (!dragActiveState.value) {
+                            onMenuClickState.value(handleCoords)
+                        }
+                        true
+                    }
+                }
+                .pointerInput(meta.id) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (dragActiveState.value) continue
+                            val downPos = down.position
+                            val tapped = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                var validTap = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (dragActiveState.value || change == null) break
+                                    val pos = change.position
+                                    val outOfBounds = pos.x < 0f || pos.x > size.width.toFloat() ||
+                                        pos.y < 0f || pos.y > size.height.toFloat()
+                                    val movedTooFar = (pos - downPos).getDistance() > slop
+                                    if (change.isConsumed || outOfBounds || movedTooFar) break
+                                    if (!change.pressed) {
+                                        validTap = true
+                                        break
+                                    }
+                                }
+                                validTap
+                            }
+                            if (tapped == true && !dragActiveState.value) {
+                                onMenuClickState.value(handleCoords)
+                            }
+                        }
+                    }
+                }
+                .pointerInput(meta.id) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { startOffset ->
+                            onDragStartState.value(startOffset, handleCoords)
+                        },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            onDragMoveState.value(change.position, amount.y)
+                        },
+                        onDragEnd = { onDragEndState.value() },
+                        onDragCancel = { onDragEndState.value() }
+                    )
+                },
             contentAlignment = Alignment.Center
         ) {
             Image(
                 painter = painterResource(R.drawable.ic_menu),
-                contentDescription = stringResource(R.string.icon_pack_drag_handle_desc),
+                contentDescription = null,
                 colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
                 modifier = Modifier.size(19.dp)
-            )
-        }
-        var menuAnchorCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .onGloballyPositioned { coords -> menuAnchorCoords = coords }
-                .clickable { onMenuClick(menuAnchorCoords) },
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(R.drawable.ic_more_vert),
-                contentDescription = stringResource(R.string.entry_menu_desc),
-                colorFilter = ColorFilter.tint(colors.onSurfaceTertiary),
-                modifier = Modifier.size(20.dp)
             )
         }
     }
@@ -906,28 +1239,42 @@ private fun iconPackUpdateStatusText(checkResult: UpdateCheckResult): String? {
 @Composable
 private fun iconPackRowMenuItems(
     meta: IconPackManager.PackMeta,
+    checkResult: UpdateCheckResult?,
     downloading: Boolean,
     onCheckUpdate: () -> Unit,
     onUpdateNow: () -> Unit,
     onRemove: () -> Unit
 ): List<FlMenuItem> {
     val online = meta.sourceId.isNotBlank()
+    val checkState = checkResult?.state
     return buildList {
         if (online) {
+            val isChecking = checkState == UpdateCheckState.CHECKING
             add(
                 FlMenuEntry(
                     id = "check",
                     label = stringResource(R.string.icon_pack_check_update),
                     iconRes = R.drawable.ic_check,
-                    onClick = onCheckUpdate
+                    onClick = if (isChecking || downloading) null else onCheckUpdate
                 )
             )
+            val updateLabel = when (checkState) {
+                UpdateCheckState.CHECKING -> stringResource(R.string.icon_pack_action_checking)
+                UpdateCheckState.UP_TO_DATE -> stringResource(R.string.icon_pack_action_up_to_date)
+                else -> stringResource(R.string.icon_pack_action_update)
+            }
+            val updateIcon = if (checkState == UpdateCheckState.UP_TO_DATE) {
+                R.drawable.ic_check
+            } else {
+                R.drawable.ic_download
+            }
+            val updateEnabled = checkState == UpdateCheckState.UPDATE_AVAILABLE && !downloading
             add(
                 FlMenuEntry(
                     id = "update",
-                    label = stringResource(R.string.icon_pack_action_update),
-                    iconRes = R.drawable.ic_download,
-                    onClick = if (downloading) null else onUpdateNow
+                    label = updateLabel,
+                    iconRes = updateIcon,
+                    onClick = if (updateEnabled) onUpdateNow else null
                 )
             )
         }
@@ -954,6 +1301,9 @@ internal fun AddIconPackSheetContent(
     onDismiss: () -> Unit,
     externalActiveSourceId: String? = null,
     externalDownloadProgress: DownloadProgress? = null,
+    externalPackCheckResults: Map<String, UpdateCheckResult>? = null,
+    externalOnCheckPack: ((sourceId: String) -> Unit)? = null,
+    externalOnEnsureChecked: (() -> Unit)? = null,
     externalStartDownload: ((sourceId: String, onError: (String) -> Unit) -> Unit)? = null
 ) {
     val colors = FlTheme.colors
@@ -968,9 +1318,12 @@ internal fun AddIconPackSheetContent(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var localActiveSourceId by remember { mutableStateOf<String?>(null) }
     var localDownloadProgress by remember { mutableStateOf(DownloadProgress()) }
+    val localCheckResults = remember { mutableStateMapOf<String, UpdateCheckResult>() }
+    val localInFlightChecks = remember { mutableSetOf<String>() }
 
     val activeSourceId = externalActiveSourceId ?: localActiveSourceId
     val downloadProgress = externalDownloadProgress ?: localDownloadProgress
+    val checkResults = externalPackCheckResults ?: localCheckResults
     val downloading = downloadProgress.stage != DownloadStage.IDLE
     val actionsEnabled = !importBusy && !downloading
 
@@ -984,6 +1337,52 @@ internal fun AddIconPackSheetContent(
     fun bump() {
         listEpoch++
         onInstalledChanged()
+    }
+
+    fun checkLocalPack(sourceId: String) {
+        if (sourceId.isBlank() || !localInFlightChecks.add(sourceId)) return
+        localCheckResults[sourceId] = UpdateCheckResult(
+            state = UpdateCheckState.CHECKING,
+            downloadUrl = ""
+        )
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    IconPackManager.checkPresetPackUpdate(context, sourceId)
+                }
+                localCheckResults[sourceId] = result
+            } finally {
+                localInFlightChecks.remove(sourceId)
+            }
+        }
+    }
+
+    fun checkPack(sourceId: String) {
+        if (externalOnCheckPack != null) {
+            externalOnCheckPack(sourceId)
+        } else {
+            checkLocalPack(sourceId)
+        }
+    }
+
+    LaunchedEffect(installedLive) {
+        if (externalOnEnsureChecked != null) {
+            externalOnEnsureChecked()
+        } else {
+            val unchecked = installedLive
+                .filter { it.sourceId.isNotBlank() }
+                .map { it.sourceId }
+                .distinct()
+                .filter { sourceId ->
+                    sourceId !in localInFlightChecks &&
+                        localCheckResults[sourceId]?.state.let {
+                            it == null || it == UpdateCheckState.IDLE
+                        }
+                }
+            for (sourceId in unchecked) {
+                checkLocalPack(sourceId)
+            }
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1027,11 +1426,26 @@ internal fun AddIconPackSheetContent(
             localDownloadProgress = DownloadProgress()
             bump()
             when {
-                result.ok && result.alreadyUpToDate ->
-                    Toast.makeText(context, skipToast, Toast.LENGTH_SHORT).show()
-                result.ok && result.updatedFromVersion.isNotBlank() ->
-                    Toast.makeText(context, updatedToast, Toast.LENGTH_SHORT).show()
-                result.ok -> Toast.makeText(context, installedToast, Toast.LENGTH_SHORT).show()
+                result.ok -> {
+                    val meta = result.meta
+                    val version = meta?.releaseTag?.ifBlank { meta.version }.orEmpty()
+                    val sha = meta?.sha256.orEmpty()
+                    localCheckResults[sourceId] = UpdateCheckResult(
+                        state = UpdateCheckState.UP_TO_DATE,
+                        localVersion = version,
+                        remoteVersion = version,
+                        localSha256 = sha,
+                        remoteSha256 = sha,
+                        downloadUrl = ""
+                    )
+                    when {
+                        result.alreadyUpToDate ->
+                            Toast.makeText(context, skipToast, Toast.LENGTH_SHORT).show()
+                        result.updatedFromVersion.isNotBlank() ->
+                            Toast.makeText(context, updatedToast, Toast.LENGTH_SHORT).show()
+                        else -> Toast.makeText(context, installedToast, Toast.LENGTH_SHORT).show()
+                    }
+                }
                 else -> {
                     errorMessage = downloadFailed
                     Toast.makeText(context, downloadFailed, Toast.LENGTH_SHORT).show()
@@ -1065,15 +1479,18 @@ internal fun AddIconPackSheetContent(
                 val installedMeta = installedLive.firstOrNull {
                     it.id == source.id || it.sourceId == source.id
                 }
+                val checkResult = if (installedMeta != null) checkResults[source.id] else null
                 val active = activeSourceId == source.id
                 val rowDownloading = active && downloadProgress.stage != DownloadStage.IDLE
                 PresetSourceRow(
                     source = source,
                     installedMeta = installedMeta,
+                    checkResult = checkResult,
                     downloading = rowDownloading,
                     downloadProgress = if (active) downloadProgress else DownloadProgress(),
                     actionsEnabled = actionsEnabled && !rowDownloading,
-                    onDownload = { startDownload(source.id) }
+                    onDownload = { startDownload(source.id) },
+                    onCheckUpdate = { checkPack(source.id) }
                 )
             }
         }
@@ -1125,14 +1542,17 @@ internal fun IconPackSheetContent(onDismiss: () -> Unit) {
 private fun PresetSourceRow(
     source: IconPackSource,
     installedMeta: IconPackManager.PackMeta?,
+    checkResult: UpdateCheckResult?,
     downloading: Boolean,
     downloadProgress: DownloadProgress,
     actionsEnabled: Boolean,
-    onDownload: () -> Unit
+    onDownload: () -> Unit,
+    onCheckUpdate: () -> Unit
 ) {
     val colors = FlTheme.colors
     val description = presetDescription(source.id)
     val version = installedMeta?.releaseTag?.ifBlank { installedMeta.version }.orEmpty()
+    val checkState = checkResult?.state
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1176,6 +1596,31 @@ private fun PresetSourceRow(
                         letterSpacing = 0.sp
                     )
                 )
+                if (!downloading &&
+                    checkResult != null &&
+                    checkState != UpdateCheckState.IDLE &&
+                    checkState != UpdateCheckState.UP_TO_DATE
+                ) {
+                    val statusText = iconPackUpdateStatusText(checkResult)
+                    if (statusText != null) {
+                        Spacer(Modifier.height(2.dp))
+                        BasicText(
+                            text = statusText,
+                            style = TextStyle(
+                                color = if (checkState == UpdateCheckState.ERROR) {
+                                    colors.danger
+                                } else {
+                                    colors.onSurfaceSecondary
+                                },
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
+                                letterSpacing = 0.sp
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
             if (downloading) {
                 Spacer(Modifier.height(8.dp))
@@ -1183,27 +1628,75 @@ private fun PresetSourceRow(
             }
         }
         Spacer(Modifier.width(10.dp))
-        val label = if (installedMeta != null) {
-            stringResource(R.string.icon_pack_action_update)
+        val pillLabel: String
+        val pillEnabled: Boolean
+        val pillMuted: Boolean
+        val pillAction: () -> Unit
+        if (installedMeta == null) {
+            pillLabel = stringResource(R.string.icon_pack_download_preset)
+            pillEnabled = actionsEnabled
+            pillMuted = false
+            pillAction = onDownload
         } else {
-            stringResource(R.string.icon_pack_download_preset)
+            when (checkState) {
+                UpdateCheckState.UP_TO_DATE -> {
+                    pillLabel = stringResource(R.string.icon_pack_action_up_to_date)
+                    pillEnabled = false
+                    pillMuted = true
+                    pillAction = {}
+                }
+                UpdateCheckState.UPDATE_AVAILABLE -> {
+                    pillLabel = stringResource(R.string.icon_pack_action_update)
+                    pillEnabled = actionsEnabled
+                    pillMuted = false
+                    pillAction = onDownload
+                }
+                UpdateCheckState.ERROR -> {
+                    pillLabel = stringResource(R.string.icon_pack_action_retry)
+                    pillEnabled = actionsEnabled
+                    pillMuted = false
+                    pillAction = onCheckUpdate
+                }
+                UpdateCheckState.CHECKING,
+                UpdateCheckState.IDLE,
+                UpdateCheckState.NOT_INSTALLED,
+                null -> {
+                    pillLabel = stringResource(R.string.icon_pack_action_checking)
+                    pillEnabled = false
+                    pillMuted = true
+                    pillAction = {}
+                }
+            }
         }
         IconPackDownloadPill(
-            label = label,
-            enabled = actionsEnabled,
-            onClick = onDownload
+            label = pillLabel,
+            enabled = pillEnabled,
+            muted = pillMuted,
+            onClick = pillAction
         )
     }
 }
 
 @Composable
-private fun IconPackDownloadPill(label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun IconPackDownloadPill(
+    label: String,
+    enabled: Boolean,
+    muted: Boolean = false,
+    onClick: () -> Unit
+) {
     val colors = FlTheme.colors
+    val bgColor = if (muted) colors.inset else colors.primaryContainer
+    val fgColor = if (muted) colors.onSurfaceSecondary else colors.onPrimaryContainer
+    val pillAlpha = when {
+        muted -> 0.8f
+        enabled -> 1f
+        else -> 0.48f
+    }
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(FlCorners.Pill))
-            .alpha(if (enabled) 1f else 0.48f)
-            .background(colors.primaryContainer)
+            .alpha(pillAlpha)
+            .background(bgColor)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 9.dp)
     ) {
@@ -1212,7 +1705,7 @@ private fun IconPackDownloadPill(label: String, enabled: Boolean, onClick: () ->
             style = TextStyle(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = colors.onPrimaryContainer,
+                color = fgColor,
                 letterSpacing = 0.sp
             ),
             maxLines = 1,

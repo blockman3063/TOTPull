@@ -368,6 +368,10 @@ fun SettingsScreen(
     fun openAppearanceL3(page: AppearanceL3Page) {
         if (displayedSubPage != SettingsL2Page.APPEARANCE) return
         if (appearanceL3Active == page && appearanceL3Progress >= 0.999f) return
+        if (page == AppearanceL3Page.ICON_PACKS) {
+            iconPackState.syncInstalled(UiBridge.iconPackVersion.intValue)
+            iconPackState.ensureOnlineChecked()
+        }
         appearanceL3NavJob?.cancel()
         appearanceL3Active = page
         appearanceL3Displayed = page
