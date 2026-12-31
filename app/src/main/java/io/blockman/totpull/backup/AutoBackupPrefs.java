@@ -11,11 +11,20 @@ public final class AutoBackupPrefs {
 
     static final String PREFS = "auto_backup_prefs";
 
+    public static final String STATUS_NONE = "";
+    public static final String STATUS_OK = "ok";
+    public static final String STATUS_FAILED = "failed";
+    public static final String STATUS_SKIPPED = "skipped";
+
     private static final String KEY_ENABLED = "enabled";
     private static final String KEY_INTERVAL_DAYS = "interval_days";
     private static final String KEY_TREE_URI = "tree_uri";
     private static final String KEY_LAST_AUTO_BACKUP_AT = "last_auto_backup_at";
     private static final String KEY_WRAPPED_PASSWORD = "wrapped_password";
+    private static final String KEY_RETENTION_COUNT = "retention_count";
+    private static final String KEY_LAST_STATUS = "last_status";
+    private static final String KEY_LAST_ERROR_CODE = "last_error_code";
+    private static final String KEY_LAST_ATTEMPT_AT = "last_attempt_at";
 
     private AutoBackupPrefs() {
     }
@@ -61,6 +70,58 @@ public final class AutoBackupPrefs {
 
     public static void setLastAutoBackupAt(Context context, long atMs) {
         prefs(context).edit().putLong(KEY_LAST_AUTO_BACKUP_AT, Math.max(0L, atMs)).apply();
+    }
+
+    public static int retentionCount(Context context) {
+        return AutoBackupPolicy.sanitizeRetentionCount(
+                prefs(context).getInt(KEY_RETENTION_COUNT, AutoBackupPolicy.DEFAULT_RETENTION_COUNT));
+    }
+
+    public static void setRetentionCount(Context context, int count) {
+        prefs(context).edit().putInt(
+                KEY_RETENTION_COUNT, AutoBackupPolicy.sanitizeRetentionCount(count)).apply();
+    }
+
+    public static String lastStatus(Context context) {
+        return sanitizeStatus(prefs(context).getString(KEY_LAST_STATUS, STATUS_NONE));
+    }
+
+    public static void setLastStatus(Context context, String status) {
+        prefs(context).edit().putString(KEY_LAST_STATUS, sanitizeStatus(status)).apply();
+    }
+
+    public static String lastErrorCode(Context context) {
+        String code = prefs(context).getString(KEY_LAST_ERROR_CODE, "");
+        return code == null ? "" : code;
+    }
+
+    public static void setLastErrorCode(Context context, String errorCode) {
+        prefs(context).edit().putString(KEY_LAST_ERROR_CODE, errorCode == null ? "" : errorCode).apply();
+    }
+
+    public static long lastAttemptAt(Context context) {
+        return prefs(context).getLong(KEY_LAST_ATTEMPT_AT, 0L);
+    }
+
+    public static void setLastAttemptAt(Context context, long atMs) {
+        prefs(context).edit().putLong(KEY_LAST_ATTEMPT_AT, Math.max(0L, atMs)).apply();
+    }
+
+    public static void recordAttempt(Context context, String status, String errorCode, long atMs) {
+        prefs(context).edit()
+                .putString(KEY_LAST_STATUS, sanitizeStatus(status))
+                .putString(KEY_LAST_ERROR_CODE, errorCode == null ? "" : errorCode)
+                .putLong(KEY_LAST_ATTEMPT_AT, Math.max(0L, atMs))
+                .apply();
+    }
+
+    private static String sanitizeStatus(String status) {
+        if (STATUS_OK.equals(status)
+                || STATUS_FAILED.equals(status)
+                || STATUS_SKIPPED.equals(status)) {
+            return status;
+        }
+        return STATUS_NONE;
     }
 
     public static boolean hasWrappedPassword(Context context) {

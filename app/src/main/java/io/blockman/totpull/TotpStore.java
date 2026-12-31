@@ -14,6 +14,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -59,9 +60,10 @@ public class TotpStore {
         if (!_file.exists()) {
             return result;
         }
+        byte[] plain = null;
         try {
             byte[] raw = readAll(_file);
-            byte[] plain = decrypt(raw);
+            plain = decrypt(raw);
             JSONArray array = new JSONArray(new String(plain, StandardCharsets.UTF_8));
             for (int i = 0; i < array.length(); i++) {
                 result.add(TotpEntry.fromJson(array.getJSONObject(i)));
@@ -71,6 +73,10 @@ public class TotpStore {
             result.clear();
             _readFailed = true;
             return result;
+        } finally {
+            if (plain != null) {
+                Arrays.fill(plain, (byte) 0);
+            }
         }
         // Duplicate ids crash Compose LazyColumn on every launch. Repair in memory first
         // so the list can open even if the rewrite below fails. Persist outside the read
@@ -210,12 +216,14 @@ public class TotpStore {
             Log.e(TAG, "refusing to save over a vault that could not be read");
             return false;
         }
+        byte[] plain = null;
         try {
             JSONArray array = new JSONArray();
             for (TotpEntry e : entries) {
                 array.put(e.toJson());
             }
-            byte[] enc = encrypt(array.toString().getBytes(StandardCharsets.UTF_8));
+            plain = array.toString().getBytes(StandardCharsets.UTF_8);
+            byte[] enc = encrypt(plain);
             // Write to a sibling temp file and sync before replacing vault.bin so an unexpected
             // process kill or power loss cannot leave a half-written ciphertext behind.
             try (FileOutputStream fos = new FileOutputStream(_tmpFile)) {
@@ -233,6 +241,10 @@ public class TotpStore {
         } catch (Exception e) {
             Log.e(TAG, "failed to save vault", e);
             return false;
+        } finally {
+            if (plain != null) {
+                Arrays.fill(plain, (byte) 0);
+            }
         }
     }
 
