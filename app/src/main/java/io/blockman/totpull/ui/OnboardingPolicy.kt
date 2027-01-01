@@ -7,6 +7,25 @@ package io.blockman.totpull.ui
  * is still unfinished.
  */
 object OnboardingPolicy {
+    const val ONBOARDING_STEP_COUNT = 5
+
+    /** Clamps a pager index into `[0, stepCount - 1]`, or `0` when [stepCount] is not positive. */
+    @JvmStatic
+    fun clampOnboardingPage(page: Int, stepCount: Int = ONBOARDING_STEP_COUNT): Int {
+        if (stepCount <= 0) {
+            return 0
+        }
+        return page.coerceIn(0, stepCount - 1)
+    }
+
+    /**
+     * After a locale-driven activity recreation, only restore Settings Appearance L2
+     * when the onboarding overlay is not currently active.
+     */
+    @JvmStatic
+    fun shouldRestoreSettingsAfterLocaleChange(onboardingActive: Boolean): Boolean =
+        !onboardingActive
+
     fun shouldShow(
         setupDone: Boolean,
         vaultHasEntries: Boolean,
