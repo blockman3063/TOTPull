@@ -154,7 +154,12 @@ Steam 的 5 位验证码没有标准 `otpauth` 表示，各验证器说法不一
 
 ### 首次引导、小组件、磁贴与编辑页
 
-- **首次启动引导（`FirstLaunchOnboardingScreen`）与重新查看**：会在全新安装、保险库为空且尚未完成初始引导时以全屏 3 页 `prism_ui` 界面出现，依次介绍离线保险库与多应用提取、自动加密 `.totpull` 备份与还原点，以及隐私与应用锁（提供 **跳过**、**开始导入** 与 **直接进入**；已有条目或已完成设置的老用户升级后不会被打断）。任何用户也可随时在 **设置 → 重新查看使用引导** 中重新打开该引导。
+- **首次启动引导（`FirstLaunchOnboardingScreen`）与重新查看**：会在全新安装、保险库为空且尚未完成初始引导时以全屏 5 步交互式 `prism_ui` 设置向导（`OnboardingPolicy.ONBOARDING_STEP_COUNT = 5`）出现（`OnboardingPolicy.shouldShowFirstLaunchGuide`：`!guideDone && !vaultHasEntries && !setupDone`；已有条目或已完成设置的老用户升级后不会被打断）。向导基于带视差动效的 `HorizontalPager`（`onboardingParallax`），顶部提供步骤计数、弹簧进度条与 **跳过** 胶囊，并完整接入 `strings.xml` 本地化，依次涵盖以下 5 个步骤：
+  - **第 1 步 — 欢迎与外观 / 语言（`WelcomeAppearanceStep`）**：顶部展示实时模拟 TOTP 卡片（`LiveMockTotpCard`，含 30 秒倒计时圆环），下方提供 **语言** 与 **主题** 分段切换以及 **动态取色**、**AMOLED 纯黑** 开关。切换语言导致 `recreate()` 时，通过 `UiBridge.onboardingActive`、`UiBridge.onboardingPageIndex`（经 `OnboardingPolicy.clampOnboardingPage` 钳制）与 `UiBridge.onboardingReplayActive` 保持在当前引导步骤不丢失，且 `MainActivity.onSelectLanguage` 通过 `OnboardingPolicy.shouldRestoreSettingsAfterLocaleChange` 避免跳转回设置页。
+  - **第 2 步 — 设备环境与 Xposed 作用域（`EnvironmentCheckStep`）**：实时检测当前模式（**完整模式**、**Xposed 模式**、**Root 模式** 或 **普通模式**）、Xposed 就绪状态与 API 级别、Root 授权状态以及已安装/已勾选作用域的支持应用数量；当模块已激活且存在未加入作用域的已安装支持应用时，提供一键 **申请 Xposed 作用域** 按钮。
+  - **第 3 步 — 隐私与应用锁（`PrivacySetupStep`）**：结合实时状态卡片提供 **应用锁（PIN 与生物识别）** 快捷配置（`UiBridge.requestAppLockSheet`）、**禁止截屏**（`FLAG_SECURE`）开关以及 **清除已复制的验证码**（**关闭** / **30 秒** / **60 秒**）分段选择。
+  - **第 4 步 — 本地自动备份与快捷图标包（`BackupAndIconsStep`）**：支持直接打开 **自动备份设置** 面板（`CodesSheet.AUTO_BACKUP_SETTINGS`），并提供用户主动触发的 `aegis-icons` 与 `delta-aegis-icons` 快捷下载（`IconPackManager.downloadPresetPack`）及内联 `OnboardingDownloadProgressBar` 进度条（绝不在后台自动联网下载）。
+  - **第 5 步 — 准备就绪概览（`ReadySummaryStep`）**：汇总展示语言与主题、提取模式、应用锁、本地自动备份和图标包的实时配置清单，并提供 **开始导入** 与 **进入保险库** 操作按钮。任何用户也可随时在 **设置 → 重新查看使用引导** 中重新打开该向导（`onReplayOnboarding`）。
 - **桌面小组件与快捷磁贴**：`TotpWidgetProvider` 与 `TotpTileService` 在开启应用锁或隐藏验证码时不会显示明文验证码，只显示锁定或已隐藏占位。
 - **手动添加与分组编辑**：使用 `prism_ui` Compose 的 `EditEntryActivity` 与 `EditGroupActivity`。编辑页的名称字段保留内边距，文字不会被圆角卡片裁切。
 
