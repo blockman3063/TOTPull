@@ -182,6 +182,19 @@ object AppLockLockoutPolicy {
     }
 }
 
+/**
+ * Pure policy for deciding whether to offer biometric unlock right after PIN setup.
+ */
+object AppLockBiometricPromptPolicy {
+    fun shouldOfferAfterPinSetup(
+        mode: AppLockSetupMode,
+        biometricAvailable: Boolean,
+        biometricAlreadyEnabled: Boolean = false
+    ): Boolean {
+        return mode == AppLockSetupMode.ENABLE && biometricAvailable && !biometricAlreadyEnabled
+    }
+}
+
 sealed class PinVerifyResult {
     data object Success : PinVerifyResult()
     data class WrongPin(val failedAttempts: Int, val cooldownMs: Long) : PinVerifyResult()

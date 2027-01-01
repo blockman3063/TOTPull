@@ -25,6 +25,20 @@ object AutoBackupPolicy {
     private val FILE_STAMP: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US).withZone(ZoneOffset.UTC)
 
+    enum class SettingsEntryAction {
+        OPEN_SETTINGS,
+        PROMPT_PASSPHRASE,
+    }
+
+    @JvmStatic
+    fun settingsEntryAction(hasPassphrase: Boolean): SettingsEntryAction {
+        return if (hasPassphrase) {
+            SettingsEntryAction.OPEN_SETTINGS
+        } else {
+            SettingsEntryAction.PROMPT_PASSPHRASE
+        }
+    }
+
     fun isBackupDue(
         enabled: Boolean,
         intervalDays: Int,

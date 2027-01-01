@@ -292,4 +292,43 @@ class AppLockManagerTest {
         assertEquals(3_000L, session.lastBackgroundAt)
         assertTrue(session.shouldLockOnResume(3_050L))
     }
+
+    @Test
+    fun biometricOfferAfterPinSetupOnlyRunsWhenEnablingOnAvailableDevice() {
+        assertTrue(
+            AppLockBiometricPromptPolicy.shouldOfferAfterPinSetup(
+                mode = AppLockSetupMode.ENABLE,
+                biometricAvailable = true,
+                biometricAlreadyEnabled = false
+            )
+        )
+        assertFalse(
+            AppLockBiometricPromptPolicy.shouldOfferAfterPinSetup(
+                mode = AppLockSetupMode.ENABLE,
+                biometricAvailable = false,
+                biometricAlreadyEnabled = false
+            )
+        )
+        assertFalse(
+            AppLockBiometricPromptPolicy.shouldOfferAfterPinSetup(
+                mode = AppLockSetupMode.ENABLE,
+                biometricAvailable = true,
+                biometricAlreadyEnabled = true
+            )
+        )
+        assertFalse(
+            AppLockBiometricPromptPolicy.shouldOfferAfterPinSetup(
+                mode = AppLockSetupMode.CHANGE,
+                biometricAvailable = true,
+                biometricAlreadyEnabled = false
+            )
+        )
+        assertFalse(
+            AppLockBiometricPromptPolicy.shouldOfferAfterPinSetup(
+                mode = AppLockSetupMode.DISABLE,
+                biometricAvailable = true,
+                biometricAlreadyEnabled = false
+            )
+        )
+    }
 }

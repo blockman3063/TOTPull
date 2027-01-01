@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -40,7 +41,9 @@ import io.blockman.totpull.backup.BackupPasswordStrength
 
 @Composable
 internal fun HostDialogOverlay() {
+    val context = LocalContext.current
     val password = UiBridge.passwordPromptRequest.value
+    val offerBiometric = UiBridge.biometricEnablePromptVisible.value
     val folder = UiBridge.folderRenameRequest.value
     val restore = UiBridge.totpullRestoreRequest.value
     val deeplink = UiBridge.deeplinkBatchRequest.value
@@ -182,6 +185,21 @@ internal fun HostDialogOverlay() {
             onDismiss = { UiBridge.hostAlertRequest.value = null }
         )
     }
+
+    FlAlertDialog(
+        visible = offerBiometric,
+        title = stringResource(R.string.app_lock_offer_biometric_title),
+        message = stringResource(R.string.app_lock_offer_biometric_message),
+        confirmText = stringResource(R.string.app_lock_offer_biometric_enable),
+        cancelText = stringResource(R.string.app_lock_offer_biometric_not_now),
+        onConfirm = {
+            UiBridge.dismissBiometricEnablePrompt()
+            enableAppLockBiometricWithVerification(context)
+        },
+        onDismiss = {
+            UiBridge.dismissBiometricEnablePrompt()
+        }
+    )
 
     if (working) {
         val colors = FlTheme.colors

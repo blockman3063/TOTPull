@@ -6,6 +6,7 @@ import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
+import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.foundation.Image
@@ -274,6 +275,35 @@ object AppLockBiometrics {
     }
 }
 
+internal fun enableAppLockBiometricWithVerification(context: Context) {
+    val activity = context as? Activity
+    if (activity == null) {
+        Toast.makeText(
+            context,
+            context.getString(R.string.settings_app_lock_biometric_enable_failed),
+            Toast.LENGTH_SHORT
+        ).show()
+        return
+    }
+    AppLockBiometrics.verifyToEnable(
+        activity = activity,
+        title = context.getString(R.string.settings_app_lock_biometric_enable_title),
+        subtitle = context.getString(R.string.settings_app_lock_biometric_enable_subtitle),
+        negative = context.getString(R.string.cancel),
+        onVerified = {
+            AppLockManager.setBiometric(context, true)
+            UiBridge.setAppLockBiometric(AppPrefs.appLockBiometric(context))
+        },
+        onFailedOrCanceled = {
+            Toast.makeText(
+                context,
+                context.getString(R.string.settings_app_lock_biometric_enable_failed),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    )
+}
+
 @Composable
 fun AppLockScreen(
     onUnlocked: () -> Unit
@@ -467,6 +497,14 @@ fun AppLockSetupSheet(
                             AppLockManager.enableWithPin(context, pin)
                         }
                         if (enabled) {
+                            if (AppLockBiometricPromptPolicy.shouldOfferAfterPinSetup(
+                                    mode = mode,
+                                    biometricAvailable = AppLockBiometrics.isAvailable(context),
+                                    biometricAlreadyEnabled = AppLockManager.biometricEnabled(context)
+                                )
+                            ) {
+                                UiBridge.requestBiometricEnablePrompt()
+                            }
                             onFinished()
                             PinGateSubmitResult.Accepted
                         } else {

@@ -134,6 +134,18 @@ class AutoBackupPolicyTest {
     }
 
     @Test
+    fun settingsEntryActionRequiresPassphraseBeforeOpeningSettings() {
+        assertEquals(
+            AutoBackupPolicy.SettingsEntryAction.PROMPT_PASSPHRASE,
+            AutoBackupPolicy.settingsEntryAction(hasPassphrase = false),
+        )
+        assertEquals(
+            AutoBackupPolicy.SettingsEntryAction.OPEN_SETTINGS,
+            AutoBackupPolicy.settingsEntryAction(hasPassphrase = true),
+        )
+    }
+
+    @Test
     fun sanitizeIntervalRejectsUnknownValues() {
         assertEquals(AutoBackupPolicy.INTERVAL_OFF, AutoBackupPolicy.sanitizeIntervalDays(99))
     }

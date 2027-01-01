@@ -1420,6 +1420,15 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     @Override
     public void onSetAutoBackupPassphrase() {
+        promptAutoBackupPassphrase(null);
+    }
+
+    @Override
+    public void onSetAutoBackupPassphraseThen(HostAction onSaved) {
+        promptAutoBackupPassphrase(onSaved);
+    }
+
+    private void promptAutoBackupPassphrase(HostAction onSaved) {
         promptPassword(R.string.auto_backup_password_title, R.string.auto_backup_password_hint, true,
                 typed -> {
                     char[] password = typed.toCharArray();
@@ -1429,6 +1438,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
                         AutoBackupManager.INSTANCE.reschedule(this);
                         UiBridge.INSTANCE.notifyAutoBackupChanged();
                         toast(getString(R.string.auto_backup_saved));
+                        if (onSaved != null) {
+                            onSaved.run();
+                        }
                     } catch (Exception e) {
                         toast(getString(R.string.auto_backup_failed));
                     } finally {
@@ -1619,8 +1631,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     }
 
     private void syncAutoBackupEnabled() {
+        boolean hasPassword = AutoBackupPrefs.hasWrappedPassword(this);
+        UiBridge.INSTANCE.setAutoBackupHasPassword(hasPassword);
         boolean ready = AutoBackupPrefs.intervalDays(this) > AutoBackupPolicy.INTERVAL_OFF
-                && AutoBackupPrefs.hasWrappedPassword(this);
+                && hasPassword;
         AutoBackupPrefs.setEnabled(this, ready);
     }
 
