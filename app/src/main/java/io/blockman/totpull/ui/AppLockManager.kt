@@ -237,6 +237,12 @@ object AppLockManager {
         publish()
     }
 
+    @JvmOverloads
+    fun shouldRecordBackgroundOnStop(
+        isChangingConfigurations: Boolean,
+        recreatingForLocale: Boolean = false
+    ): Boolean = !isChangingConfigurations && !recreatingForLocale
+
     fun recordBackground(nowElapsedMs: Long) {
         session.recordBackground(nowElapsedMs)
     }

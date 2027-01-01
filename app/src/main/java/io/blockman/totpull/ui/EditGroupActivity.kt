@@ -60,7 +60,9 @@ class EditGroupActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        AppLockGate.recordBackground()
+        if (AppLockManager.shouldRecordBackgroundOnStop(isChangingConfigurations)) {
+            AppLockGate.recordBackground()
+        }
         super.onStop()
     }
 
