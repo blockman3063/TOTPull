@@ -1,10 +1,41 @@
 package io.blockman.totpull.ui
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OnboardingPolicyTest {
+    @Test
+    fun onboardingStepCount_isFive() {
+        assertEquals(5, OnboardingPolicy.ONBOARDING_STEP_COUNT)
+    }
+
+    @Test
+    fun clampOnboardingPage_clampsWithinDefaultRange() {
+        assertEquals(0, OnboardingPolicy.clampOnboardingPage(-5))
+        assertEquals(0, OnboardingPolicy.clampOnboardingPage(0))
+        assertEquals(2, OnboardingPolicy.clampOnboardingPage(2))
+        assertEquals(4, OnboardingPolicy.clampOnboardingPage(4))
+        assertEquals(4, OnboardingPolicy.clampOnboardingPage(5))
+        assertEquals(4, OnboardingPolicy.clampOnboardingPage(99))
+    }
+
+    @Test
+    fun clampOnboardingPage_handlesCustomAndNonPositiveStepCounts() {
+        assertEquals(0, OnboardingPolicy.clampOnboardingPage(-1, stepCount = 3))
+        assertEquals(1, OnboardingPolicy.clampOnboardingPage(1, stepCount = 3))
+        assertEquals(2, OnboardingPolicy.clampOnboardingPage(5, stepCount = 3))
+        assertEquals(0, OnboardingPolicy.clampOnboardingPage(2, stepCount = 0))
+        assertEquals(0, OnboardingPolicy.clampOnboardingPage(2, stepCount = -4))
+    }
+
+    @Test
+    fun shouldRestoreSettingsAfterLocaleChange_followsInverseOfOnboardingActive() {
+        assertFalse(OnboardingPolicy.shouldRestoreSettingsAfterLocaleChange(onboardingActive = true))
+        assertTrue(OnboardingPolicy.shouldRestoreSettingsAfterLocaleChange(onboardingActive = false))
+    }
+
     @Test
     fun firstLaunchGuide_brandNewInstall() {
         assertTrue(

@@ -486,6 +486,18 @@ object UiBridge {
     /** Full-screen first-launch guide; vault lock still takes priority in Compose. */
     val showFirstLaunchGuide = mutableStateOf(false)
 
+    /** Whether the full-screen onboarding overlay (first-launch or replay) is open; survives recreate(). */
+    val onboardingActive = mutableStateOf(false)
+
+    /** Current onboarding pager step preserved across activity recreation (e.g. language switch). */
+    val onboardingPageIndex = mutableIntStateOf(0)
+
+    /**
+     * Preserves settings-triggered replay state across activity recreation so switching
+     * language during a replay keeps onboarding open instead of disappearing.
+     */
+    val onboardingReplayActive = mutableStateOf(false)
+
     /** Non-null while waiting for an external app broadcast probe to answer. */
     val pendingProbeLabel = mutableStateOf<String?>(null)
     /** Live waiting/reading text mirrored from the scoped source app. */

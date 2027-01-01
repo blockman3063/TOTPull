@@ -309,7 +309,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         UiBridge.INSTANCE.setSetupDone(Capabilities.isSetupDone(this));
         reload();
         refreshBackupReminder();
-        boolean showGuide = OnboardingPolicy.INSTANCE.shouldShowFirstLaunchGuide(
+        boolean replayActive = Boolean.TRUE.equals(
+                UiBridge.INSTANCE.getOnboardingReplayActive().getValue());
+        boolean showGuide = replayActive || OnboardingPolicy.INSTANCE.shouldShowFirstLaunchGuide(
                 AppPrefs.firstLaunchGuideDone(this), !_entries.isEmpty(), Capabilities.isSetupDone(this));
         UiBridge.INSTANCE.getShowFirstLaunchGuide().setValue(showGuide);
 
@@ -851,8 +853,11 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         if (normalized.equals(current)) {
             return;
         }
-        UiBridge.INSTANCE.showTab(1);
-        UiBridge.INSTANCE.getSettingsSubPage().setValue(SettingsL2Page.APPEARANCE);
+        if (OnboardingPolicy.shouldRestoreSettingsAfterLocaleChange(
+                Boolean.TRUE.equals(UiBridge.INSTANCE.getOnboardingActive().getValue()))) {
+            UiBridge.INSTANCE.showTab(1);
+            UiBridge.INSTANCE.getSettingsSubPage().setValue(SettingsL2Page.APPEARANCE);
+        }
         captureRecreateCrossfade();
         io.blockman.totpull.LocaleHelper.set(this, normalized);
         ProbeRound.syncLocale(HookStatus.SERVICE, normalized);
@@ -4525,6 +4530,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     @Override
     public void onReplayOnboarding() {
+        UiBridge.INSTANCE.getOnboardingReplayActive().setValue(true);
+        UiBridge.INSTANCE.getOnboardingPageIndex().setIntValue(0);
+        UiBridge.INSTANCE.getOnboardingActive().setValue(true);
         UiBridge.INSTANCE.getShowFirstLaunchGuide().setValue(true);
     }
 
