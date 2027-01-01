@@ -210,6 +210,7 @@ private sealed class CodesSheet {
     data class TRANSFER(val request: TransferSheetRequest) : CodesSheet()
     data class APP_LOCK_SETUP(val mode: AppLockSetupMode) : CodesSheet()
     data object APP_LOCK_REAUTH : CodesSheet()
+    data object AUTO_BACKUP_SETTINGS : CodesSheet()
 }
 
 private sealed class CodesConfirmDialog {
@@ -222,6 +223,7 @@ private sealed class CodesConfirmDialog {
         val keeperPreview: String
     ) : CodesConfirmDialog()
     data object ClearVault : CodesConfirmDialog()
+    data object ClearAutoBackupPassphrase : CodesConfirmDialog()
 }
 
 private fun rowKey(row: CodesRow): String = when (row) {
@@ -490,21 +492,22 @@ fun MainScreen() {
         return
     }
 
-    if (UiBridge.showFirstLaunchGuide.value) {
-        val guideContext = LocalContext.current
-        FirstLaunchOnboardingScreen(
-            onComplete = {
-                AppPrefs.setFirstLaunchGuideDone(guideContext, true)
-                UiBridge.showFirstLaunchGuide.value = false
-            },
-            onStartImport = {
-                AppPrefs.setFirstLaunchGuideDone(guideContext, true)
-                UiBridge.showFirstLaunchGuide.value = false
-                UiBridge.clearPendingImportOrigin()
-                activeSheet = CodesSheet.IMPORT()
-            }
-        )
-        return
+    val showFirstLaunchGuide = UiBridge.showFirstLaunchGuide.value
+    SideEffect {
+        UiBridge.onboardingActive.value = showFirstLaunchGuide
+    }
+    val guideContext = LocalContext.current
+    val finishOnboarding: (startImport: Boolean) -> Unit = { startImport ->
+        AppPrefs.setFirstLaunchGuideDone(guideContext, true)
+        UiBridge.onboardingActive.value = false
+        UiBridge.onboardingReplayActive.value = false
+        UiBridge.onboardingPageIndex.intValue = 0
+        UiBridge.showFirstLaunchGuide.value = false
+        if (startImport) {
+            UiBridge.clearPendingImportOrigin()
+            UiBridge.showTab(0)
+            activeSheet = CodesSheet.IMPORT()
+        }
     }
 
     // Predictive back for open bottom sheets (do not snap sheetBackProgress to 0f until closed).
@@ -535,7 +538,7 @@ fun MainScreen() {
 
     // Predictive back for exiting multi-select mode.
     PredictiveBackHandler(
-        enabled = selectedIds.isNotEmpty() && activeSheet == null && !menuExpanded && activeConfirm == null
+        enabled = !showFirstLaunchGuide && selectedIds.isNotEmpty() && activeSheet == null && !menuExpanded && activeConfirm == null
     ) { progressFlow ->
         try {
             progressFlow.collect { event ->
@@ -621,7 +624,8 @@ fun MainScreen() {
             .pointerInput(Unit) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { offset ->
-                        if (UiBridge.tab.intValue == 0 &&
+                        if (!UiBridge.showFirstLaunchGuide.value &&
+                            UiBridge.tab.intValue == 0 &&
                             activeSheetState.value == null &&
                             activeConfirmState.value == null &&
                             !menuExpandedState.value &&
@@ -641,6 +645,23 @@ fun MainScreen() {
                 )
             }
     ) {
+        if (showFirstLaunchGuide) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .flSheetCover { sheetCoverProgress.floatValue }
+                    .background(colors.page)
+            ) {
+                FirstLaunchOnboardingScreen(
+                    onComplete = { finishOnboarding(false) },
+                    onStartImport = { finishOnboarding(true) },
+                    onOpenAutoBackupSettings = { activeSheet = CodesSheet.AUTO_BACKUP_SETTINGS },
+                    overlayBlockingBack = activeSheet != null ||
+                        activeConfirm != null ||
+                        UiBridge.passwordPromptRequest.value != null
+                )
+            }
+        } else {
         // Background page + dock container stepped back via permanent FlClash SheetCover layer.
         Box(
             Modifier
@@ -933,6 +954,7 @@ fun MainScreen() {
                 items = popoverItems
             )
         }
+        }
 
         // FlClash bottom sheets
         CodesSheetOverlay(
@@ -961,7 +983,10 @@ fun MainScreen() {
             onRequestDeleteEntry = { entry ->
                 activeConfirm = CodesConfirmDialog.SingleDelete(entry)
             },
-            onRequestDeduplicate = requestDeduplicate
+            onRequestDeduplicate = requestDeduplicate,
+            onRequestClearAutoBackupPassphrase = {
+                activeConfirm = CodesConfirmDialog.ClearAutoBackupPassphrase
+            }
         )
 
         // FlClash 1.20x -> 1.00x spring Alert Dialog with Predictive Back for confirmations
@@ -1011,6 +1036,12 @@ fun MainScreen() {
                 confirmButtonText = stringResource(R.string.clear_vault_confirm)
                 confirmDestructive = true
             }
+            CodesConfirmDialog.ClearAutoBackupPassphrase -> {
+                confirmTitle = stringResource(R.string.auto_backup_clear_passphrase)
+                confirmMessage = stringResource(R.string.auto_backup_passphrase)
+                confirmButtonText = stringResource(R.string.auto_backup_clear_passphrase)
+                confirmDestructive = true
+            }
             null -> {
                 confirmTitle = ""
                 confirmMessage = null
@@ -1044,6 +1075,9 @@ fun MainScreen() {
                     }
                     CodesConfirmDialog.ClearVault -> {
                         UiBridge.host?.onClearVault()
+                    }
+                    CodesConfirmDialog.ClearAutoBackupPassphrase -> {
+                        UiBridge.host?.onClearAutoBackupPassphrase()
                     }
                     null -> Unit
                 }
@@ -2765,7 +2799,8 @@ private fun CodesSheetOverlay(
     onNestedBackChanged: (Boolean) -> Unit,
     onRequestDissolveFolder: (String, Int) -> Unit,
     onRequestDeleteEntry: (TotpEntry) -> Unit,
-    onRequestDeduplicate: () -> Unit
+    onRequestDeduplicate: () -> Unit,
+    onRequestClearAutoBackupPassphrase: () -> Unit
 ) {
     var displayedSheet by remember { mutableStateOf<CodesSheet?>(null) }
     if (sheet != null) {
@@ -2885,6 +2920,9 @@ private fun CodesSheetOverlay(
                         )
                     }
                 }
+                CodesSheet.AUTO_BACKUP_SETTINGS -> AutoBackupSettingsSheetContent(
+                    onRequestClearPassphrase = onRequestClearAutoBackupPassphrase
+                )
                 null -> Unit
             }
         }

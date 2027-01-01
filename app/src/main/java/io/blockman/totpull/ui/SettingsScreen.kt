@@ -2006,7 +2006,7 @@ private fun formatBackupSize(bytes: Long): String {
 }
 
 @Composable
-private fun AutoBackupSettingsSheetContent(
+internal fun AutoBackupSettingsSheetContent(
     onRequestClearPassphrase: () -> Unit
 ) {
     val colors = FlTheme.colors
