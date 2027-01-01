@@ -276,6 +276,7 @@ fun TOTPullTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun MainScreen() {
+    val context = LocalContext.current
     val colors = FlTheme.colors
     val scope = rememberCoroutineScope()
     val tab = UiBridge.tab.intValue
@@ -655,10 +656,15 @@ fun MainScreen() {
                 FirstLaunchOnboardingScreen(
                     onComplete = { finishOnboarding(false) },
                     onStartImport = { finishOnboarding(true) },
-                    onOpenAutoBackupSettings = { activeSheet = CodesSheet.AUTO_BACKUP_SETTINGS },
+                    onOpenAutoBackupSettings = {
+                        openAutoBackupSettingsGated(context) {
+                            activeSheet = CodesSheet.AUTO_BACKUP_SETTINGS
+                        }
+                    },
                     overlayBlockingBack = activeSheet != null ||
                         activeConfirm != null ||
-                        UiBridge.passwordPromptRequest.value != null
+                        UiBridge.passwordPromptRequest.value != null ||
+                        UiBridge.biometricEnablePromptVisible.value
                 )
             }
         } else {
@@ -881,7 +887,10 @@ fun MainScreen() {
                                 },
                                 onRequestDeduplicate = requestDeduplicate,
                                 tabActive = tab == 1,
-                                overlayBlockingBack = activeSheet != null || activeConfirm != null,
+                                overlayBlockingBack = activeSheet != null ||
+                                    activeConfirm != null ||
+                                    UiBridge.passwordPromptRequest.value != null ||
+                                    UiBridge.biometricEnablePromptVisible.value,
                                 onSubPageChanged = { open -> settingsSubPageOpen = open },
                                 onSubPageProgressChanged = { progress ->
                                     settingsSubPageProgress = if (tab == 1) progress else 0f
@@ -1077,6 +1086,9 @@ fun MainScreen() {
                         UiBridge.host?.onClearVault()
                     }
                     CodesConfirmDialog.ClearAutoBackupPassphrase -> {
+                        if (activeSheet == CodesSheet.AUTO_BACKUP_SETTINGS) {
+                            activeSheet = null
+                        }
                         UiBridge.host?.onClearAutoBackupPassphrase()
                     }
                     null -> Unit

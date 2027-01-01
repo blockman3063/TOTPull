@@ -603,6 +603,10 @@
     <string name="settings_app_lock_biometric_enable_title">Confirm biometrics</string>
     <string name="settings_app_lock_biometric_enable_subtitle">Verify it is you before turning on biometric unlock</string>
     <string name="settings_app_lock_biometric_enable_failed">Biometric unlock was not enabled</string>
+    <string name="app_lock_offer_biometric_title">Enable biometric unlock?</string>
+    <string name="app_lock_offer_biometric_message">Use your fingerprint or face to unlock TOTPull first, with PIN as fallback.</string>
+    <string name="app_lock_offer_biometric_enable">Enable</string>
+    <string name="app_lock_offer_biometric_not_now">Not now</string>
     <string name="app_lock_reauth_title">Confirm it is you</string>
     <string name="app_lock_reauth_export">Enter your PIN or use biometrics to export the vault</string>
     <string name="app_lock_reauth_clear">Enter your PIN or use biometrics to clear the vault</string>

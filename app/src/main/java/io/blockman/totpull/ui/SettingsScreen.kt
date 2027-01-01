@@ -840,8 +840,10 @@ fun SettingsScreen(
                         SettingsL2Page.DATA -> DataBackupL2(
                             onOpenFolderManager = onOpenFolderManager,
                             onOpenAutoBackupSettings = {
-                                autoBackupSheetBackProgress = 0f
-                                autoBackupSheet = AutoBackupSheet.SETTINGS
+                                openAutoBackupSettingsGated(context) {
+                                    autoBackupSheetBackProgress = 0f
+                                    autoBackupSheet = AutoBackupSheet.SETTINGS
+                                }
                             },
                             onOpenRestorePoints = {
                                 autoBackupSheetBackProgress = 0f
@@ -1066,41 +1068,45 @@ fun SettingsScreen(
                 },
                 onDismiss = { confirmEmptyTrash = false }
             )
+
+            FlAlertDialog(
+                visible = confirmClearPassphrase,
+                title = stringResource(R.string.auto_backup_clear_passphrase),
+                message = stringResource(R.string.auto_backup_passphrase),
+                confirmText = stringResource(R.string.auto_backup_clear_passphrase),
+                cancelText = stringResource(R.string.cancel),
+                destructive = true,
+                onConfirm = {
+                    confirmClearPassphrase = false
+                    if (autoBackupSheet == AutoBackupSheet.SETTINGS) {
+                        autoBackupSheet = null
+                        autoBackupSheetBackProgress = 0f
+                    }
+                    UiBridge.host?.onClearAutoBackupPassphrase()
+                },
+                onDismiss = { confirmClearPassphrase = false }
+            )
+
+            val deleteTarget = displayedDeleteSnapshot
+            FlAlertDialog(
+                visible = pendingDeleteSnapshot != null,
+                title = stringResource(R.string.auto_backup_restore_delete_title),
+                message = deleteTarget?.let {
+                    stringResource(R.string.auto_backup_restore_delete_message, it.displayName)
+                },
+                confirmText = stringResource(R.string.delete),
+                cancelText = stringResource(R.string.cancel),
+                destructive = true,
+                onConfirm = {
+                    val target = pendingDeleteSnapshot ?: displayedDeleteSnapshot
+                    pendingDeleteSnapshot = null
+                    if (target != null) {
+                        UiBridge.host?.onDeleteAutoBackup(target)
+                    }
+                },
+                onDismiss = { pendingDeleteSnapshot = null }
+            )
         }
-
-        FlAlertDialog(
-            visible = confirmClearPassphrase,
-            title = stringResource(R.string.auto_backup_clear_passphrase),
-            message = stringResource(R.string.auto_backup_passphrase),
-            confirmText = stringResource(R.string.auto_backup_clear_passphrase),
-            cancelText = stringResource(R.string.cancel),
-            destructive = true,
-            onConfirm = {
-                confirmClearPassphrase = false
-                UiBridge.host?.onClearAutoBackupPassphrase()
-            },
-            onDismiss = { confirmClearPassphrase = false }
-        )
-
-        val deleteTarget = displayedDeleteSnapshot
-        FlAlertDialog(
-            visible = pendingDeleteSnapshot != null,
-            title = stringResource(R.string.auto_backup_restore_delete_title),
-            message = deleteTarget?.let {
-                stringResource(R.string.auto_backup_restore_delete_message, it.displayName)
-            },
-            confirmText = stringResource(R.string.delete),
-            cancelText = stringResource(R.string.cancel),
-            destructive = true,
-            onConfirm = {
-                val target = pendingDeleteSnapshot ?: displayedDeleteSnapshot
-                pendingDeleteSnapshot = null
-                if (target != null) {
-                    UiBridge.host?.onDeleteAutoBackup(target)
-                }
-            },
-            onDismiss = { pendingDeleteSnapshot = null }
-        )
 
         if (onRequestClearVault == null || onRequestDeduplicate == null) {
             val titleText: String
@@ -1345,40 +1351,7 @@ private fun PrivacyL2(
                             AppLockManager.setBiometric(context, false)
                             UiBridge.setAppLockBiometric(AppPrefs.appLockBiometric(context))
                         } else {
-                            val activity = context as? Activity
-                            if (activity == null) {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.settings_app_lock_biometric_enable_failed),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            } else {
-                                AppLockBiometrics.verifyToEnable(
-                                    activity = activity,
-                                    title = context.getString(
-                                        R.string.settings_app_lock_biometric_enable_title
-                                    ),
-                                    subtitle = context.getString(
-                                        R.string.settings_app_lock_biometric_enable_subtitle
-                                    ),
-                                    negative = context.getString(R.string.cancel),
-                                    onVerified = {
-                                        AppLockManager.setBiometric(context, true)
-                                        UiBridge.setAppLockBiometric(
-                                            AppPrefs.appLockBiometric(context)
-                                        )
-                                    },
-                                    onFailedOrCanceled = {
-                                        Toast.makeText(
-                                            context,
-                                            context.getString(
-                                                R.string.settings_app_lock_biometric_enable_failed
-                                            ),
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                )
-                            }
+                            enableAppLockBiometricWithVerification(context)
                         }
                     }
                 )
@@ -2002,6 +1975,20 @@ private fun formatBackupSize(bytes: Long): String {
             R.string.auto_backup_restore_size_mb,
             safe / (1024.0 * 1024.0)
         )
+    }
+}
+
+internal fun openAutoBackupSettingsGated(
+    context: Context,
+    onReady: () -> Unit
+) {
+    val hasPassword = AutoBackupPrefs.hasWrappedPassword(context)
+    UiBridge.setAutoBackupHasPassword(hasPassword)
+    when (AutoBackupPolicy.settingsEntryAction(hasPassword)) {
+        AutoBackupPolicy.SettingsEntryAction.OPEN_SETTINGS -> onReady()
+        AutoBackupPolicy.SettingsEntryAction.PROMPT_PASSPHRASE -> {
+            UiBridge.host?.onSetAutoBackupPassphraseThen(HostAction { onReady() })
+        }
     }
 }
 

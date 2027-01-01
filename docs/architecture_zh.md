@@ -64,7 +64,7 @@
 
 **设置 → 数据与备份** 提供精简的三行 **本地自动备份** 分组：**自动备份设置**、**立即备份** 与 **还原点**：
 
-- **自动备份设置**：打开 `prism_ui` 底栏面板，可在其中选择周期（**关闭**、**每天**、**每 3 天**或**每周**）、设置/更改/清除备份口令、配置保留份数（**保留备份数**：**3**、**5** 或 **10** 份，默认 **5**），以及管理存储文件夹。文件默认写入应用托管的备份目录（`getExternalFilesDir("backups")`，外部存储不可用时回退到 `filesDir/backups`），不必先通过存储访问框架选文件夹；仍可用 **选择自定义文件夹** 指向 SAF 目录，并用 **恢复默认文件夹** 回到应用托管目录。
+- **自动备份设置**：打开 `prism_ui` 底栏面板，可在其中选择周期（**关闭**、**每天**、**每 3 天**或**每周**）、设置/更改/清除备份口令、配置保留份数（**保留备份数**：**3**、**5** 或 **10** 份，默认 **5**），以及管理存储文件夹。尚未保存口令时打开 **自动备份设置**，会通过 `AutoBackupPolicy.settingsEntryAction` / `UiBridge.Host.onSetAutoBackupPassphraseThen` 先弹出带实时强度提示的口令设置对话框；仅在成功保存有效口令后自动进入设置面板（取消则停留在原界面），在面板内确认清除口令后会立即关闭该面板。文件默认写入应用托管的备份目录（`getExternalFilesDir("backups")`，外部存储不可用时回退到 `filesDir/backups`），不必先通过存储访问框架选文件夹；仍可用 **选择自定义文件夹** 指向 SAF 目录，并用 **恢复默认文件夹** 回到应用托管目录。
 - **定时执行**：定时任务走可持久化、且不要求网络的 `JobScheduler`；`AutoBackupJobService` 会在后台线程执行每次到期检查。
 - **立即备份**：通过 `AutoBackupManager` 立刻写出加密 `.totpull`，跳过周期等待，并写入完整保险库布局（`groupMode`、`sortMode`、`sortDescending`、`collapsedSections`）及显示与行为偏好，同时在摘要中报告最近一次成功、跳过或错误（包括 Keystore 失效和 SAF 权限被撤销）。
 - **还原点**：打开 `prism_ui` 底栏面板，按时间倒序列出已保存的 `.totpull` 快照及其时间戳与文件大小；点按快照会优先用已保存的口令自动解密并进入还原确认（未保存口令或口令不匹配时转为手动输入密码弹窗），也可在面板中逐条删除旧快照。
@@ -128,7 +128,7 @@ Steam 的 5 位验证码没有标准 `otpauth` 表示，各验证器说法不一
 
 - **PIN 与持久化锁定**：**应用锁**位于 **设置 → 隐私与显示**。开启时需要设置 4 到 8 位 PIN，仅以加盐的 PBKDF2-HMAC-SHA256 哈希保存。PIN 校验在主线程之外执行。失败次数会跨进程重启保留：连续失败 5 到 7 次冷却 30 秒，8 到 9 次冷却 2 分钟，10 次及以上冷却 5 分钟。若系统时间被回拨，剩余锁定时间会被钳制在这 5 分钟上限内。
 - **锁屏页与无障碍隔离**：冷启动后，或超过可配置的自动锁定时间（**立即**、30 秒后、1 分钟后或 5 分钟后）后，TOTPull 会显示全屏 `prism_ui` 锁定页。锁定页显示期间，验证码列表、设置、底栏面板和对话框都会卸载，因此 TalkBack 和无障碍转储只能看到锁定页。
-- **生物识别**：设备已录入生物识别时，可选指纹/面容解锁走 `BiometricPrompt`；API 30+ 要求 `BIOMETRIC_STRONG`。开启生物识别解锁前必须先完成一次实时生物识别验证；取消或失败则保持关闭。开启生物识别解锁后，锁定页与再次验证面板都会在打开时自动优先弹出一次生物识别提示（同时保留 PIN 回退）。
+- **生物识别**：设备已录入生物识别时，可选指纹/面容解锁走 `BiometricPrompt`；API 30+ 要求 `BIOMETRIC_STRONG`。首次开启应用锁并确认新 PIN 后（无论从设置还是首次引导进入，仅更改现有 PIN 时不触发），`AppLockBiometricPromptPolicy.shouldOfferAfterPinSetup` 会检查生物识别可用性，并通过 `HostDialogOverlay` 中的 `prism_ui` `FlAlertDialog` 询问是否同时开启生物识别解锁。无论从该弹窗还是设置开关开启生物识别解锁，都必须先完成一次实时生物识别验证（`enableAppLockBiometricWithVerification`）；取消或失败则保持关闭。开启生物识别解锁后，锁定页与再次验证面板都会在打开时自动优先弹出一次生物识别提示（同时保留 PIN 回退）。
 - **“立即”自动锁定的单次防误锁抑制**：将 **自动锁定** 设为 **立即** 时，由 Xposed 源应用导入、相机扫码、条目/分组编辑或文件/文件夹选择器引起的短暂离屏返回，会通过带 3 分钟上限的单次抑制窗口避免误锁；而按 Home 键、切换最近任务或息屏等正常退到后台仍会立即锁定。配置变更（`isChangingConfigurations()`）以及切换语言引发的显式 `recreate()` 在 `onStop()` 中不会记录后台时间（也不会留下单次抑制窗口），因此切换语言后保持解锁，而紧接着按 Home 键仍会立即锁定。结束 `MainActivity`（例如从验证码列表按返回键回到桌面）会清除残留的单次抑制，因此下次启动会立即锁定。切换主题或语言导致的界面重建不会清除该窗口。
 - **敏感操作再验证与二级界面**：开启应用锁后，**导出全部** / 备份导出、分组导出（`EditGroupActivity.EXTRA_EXPORT_GROUP`）、**立即备份**、**清空回收站** 和 **清除保险库** 都需要用 PIN 或强生物识别再次验证。若保险库处于锁定状态，编辑条目、编辑分组和扫码界面会回到该锁定页，冷启动直接打开这些界面时也一样。
 
@@ -158,7 +158,7 @@ Steam 的 5 位验证码没有标准 `otpauth` 表示，各验证器说法不一
   - **第 1 步 — 欢迎与外观 / 语言（`WelcomeAppearanceStep`）**：顶部展示实时模拟 TOTP 卡片（`LiveMockTotpCard`，含 30 秒倒计时圆环），下方提供 **语言** 与 **主题** 分段切换以及 **动态取色**、**AMOLED 纯黑** 开关。切换语言导致 `recreate()` 时，通过 `UiBridge.onboardingActive`、`UiBridge.onboardingPageIndex`（经 `OnboardingPolicy.clampOnboardingPage` 钳制）与 `UiBridge.onboardingReplayActive` 保持在当前引导步骤不丢失，且 `MainActivity.onSelectLanguage` 通过 `OnboardingPolicy.shouldRestoreSettingsAfterLocaleChange` 避免跳转回设置页。
   - **第 2 步 — 设备环境与 Xposed 作用域（`EnvironmentCheckStep`）**：实时检测当前模式（**完整模式**、**Xposed 模式**、**Root 模式** 或 **普通模式**）、Xposed 就绪状态与 API 级别、Root 授权状态以及已安装/已勾选作用域的支持应用数量；当模块已激活且存在未加入作用域的已安装支持应用时，提供一键 **申请 Xposed 作用域** 按钮。
   - **第 3 步 — 隐私与应用锁（`PrivacySetupStep`）**：结合实时状态卡片提供 **应用锁（PIN 与生物识别）** 快捷配置（`UiBridge.requestAppLockSheet`）、**禁止截屏**（`FLAG_SECURE`）开关以及 **清除已复制的验证码**（**关闭** / **30 秒** / **60 秒**）分段选择。
-  - **第 4 步 — 本地自动备份与快捷图标包（`BackupAndIconsStep`）**：支持直接打开 **自动备份设置** 面板（`CodesSheet.AUTO_BACKUP_SETTINGS`），并提供用户主动触发的 `aegis-icons` 与 `delta-aegis-icons` 快捷下载（`IconPackManager.downloadPresetPack`）及内联 `OnboardingDownloadProgressBar` 进度条（绝不在后台自动联网下载）。
+  - **第 4 步 — 本地自动备份与快捷图标包（`BackupAndIconsStep`）**：支持直接打开 **自动备份设置** 面板（`CodesSheet.AUTO_BACKUP_SETTINGS`，未设置口令时强制先完成口令创建），并提供用户主动触发的 `aegis-icons` 与 `delta-aegis-icons` 快捷下载（`IconPackManager.downloadPresetPack`）及内联 `OnboardingDownloadProgressBar` 进度条（绝不在后台自动联网下载）。
   - **第 5 步 — 准备就绪概览（`ReadySummaryStep`）**：汇总展示语言与主题、提取模式、应用锁、本地自动备份和图标包的实时配置清单，并提供 **开始导入** 与 **进入保险库** 操作按钮。任何用户也可随时在 **设置 → 重新查看使用引导** 中重新打开该向导（`onReplayOnboarding`）。
 - **桌面小组件与快捷磁贴**：`TotpWidgetProvider` 与 `TotpTileService` 在开启应用锁或隐藏验证码时不会显示明文验证码，只显示锁定或已隐藏占位。
 - **手动添加与分组编辑**：使用 `prism_ui` Compose 的 `EditEntryActivity` 与 `EditGroupActivity`。编辑页的名称字段保留内边距，文字不会被圆角卡片裁切。

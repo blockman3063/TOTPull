@@ -248,6 +248,9 @@ object UiBridge {
         /** Ask for the auto-backup passphrase with the prism_ui password sheet. */
         fun onSetAutoBackupPassphrase()
 
+        /** Ask for the auto-backup passphrase, invoking [onSaved] only after a valid save. */
+        fun onSetAutoBackupPassphraseThen(onSaved: HostAction)
+
         /** Run an immediate local auto-backup check through [io.blockman.totpull.backup.AutoBackupManager]. */
         fun onRunAutoBackupNow()
 
@@ -471,9 +474,11 @@ object UiBridge {
     val lastEncryptedBackupAt = mutableStateOf(0L)
     /** Bumped after local auto-backup prefs change so Settings recomposes. */
     val autoBackupRevision = mutableIntStateOf(0)
+    val autoBackupHasPassword = mutableStateOf(false)
     val trashRevision = mutableIntStateOf(0)
     val appLockSheetRequest = mutableStateOf<AppLockSetupMode?>(null)
     val appLockReauthRequest = mutableStateOf<AppLockReauthRequest?>(null)
+    val biometricEnablePromptVisible = mutableStateOf(false)
     val passwordPromptRequest = mutableStateOf<PasswordPromptRequest?>(null)
     val workingVisible = mutableStateOf(false)
     val workingMessage = mutableStateOf("")
@@ -669,8 +674,20 @@ object UiBridge {
         autoBackupRevision.intValue++
     }
 
+    fun setAutoBackupHasPassword(value: Boolean) {
+        autoBackupHasPassword.value = value
+    }
+
     fun requestAppLockSheet(mode: AppLockSetupMode) {
         appLockSheetRequest.value = mode
+    }
+
+    fun requestBiometricEnablePrompt() {
+        biometricEnablePromptVisible.value = true
+    }
+
+    fun dismissBiometricEnablePrompt() {
+        biometricEnablePromptVisible.value = false
     }
 
     fun requestAppLockReauth(request: AppLockReauthRequest) {

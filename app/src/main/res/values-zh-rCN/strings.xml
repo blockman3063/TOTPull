@@ -603,6 +603,10 @@
     <string name="settings_app_lock_biometric_enable_title">确认生物识别</string>
     <string name="settings_app_lock_biometric_enable_subtitle">开启生物识别解锁前，请先验证是你本人</string>
     <string name="settings_app_lock_biometric_enable_failed">未能开启生物识别解锁</string>
+    <string name="app_lock_offer_biometric_title">同时开启生物识别解锁？</string>
+    <string name="app_lock_offer_biometric_message">下次解锁时优先使用指纹或面容，失败时可回退到 PIN。</string>
+    <string name="app_lock_offer_biometric_enable">开启</string>
+    <string name="app_lock_offer_biometric_not_now">暂不</string>
     <string name="app_lock_reauth_title">确认是你本人</string>
     <string name="app_lock_reauth_export">输入 PIN 或使用生物识别以导出保险库</string>
     <string name="app_lock_reauth_clear">输入 PIN 或使用生物识别以清除保险库</string>
