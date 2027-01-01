@@ -218,4 +218,78 @@ class AppLockManagerTest {
         session.recordBackground(1_050L)
         assertTrue(session.shouldLockOnResume(5_000L))
     }
+
+    @Test
+    fun shouldRecordBackgroundOnStopSkipsConfigChangesAndLocaleRecreate() {
+        assertFalse(
+            AppLockManager.shouldRecordBackgroundOnStop(
+                isChangingConfigurations = true,
+                recreatingForLocale = false
+            )
+        )
+        assertFalse(
+            AppLockManager.shouldRecordBackgroundOnStop(
+                isChangingConfigurations = false,
+                recreatingForLocale = true
+            )
+        )
+        assertFalse(
+            AppLockManager.shouldRecordBackgroundOnStop(
+                isChangingConfigurations = true,
+                recreatingForLocale = true
+            )
+        )
+        assertTrue(
+            AppLockManager.shouldRecordBackgroundOnStop(
+                isChangingConfigurations = false,
+                recreatingForLocale = false
+            )
+        )
+        assertTrue(AppLockManager.shouldRecordBackgroundOnStop(isChangingConfigurations = false))
+        assertFalse(AppLockManager.shouldRecordBackgroundOnStop(isChangingConfigurations = true))
+    }
+
+    @Test
+    fun localeRecreateAndConfigChangeDoNotLockOrSuppressSubsequentBackground() {
+        val session = AppLockSession()
+        session.enabled = true
+        session.hasPin = true
+        session.timeoutMs = 0L
+        session.unlock()
+
+        // Locale-switch recreate() stops without recording background or installing suppression.
+        if (AppLockManager.shouldRecordBackgroundOnStop(
+                isChangingConfigurations = false,
+                recreatingForLocale = true
+            )
+        ) {
+            session.recordBackground(1_000L)
+        }
+        assertEquals(0L, session.lastBackgroundAt)
+        assertEquals(0L, session.suppressUntilElapsedMs)
+        assertFalse(session.shouldLockOnResume(1_200L))
+
+        // Configuration-change stop also skips recording background and leaves no suppression.
+        if (AppLockManager.shouldRecordBackgroundOnStop(
+                isChangingConfigurations = true,
+                recreatingForLocale = false
+            )
+        ) {
+            session.recordBackground(2_000L)
+        }
+        assertEquals(0L, session.lastBackgroundAt)
+        assertEquals(0L, session.suppressUntilElapsedMs)
+        assertFalse(session.shouldLockOnResume(2_200L))
+
+        // Subsequent real backgrounding (e.g. Home) immediately locks under timeoutMs == 0L.
+        if (AppLockManager.shouldRecordBackgroundOnStop(
+                isChangingConfigurations = false,
+                recreatingForLocale = false
+            )
+        ) {
+            session.recordBackground(3_000L)
+        }
+        assertEquals(3_000L, session.lastBackgroundAt)
+        assertTrue(session.shouldLockOnResume(3_050L))
+    }
 }

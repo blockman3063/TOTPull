@@ -242,6 +242,9 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
     /** Keeps the "vault is unreadable" warning to once per process. */
     private boolean _vaultWarnShown;
 
+    /** Set immediately before explicit locale-switch recreate() so onStop() does not lock. */
+    private boolean recreatingForLocale = false;
+
     private final Handler _handler = new Handler(Looper.getMainLooper());
 
     /** Pending file body for SAF ACTION_CREATE_DOCUMENT export save. */
@@ -859,6 +862,7 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
         } else {
             overridePendingTransition(0, 0);
         }
+        recreatingForLocale = true;
         recreate();
         if (Build.VERSION.SDK_INT < 34) {
             overridePendingTransition(0, 0);
@@ -1818,7 +1822,10 @@ public class MainActivity extends AppCompatActivity implements UiBridge.Host {
 
     @Override
     protected void onStop() {
-        AppLockManager.INSTANCE.recordBackground(SystemClock.elapsedRealtime());
+        if (AppLockManager.INSTANCE.shouldRecordBackgroundOnStop(
+                isChangingConfigurations(), recreatingForLocale)) {
+            AppLockManager.INSTANCE.recordBackground(SystemClock.elapsedRealtime());
+        }
         super.onStop();
     }
 
