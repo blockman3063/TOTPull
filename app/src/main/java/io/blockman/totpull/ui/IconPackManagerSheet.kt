@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -536,7 +537,7 @@ internal fun IconPackManagerOverlays(
 }
 
 @Composable
-private fun IconPackManagerToolbar(
+internal fun IconPackManagerToolbar(
     showCheckAll: Boolean,
     checkAllEnabled: Boolean,
     onCheckAll: () -> Unit,
@@ -719,7 +720,7 @@ private fun IconPackDragOverlay(
 }
 
 @Composable
-private fun IconPackInstalledReorderList(
+internal fun IconPackInstalledReorderList(
     packs: List<IconPackManager.PackMeta>,
     packCheckResults: Map<String, UpdateCheckResult>,
     activeSourceId: String?,
@@ -729,7 +730,12 @@ private fun IconPackInstalledReorderList(
     onReorderCommit: (List<String>) -> Unit,
     onOpenMenu: (IconPackManager.PackMeta, LayoutCoordinates?) -> Unit,
     onAddWhenEmpty: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    headerItemCount: Int = 0,
+    contentPadding: PaddingValues? = null,
+    headerContent: (LazyListScope.() -> Unit)? = null,
+    footerContent: (LazyListScope.() -> Unit)? = null,
+    emptyContent: (@Composable () -> Unit)? = null
 ) {
     val haptics = LocalHapticFeedback.current
     val colors = FlTheme.colors
@@ -829,7 +835,7 @@ private fun IconPackInstalledReorderList(
             info.offset.toFloat()
         } else {
             val idx = currentOrder.indexOfFirst { it == drag.activeKey }
-            val listIdx = if (idx >= 0) idx + 2 else -1
+            val listIdx = if (idx >= 0) idx + headerItemCount + 2 else -1
             when {
                 listIdx < 0 -> drag.baseOffset
                 listIdx <= listState.firstVisibleItemIndex ->
@@ -850,7 +856,7 @@ private fun IconPackInstalledReorderList(
         drag.settling = true
     }
 
-    if (packs.isEmpty()) {
+    if (packs.isEmpty() && headerContent == null) {
         Column(
             modifier
                 .fillMaxWidth()
@@ -892,6 +898,7 @@ private fun IconPackInstalledReorderList(
 
     val downloading = downloadProgress.stage != DownloadStage.IDLE
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val effectivePadding = contentPadding ?: PaddingValues(bottom = 28.dp + navBottom)
 
     Box(
         modifier
@@ -903,7 +910,7 @@ private fun IconPackInstalledReorderList(
         LazyColumn(
             state = listState,
             userScrollEnabled = drag.activeKey == null && !drag.settling,
-            contentPadding = PaddingValues(bottom = 28.dp + navBottom),
+            contentPadding = effectivePadding,
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coords ->
@@ -916,19 +923,64 @@ private fun IconPackInstalledReorderList(
             item(key = "__top_anchor__") {
                 Spacer(Modifier.height(2.dp))
             }
-            item(key = "__priority_hint__") {
-                BasicText(
-                    text = stringResource(R.string.icon_pack_priority_hint),
-                    style = TextStyle(
-                        color = colors.onSurfaceSecondary,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp,
-                        letterSpacing = 0.sp
-                    ),
-                    modifier = Modifier
-                        .padding(horizontal = 4.dp)
-                        .padding(bottom = 10.dp)
-                )
+            headerContent?.invoke(this)
+            if (packs.isEmpty()) {
+                item(key = "__empty_state__") {
+                    if (emptyContent != null) {
+                        emptyContent()
+                    } else {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            BasicText(
+                                text = stringResource(R.string.icon_pack_installed_empty),
+                                style = TextStyle(
+                                    color = colors.onSurfaceSecondary,
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 20.sp,
+                                    textAlign = TextAlign.Center,
+                                    letterSpacing = 0.sp
+                                )
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(FlCorners.Pill))
+                                    .background(colors.primaryContainer)
+                                    .clickable(onClick = onAddWhenEmpty)
+                                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                            ) {
+                                BasicText(
+                                    text = stringResource(R.string.icon_pack_add),
+                                    style = TextStyle(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onPrimaryContainer,
+                                        letterSpacing = 0.sp
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                item(key = "__priority_hint__") {
+                    BasicText(
+                        text = stringResource(R.string.icon_pack_priority_hint),
+                        style = TextStyle(
+                            color = colors.onSurfaceSecondary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            letterSpacing = 0.sp
+                        ),
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .padding(bottom = 10.dp)
+                    )
+                }
             }
             itemsIndexed(packs, key = { _, meta -> meta.id }) { index, meta ->
                 val dragging = drag.activeKey == meta.id
@@ -1019,6 +1071,7 @@ private fun IconPackInstalledReorderList(
                     )
                 }
             }
+            footerContent?.invoke(this)
         }
 
         if (drag.overlayMeta != null) {
