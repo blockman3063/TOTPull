@@ -3,18 +3,20 @@ package io.blockman.totpull.ui
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -67,6 +70,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -85,15 +90,10 @@ import io.blockman.totpull.LocaleHelper
 import io.blockman.totpull.R
 import io.blockman.totpull.backup.AutoBackupPolicy
 import io.blockman.totpull.backup.AutoBackupPrefs
-import io.blockman.totpull.icons.DownloadProgress
-import io.blockman.totpull.icons.DownloadStage
 import io.blockman.totpull.icons.IconPackManager
-import io.blockman.totpull.icons.IconPackSource
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 
 private const val MOCK_TOTP_CODE = "482 916"
@@ -109,6 +109,7 @@ private enum class OnboardingMode {
 private data class OnboardingEnvSnapshot(
     val mode: OnboardingMode,
     val hasRoot: Boolean,
+    val rootState: Int,
     val moduleReady: Boolean,
     val xposedApi: Int,
     val installedCount: Int,
@@ -128,6 +129,8 @@ fun FirstLaunchOnboardingScreen(
     val colors = FlTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val iconPackState = rememberIconPackManagerState()
+    val rootOverlayCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val stepCount = OnboardingPolicy.ONBOARDING_STEP_COUNT
     val initialPage = remember {
         OnboardingPolicy.clampOnboardingPage(UiBridge.onboardingPageIndex.intValue, stepCount)
@@ -149,7 +152,7 @@ fun FirstLaunchOnboardingScreen(
     val onFirstPage = pageIndex == 0
     val onLastPage = pageIndex == stepCount - 1
 
-    BackHandler(enabled = !overlayBlockingBack) {
+    BackHandler(enabled = !overlayBlockingBack && !iconPackState.blockingBack) {
         if (pageIndex > 0) {
             scope.launch { pagerState.animateScrollToPage(pageIndex - 1) }
         } else {
@@ -161,6 +164,7 @@ fun FirstLaunchOnboardingScreen(
     val moduleReadySignal = UiBridge.moduleReady.value
     val env = remember(context, infoVersion, moduleReadySignal) {
         val hasRoot = Capabilities.hasRoot(context)
+        val rootState = Capabilities.cachedRootState(context)
         val moduleReady = HookStatus.isActive() || (moduleReadySignal == true)
         val targets = UiBridge.host?.extractTargets().orEmpty()
         val installedCount = SettingsScopeStatus.installedCount(targets)
@@ -174,6 +178,7 @@ fun FirstLaunchOnboardingScreen(
         OnboardingEnvSnapshot(
             mode = mode,
             hasRoot = hasRoot,
+            rootState = rootState,
             moduleReady = moduleReady,
             xposedApi = HookStatus.API,
             installedCount = installedCount,
@@ -191,10 +196,17 @@ fun FirstLaunchOnboardingScreen(
         label = "onboardingProgress"
     )
 
-    Column(
+    val bottomBarSpring = remember { spring<androidx.compose.ui.unit.IntSize>(dampingRatio = 0.85f, stiffness = 420f) }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.page)
+            .onGloballyPositioned { coords -> rootOverlayCoords[0] = coords }
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -252,6 +264,7 @@ fun FirstLaunchOnboardingScreen(
 
         HorizontalPager(
             state = pagerState,
+            userScrollEnabled = !iconPackState.isDragging,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -273,6 +286,8 @@ fun FirstLaunchOnboardingScreen(
                     heroModifier = heroModifier
                 )
                 3 -> BackupAndIconsStep(
+                    iconPackState = iconPackState,
+                    overlayCoordsProvider = { rootOverlayCoords[0] },
                     onOpenAutoBackupSettings = onOpenAutoBackupSettings,
                     heroModifier = heroModifier
                 )
@@ -283,10 +298,11 @@ fun FirstLaunchOnboardingScreen(
             }
         }
 
-        // Bottom navigation bar
+        // Bottom navigation bar with fluid animated layout transitions
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateContentSize(animationSpec = bottomBarSpring)
                 .padding(horizontal = 20.dp)
                 .padding(top = 8.dp, bottom = 20.dp)
         ) {
@@ -296,41 +312,22 @@ fun FirstLaunchOnboardingScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
             Spacer(Modifier.height(16.dp))
-            if (onLastPage) {
-                OnboardingPrimaryPill(
-                    text = stringResource(R.string.onboarding_v2_start_importing),
-                    onClick = onStartImport,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AnimatedVisibility(
+                    visible = !onFirstPage,
+                    enter = expandHorizontally(
+                        animationSpec = bottomBarSpring,
+                        expandFrom = Alignment.Start
+                    ) + fadeIn(tween(200)),
+                    exit = shrinkHorizontally(
+                        animationSpec = bottomBarSpring,
+                        shrinkTowards = Alignment.Start
+                    ) + fadeOut(tween(150))
                 ) {
-                    OnboardingSecondaryButton(
-                        text = stringResource(R.string.onboarding_v2_back),
-                        onClick = {
-                            scope.launch { pagerState.animateScrollToPage(pageIndex - 1) }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    OnboardingSecondaryButton(
-                        text = stringResource(R.string.onboarding_v2_enter_vault),
-                        onClick = onComplete,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AnimatedVisibility(
-                        visible = !onFirstPage,
-                        enter = fadeIn(tween(180)),
-                        exit = fadeOut(tween(140))
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         OnboardingSecondaryButton(
                             text = stringResource(R.string.onboarding_v2_back),
                             onClick = {
@@ -338,23 +335,77 @@ fun FirstLaunchOnboardingScreen(
                                     scope.launch { pagerState.animateScrollToPage(pageIndex - 1) }
                                 }
                             },
-                            modifier = Modifier.widthIn(min = 104.dp)
+                            modifier = Modifier
+                                .height(48.dp)
+                                .widthIn(min = 104.dp)
                         )
+                        Spacer(Modifier.width(10.dp))
                     }
-                    OnboardingPrimaryPill(
-                        text = stringResource(R.string.onboarding_v2_next),
-                        onClick = {
+                }
+                OnboardingPrimaryPill(
+                    onClick = {
+                        if (onLastPage) {
+                            onStartImport()
+                        } else {
                             scope.launch {
                                 pagerState.animateScrollToPage(
                                     OnboardingPolicy.clampOnboardingPage(pageIndex + 1, stepCount)
                                 )
                             }
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    AnimatedContent(
+                        targetState = onLastPage,
+                        transitionSpec = {
+                            fadeIn(tween(200)) togetherWith fadeOut(tween(150))
                         },
-                        modifier = Modifier.weight(1f)
+                        label = "onboardingPrimaryCtaLabel"
+                    ) { isLast ->
+                        BasicText(
+                            text = stringResource(
+                                if (isLast) R.string.onboarding_v2_start_importing
+                                else R.string.onboarding_v2_next
+                            ),
+                            style = TextStyle(
+                                color = colors.onPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = onLastPage,
+                enter = expandVertically(
+                    animationSpec = bottomBarSpring,
+                    expandFrom = Alignment.Top
+                ) + fadeIn(tween(200)),
+                exit = shrinkVertically(
+                    animationSpec = bottomBarSpring,
+                    shrinkTowards = Alignment.Top
+                ) + fadeOut(tween(150))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(10.dp))
+                    OnboardingSecondaryButton(
+                        text = stringResource(R.string.onboarding_v2_enter_vault),
+                        onClick = onComplete,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
         }
+    }
+
+    IconPackManagerOverlays(
+        state = iconPackState,
+        enabled = !overlayBlockingBack
+    )
     }
 }
 
@@ -627,7 +678,9 @@ private fun EnvironmentCheckStep(
     heroModifier: Modifier
 ) {
     val colors = FlTheme.colors
+    val context = LocalContext.current
     val scopeBusy = UiBridge.scopeActionBusy.value
+    val rootDetecting = UiBridge.rootDetecting.value
     val modeTitle = onboardingModeLabel(env.mode)
     val modeDesc = stringResource(
         when (env.mode) {
@@ -640,15 +693,41 @@ private fun EnvironmentCheckStep(
     val modeIcon = when (env.mode) {
         OnboardingMode.FULL, OnboardingMode.XPOSED -> R.drawable.ic_lsposed
         OnboardingMode.ROOT -> R.drawable.ic_root_hash
-        OnboardingMode.UNPRIVILEGED -> R.drawable.ic_nav_codes
+        OnboardingMode.UNPRIVILEGED -> R.drawable.ic_lock
     }
     val modeToneBg = when (env.mode) {
-        OnboardingMode.FULL, OnboardingMode.XPOSED, OnboardingMode.ROOT -> colors.primaryContainer
-        OnboardingMode.UNPRIVILEGED -> colors.block
+        OnboardingMode.FULL -> colors.successContainer
+        OnboardingMode.XPOSED, OnboardingMode.ROOT -> colors.primaryContainer
+        OnboardingMode.UNPRIVILEGED -> colors.warningContainer
     }
     val modeToneFg = when (env.mode) {
-        OnboardingMode.FULL, OnboardingMode.XPOSED, OnboardingMode.ROOT -> colors.onPrimaryContainer
-        OnboardingMode.UNPRIVILEGED -> colors.onSurfaceSecondary
+        OnboardingMode.FULL -> colors.success
+        OnboardingMode.XPOSED, OnboardingMode.ROOT -> colors.onPrimaryContainer
+        OnboardingMode.UNPRIVILEGED -> colors.warning
+    }
+    val rootStatusLabel = stringResource(
+        when {
+            env.hasRoot -> R.string.row_root_granted
+            env.rootState == Capabilities.ROOT_TIMEOUT -> R.string.row_root_timeout
+            env.rootState == Capabilities.ROOT_DENIED -> R.string.row_root_denied
+            else -> R.string.row_root_unknown
+        }
+    )
+
+    fun recheckPermissions() {
+        val xposedNow = HookStatus.isActive()
+        if (xposedNow) {
+            Capabilities.setModuleReady(context, true)
+            UiBridge.setModuleReady(true)
+        }
+        val rootNow = Capabilities.hasRoot(context)
+        UiBridge.refreshInfo()
+        val toastRes = when {
+            xposedNow -> R.string.onboarding_v2_recheck_xposed_active
+            rootNow -> R.string.onboarding_v2_recheck_root_active
+            else -> R.string.onboarding_v2_recheck_still_limited
+        }
+        Toast.makeText(context, context.getString(toastRes), Toast.LENGTH_SHORT).show()
     }
 
     OnboardingStepScaffold(
@@ -659,7 +738,13 @@ private fun EnvironmentCheckStep(
                 modifier = heroModifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(FlCorners.Card))
-                    .background(colors.card)
+                    .background(
+                        if (env.mode == OnboardingMode.UNPRIVILEGED) {
+                            colors.warningContainer
+                        } else {
+                            colors.card
+                        }
+                    )
                     .padding(18.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -667,7 +752,13 @@ private fun EnvironmentCheckStep(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(modeToneBg),
+                            .background(
+                                if (env.mode == OnboardingMode.UNPRIVILEGED) {
+                                    colors.warning.copy(alpha = 0.16f)
+                                } else {
+                                    modeToneBg
+                                }
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
@@ -682,7 +773,11 @@ private fun EnvironmentCheckStep(
                         BasicText(
                             text = modeTitle,
                             style = TextStyle(
-                                color = colors.onSurface,
+                                color = if (env.mode == OnboardingMode.UNPRIVILEGED) {
+                                    colors.warning
+                                } else {
+                                    colors.onSurface
+                                },
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -704,7 +799,11 @@ private fun EnvironmentCheckStep(
                 BasicText(
                     text = modeDesc,
                     style = TextStyle(
-                        color = colors.onSurfaceSecondary,
+                        color = if (env.mode == OnboardingMode.UNPRIVILEGED) {
+                            colors.onSurface.copy(alpha = 0.85f)
+                        } else {
+                            colors.onSurfaceSecondary
+                        },
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp
                     )
@@ -720,8 +819,8 @@ private fun EnvironmentCheckStep(
                         } else {
                             "${stringResource(R.string.row_lsposed)} · ${stringResource(R.string.row_lsposed_off)}"
                         },
-                        containerColor = if (env.moduleReady) colors.primaryContainer else colors.block,
-                        contentColor = if (env.moduleReady) colors.onPrimaryContainer else colors.onSurfaceSecondary
+                        containerColor = if (env.moduleReady) colors.successContainer else colors.card,
+                        contentColor = if (env.moduleReady) colors.success else colors.warning
                     )
                     if (env.moduleReady && env.xposedApi > 0) {
                         OnboardingStatusBadge(
@@ -731,14 +830,23 @@ private fun EnvironmentCheckStep(
                         )
                     }
                     OnboardingStatusBadge(
-                        text = if (env.hasRoot) {
-                            "${stringResource(R.string.row_root)} · ${stringResource(R.string.row_root_granted)}"
-                        } else {
-                            "${stringResource(R.string.row_root)} · ${stringResource(R.string.row_root_denied)}"
-                        },
-                        containerColor = if (env.hasRoot) colors.primaryContainer else colors.block,
-                        contentColor = if (env.hasRoot) colors.onPrimaryContainer else colors.onSurfaceSecondary
+                        text = "${stringResource(R.string.row_root)} · $rootStatusLabel",
+                        containerColor = if (env.hasRoot) colors.successContainer else colors.card,
+                        contentColor = if (env.hasRoot) colors.success else colors.warning
                     )
+                    if (env.mode == OnboardingMode.ROOT) {
+                        OnboardingStatusBadge(
+                            text = stringResource(R.string.onboarding_v2_mode_missing_xposed_badge),
+                            containerColor = colors.warningContainer,
+                            contentColor = colors.warning
+                        )
+                    } else if (env.mode == OnboardingMode.XPOSED) {
+                        OnboardingStatusBadge(
+                            text = stringResource(R.string.onboarding_v2_mode_missing_root_badge),
+                            containerColor = colors.warningContainer,
+                            contentColor = colors.warning
+                        )
+                    }
                     if (env.moduleReady && env.installedCount > 0) {
                         OnboardingStatusBadge(
                             text = stringResource(
@@ -754,112 +862,223 @@ private fun EnvironmentCheckStep(
             }
         }
     ) {
-        when {
-            env.moduleReady && env.unscopedInstalledCount > 0 -> {
-                FlSectionGroup {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                    ) {
-                        BasicText(
-                            text = stringResource(
-                                R.string.onboarding_v2_request_scope_hint,
-                                env.unscopedInstalledCount
-                            ),
-                            style = TextStyle(
-                                color = colors.onSurface,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp
-                            )
+        if (env.moduleReady && env.unscopedInstalledCount > 0) {
+            FlSectionGroup {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    BasicText(
+                        text = stringResource(
+                            R.string.onboarding_v2_request_scope_hint,
+                            env.unscopedInstalledCount
+                        ),
+                        style = TextStyle(
+                            color = colors.onSurface,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
                         )
-                        Spacer(Modifier.height(12.dp))
-                        OnboardingActionPill(
-                            text = stringResource(R.string.onboarding_v2_request_scope),
-                            iconRes = R.drawable.ic_lsposed,
-                            enabled = !scopeBusy,
-                            onClick = { UiBridge.host?.onRequestModuleScope() },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OnboardingActionPill(
+                        text = stringResource(R.string.onboarding_v2_request_scope),
+                        iconRes = R.drawable.ic_lsposed,
+                        enabled = !scopeBusy,
+                        onClick = { UiBridge.host?.onRequestModuleScope() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
-            env.moduleReady && env.installedCount > 0 -> {
-                FlSectionGroup {
-                    Row(
+            Spacer(Modifier.height(12.dp))
+        } else if (env.moduleReady && env.installedCount > 0) {
+            FlSectionGroup {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(colors.successContainer),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(colors.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Image(
-                                painter = painterResource(R.drawable.ic_check),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(colors.onPrimaryContainer),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        BasicText(
-                            text = stringResource(R.string.onboarding_v2_scope_all_ready),
-                            style = TextStyle(
-                                color = colors.onSurface,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp
-                            )
+                        Image(
+                            painter = painterResource(R.drawable.ic_check),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.success),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
+                    Spacer(Modifier.width(12.dp))
+                    BasicText(
+                        text = stringResource(R.string.onboarding_v2_scope_all_ready),
+                        style = TextStyle(
+                            color = colors.onSurface,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        )
+                    )
                 }
             }
-            env.mode == OnboardingMode.UNPRIVILEGED -> {
-                FlSectionGroup {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
+            Spacer(Modifier.height(12.dp))
+        }
+
+        if (!env.hasRoot) {
+            FlSectionGroup {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(colors.primaryContainer),
+                                .background(colors.warningContainer),
                             contentAlignment = Alignment.Center
                         ) {
                             Image(
-                                painter = painterResource(R.drawable.ic_check),
+                                painter = painterResource(R.drawable.ic_root_hash),
                                 contentDescription = null,
-                                colorFilter = ColorFilter.tint(colors.onPrimaryContainer),
+                                colorFilter = ColorFilter.tint(colors.warning),
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            BasicText(
-                                text = stringResource(R.string.onboarding_v2_unprivileged_note_title),
-                                style = TextStyle(
-                                    color = colors.onSurface,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                        Spacer(Modifier.width(10.dp))
+                        BasicText(
+                            text = stringResource(R.string.onboarding_v2_root_guide_title),
+                            style = TextStyle(
+                                color = colors.onSurface,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
-                            Spacer(Modifier.height(4.dp))
-                            BasicText(
-                                text = stringResource(R.string.onboarding_v2_unprivileged_note_body),
-                                style = TextStyle(
-                                    color = colors.onSurfaceSecondary,
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.sp
-                                )
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    BasicText(
+                        text = stringResource(R.string.onboarding_v2_root_guide_body),
+                        style = TextStyle(
+                            color = colors.onSurfaceSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        )
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OnboardingActionPill(
+                        text = stringResource(
+                            if (rootDetecting) R.string.cap_detecting
+                            else R.string.onboarding_v2_request_root
+                        ),
+                        iconRes = R.drawable.ic_root_hash,
+                        enabled = !rootDetecting,
+                        onClick = { UiBridge.host?.onRedetectRoot() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        if (!env.moduleReady) {
+            FlSectionGroup {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.warningContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_lsposed),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(colors.warning),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
+                        Spacer(Modifier.width(10.dp))
+                        BasicText(
+                            text = stringResource(R.string.onboarding_v2_xposed_guide_title),
+                            style = TextStyle(
+                                color = colors.onSurface,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    BasicText(
+                        text = stringResource(R.string.onboarding_v2_xposed_guide_body),
+                        style = TextStyle(
+                            color = colors.onSurfaceSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        )
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OnboardingActionPill(
+                        text = stringResource(R.string.onboarding_v2_recheck_permissions),
+                        iconRes = R.drawable.ic_check,
+                        enabled = true,
+                        onClick = { recheckPermissions() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        if (env.mode == OnboardingMode.UNPRIVILEGED) {
+            FlSectionGroup {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_check),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.onPrimaryContainer),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        BasicText(
+                            text = stringResource(R.string.onboarding_v2_unprivileged_note_title),
+                            style = TextStyle(
+                                color = colors.onSurface,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        BasicText(
+                            text = stringResource(R.string.onboarding_v2_unprivileged_note_body),
+                            style = TextStyle(
+                                color = colors.onSurfaceSecondary,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp
+                            )
+                        )
                     }
                 }
             }
@@ -1063,364 +1282,316 @@ private fun PrivacySetupStep(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BackupAndIconsStep(
+    iconPackState: IconPackManagerState,
+    overlayCoordsProvider: () -> LayoutCoordinates?,
     onOpenAutoBackupSettings: () -> Unit,
     heroModifier: Modifier
 ) {
     val colors = FlTheme.colors
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val autoBackupRevision = UiBridge.autoBackupRevision.intValue
-    val iconPackVersion = UiBridge.iconPackVersion.intValue
-
     val intervalDays = remember(autoBackupRevision) { AutoBackupPrefs.intervalDays(context) }
     val passphraseSet = remember(autoBackupRevision) { AutoBackupPrefs.hasWrappedPassword(context) }
-    val installedPacks = remember(iconPackVersion) { IconPackManager.installedPacks(context) }
-    val installedSourceIds = remember(installedPacks) {
-        buildSet {
-            installedPacks.forEach {
-                if (it.id.isNotBlank()) add(it.id)
-                if (it.sourceId.isNotBlank()) add(it.sourceId)
-            }
-        }
+    val installedPacks = iconPackState.orderedPacks
+
+    LaunchedEffect(iconPackState.installed) {
+        iconPackState.ensureOnlineChecked()
     }
 
-    var activeDownloadId by remember { mutableStateOf<String?>(null) }
-    var downloadProgress by remember { mutableStateOf(DownloadProgress()) }
-    val presetSources = remember {
-        val preferredOrder = listOf("aegis-icons", "delta-aegis-icons")
-        preferredOrder.mapNotNull { id -> IconPackManager.findPresetSource(id) }
-    }
-
-    fun startPackDownload(source: IconPackSource) {
-        if (activeDownloadId != null) return
-        val mainExecutor = context.mainExecutor
-        activeDownloadId = source.id
-        downloadProgress = DownloadProgress(DownloadStage.DOWNLOADING, 0L, -1L)
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                IconPackManager.downloadPresetPack(context, source.id) { progress ->
-                    mainExecutor.execute { downloadProgress = progress }
-                }
-            }
-            activeDownloadId = null
-            downloadProgress = DownloadProgress()
-            val toastRes = when {
-                !result.ok -> R.string.icon_pack_download_failed
-                result.alreadyUpToDate -> R.string.icon_pack_skip_download
-                result.updatedFromVersion.isNotBlank() -> R.string.icon_pack_updated
-                else -> R.string.icon_pack_installed
-            }
-            Toast.makeText(context, context.getString(toastRes), Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    OnboardingStepScaffold(
-        title = stringResource(R.string.onboarding_v2_step4_title),
-        subtitle = stringResource(R.string.onboarding_v2_step4_subtitle),
-        hero = {
-            Column(
-                modifier = heroModifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(FlCorners.Card))
-                    .background(colors.card)
-                    .padding(18.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.primaryContainer),
-                        contentAlignment = Alignment.Center
+    IconPackInstalledReorderList(
+        packs = installedPacks,
+        packCheckResults = iconPackState.packCheckResults,
+        activeSourceId = iconPackState.activeSourceId,
+        downloadProgress = iconPackState.downloadProgress,
+        onDragActiveChanged = { active -> iconPackState.isDragging = active },
+        onReorder = { newOrder -> iconPackState.updateOrder(newOrder) },
+        onReorderCommit = { ids -> iconPackState.commitOrder(ids) },
+        onOpenMenu = { meta, anchorCoords ->
+            iconPackState.openMenu(meta, anchorCoords, overlayCoordsProvider())
+        },
+        onAddWhenEmpty = { iconPackState.openAddSheet() },
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
+        headerItemCount = 4,
+        contentPadding = PaddingValues(top = 10.dp, bottom = 14.dp),
+        headerContent = {
+            item(key = "__onboarding_step4_hero__") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(4.dp))
+                    Column(
+                        modifier = heroModifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(FlCorners.Card))
+                            .background(colors.card)
+                            .padding(18.dp)
                     ) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_export),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(colors.onPrimaryContainer),
-                            modifier = Modifier.size(23.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        BasicText(
-                            text = stringResource(R.string.onboarding_v2_backup_preview_title),
-                            style = TextStyle(
-                                color = colors.onSurface,
-                                fontSize = 16.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        BasicText(
-                            text = stringResource(R.string.onboarding_v2_backup_preview_subtitle),
-                            style = TextStyle(
-                                color = colors.onSurfaceSecondary,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp
-                            )
-                        )
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OnboardingStatusBadge(
-                        text = "${stringResource(R.string.auto_backup_title)} · " +
-                            onboardingAutoBackupLabel(intervalDays),
-                        containerColor = if (intervalDays > AutoBackupPolicy.INTERVAL_OFF) {
-                            colors.primaryContainer
-                        } else {
-                            colors.block
-                        },
-                        contentColor = if (intervalDays > AutoBackupPolicy.INTERVAL_OFF) {
-                            colors.onPrimaryContainer
-                        } else {
-                            colors.onSurfaceSecondary
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    painter = painterResource(R.drawable.ic_export),
+                                    contentDescription = null,
+                                    colorFilter = ColorFilter.tint(colors.onPrimaryContainer),
+                                    modifier = Modifier.size(23.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                BasicText(
+                                    text = stringResource(R.string.onboarding_v2_backup_preview_title),
+                                    style = TextStyle(
+                                        color = colors.onSurface,
+                                        fontSize = 16.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                BasicText(
+                                    text = stringResource(R.string.onboarding_v2_backup_preview_subtitle),
+                                    style = TextStyle(
+                                        color = colors.onSurfaceSecondary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
+                                    )
+                                )
+                            }
                         }
-                    )
-                    OnboardingStatusBadge(
-                        text = if (installedPacks.isEmpty()) {
-                            stringResource(R.string.onboarding_v2_summary_icon_packs_none)
-                        } else {
-                            stringResource(
-                                R.string.onboarding_v2_summary_icon_packs_count,
-                                installedPacks.size
+                        Spacer(Modifier.height(12.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OnboardingStatusBadge(
+                                text = "${stringResource(R.string.auto_backup_title)} · " +
+                                    onboardingAutoBackupLabel(intervalDays),
+                                containerColor = if (intervalDays > AutoBackupPolicy.INTERVAL_OFF) {
+                                    colors.primaryContainer
+                                } else {
+                                    colors.block
+                                },
+                                contentColor = if (intervalDays > AutoBackupPolicy.INTERVAL_OFF) {
+                                    colors.onPrimaryContainer
+                                } else {
+                                    colors.onSurfaceSecondary
+                                }
                             )
-                        },
-                        containerColor = if (installedPacks.isNotEmpty()) {
-                            colors.primaryContainer
-                        } else {
-                            colors.block
-                        },
-                        contentColor = if (installedPacks.isNotEmpty()) {
-                            colors.onPrimaryContainer
-                        } else {
-                            colors.onSurfaceSecondary
+                            OnboardingStatusBadge(
+                                text = if (installedPacks.isEmpty()) {
+                                    stringResource(R.string.onboarding_v2_summary_icon_packs_none)
+                                } else {
+                                    stringResource(
+                                        R.string.onboarding_v2_summary_icon_packs_count,
+                                        installedPacks.size
+                                    )
+                                },
+                                containerColor = if (installedPacks.isNotEmpty()) {
+                                    colors.primaryContainer
+                                } else {
+                                    colors.block
+                                },
+                                contentColor = if (installedPacks.isNotEmpty()) {
+                                    colors.onPrimaryContainer
+                                } else {
+                                    colors.onSurfaceSecondary
+                                }
+                            )
                         }
-                    )
+                    }
+                    Spacer(Modifier.height(22.dp))
                 }
             }
-        }
-    ) {
-        FlSectionGroup {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            item(key = "__onboarding_step4_title__") {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     BasicText(
-                        text = stringResource(R.string.auto_backup_title),
+                        text = stringResource(R.string.onboarding_v2_step4_title),
                         style = TextStyle(
                             color = colors.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                            fontSize = 24.sp,
+                            lineHeight = 30.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(6.dp))
                     BasicText(
-                        text = buildString {
-                            append(onboardingAutoBackupLabel(intervalDays))
-                            append(" · ")
-                            append(
-                                stringResource(
-                                    if (passphraseSet) R.string.auto_backup_passphrase_set
-                                    else R.string.auto_backup_passphrase_none
-                                )
-                            )
-                        },
+                        text = stringResource(R.string.onboarding_v2_step4_subtitle),
                         style = TextStyle(
                             color = colors.onSurfaceSecondary,
-                            fontSize = 12.5.sp
+                            fontSize = 14.5.sp,
+                            lineHeight = 21.sp
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(18.dp))
+                }
+            }
+            item(key = "__onboarding_step4_autobackup__") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    FlSectionGroup {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                BasicText(
+                                    text = stringResource(R.string.auto_backup_title),
+                                    style = TextStyle(
+                                        color = colors.onSurface,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                BasicText(
+                                    text = buildString {
+                                        append(onboardingAutoBackupLabel(intervalDays))
+                                        append(" · ")
+                                        append(
+                                            stringResource(
+                                                if (passphraseSet) R.string.auto_backup_passphrase_set
+                                                else R.string.auto_backup_passphrase_none
+                                            )
+                                        )
+                                    },
+                                    style = TextStyle(
+                                        color = colors.onSurfaceSecondary,
+                                        fontSize = 12.5.sp
+                                    )
+                                )
+                            }
+                            FlPillChip(
+                                text = stringResource(R.string.onboarding_v2_auto_backup_open),
+                                active = intervalDays == AutoBackupPolicy.INTERVAL_OFF,
+                                onClick = onOpenAutoBackupSettings
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+            item(key = "__onboarding_step4_icon_header__") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicText(
+                            text = stringResource(R.string.onboarding_v2_icon_pack_section_title),
+                            style = TextStyle(
+                                color = colors.onSurface,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            modifier = Modifier.weight(1f)
                         )
+                        if (iconPackState.onlineInstalled) {
+                            val checkEnabled = !iconPackState.anyChecking && !iconPackState.downloading
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(FlCorners.Pill))
+                                    .alpha(if (checkEnabled) 1f else 0.5f)
+                                    .background(colors.card)
+                                    .clickable(enabled = checkEnabled) {
+                                        iconPackState.checkAllOnline()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                BasicText(
+                                    text = stringResource(R.string.icon_pack_check_all_updates),
+                                    style = TextStyle(
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onSurface
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        FlTonalIconButton(
+                            iconRes = R.drawable.ic_add,
+                            contentDescription = stringResource(R.string.onboarding_v2_icon_pack_add_action),
+                            onClick = { iconPackState.openAddSheet() },
+                            size = 38.dp
+                        )
+                    }
+                    BasicText(
+                        text = stringResource(R.string.onboarding_v2_icon_pack_section_hint),
+                        style = TextStyle(
+                            color = colors.onSurfaceSecondary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp
+                        ),
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .padding(bottom = 8.dp)
                     )
                 }
-                FlPillChip(
-                    text = stringResource(R.string.onboarding_v2_auto_backup_open),
-                    active = intervalDays == AutoBackupPolicy.INTERVAL_OFF,
-                    onClick = onOpenAutoBackupSettings
-                )
             }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        FlSectionGroup(title = stringResource(R.string.onboarding_v2_icon_pack_section_title)) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                BasicText(
-                    text = stringResource(R.string.onboarding_v2_icon_pack_section_hint),
-                    style = TextStyle(
-                        color = colors.onSurfaceSecondary,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp
-                    )
-                )
-            }
-            presetSources.forEach { source ->
-                FlSectionDivider()
-                val installed = source.id in installedSourceIds
-                val isDownloading = activeDownloadId == source.id
-                val descRes = if (source.id == "delta-aegis-icons") {
-                    R.string.onboarding_v2_icon_pack_delta_desc
-                } else {
-                    R.string.onboarding_v2_icon_pack_aegis_desc
-                }
+        },
+        emptyContent = {
+            FlSectionGroup {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 13.dp)
+                        .padding(16.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            BasicText(
-                                text = source.name,
-                                style = TextStyle(
-                                    color = colors.onSurface,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            BasicText(
-                                text = stringResource(descRes),
-                                style = TextStyle(
-                                    color = colors.onSurfaceSecondary,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 17.sp
-                                )
-                            )
-                        }
-                        when {
-                            installed -> {
-                                OnboardingStatusBadge(
-                                    text = stringResource(R.string.onboarding_v2_icon_pack_installed),
-                                    containerColor = colors.primaryContainer,
-                                    contentColor = colors.onPrimaryContainer
-                                )
-                            }
-                            isDownloading -> {
-                                OnboardingStatusBadge(
-                                    text = when (downloadProgress.stage) {
-                                        DownloadStage.EXTRACTING -> stringResource(
-                                            R.string.onboarding_v2_icon_pack_extracting
-                                        )
-                                        else -> {
-                                            val pct = downloadProgress.percent
-                                            if (pct != null) {
-                                                stringResource(
-                                                    R.string.onboarding_v2_icon_pack_downloading_pct,
-                                                    pct
-                                                )
-                                            } else {
-                                                stringResource(
-                                                    R.string.onboarding_v2_icon_pack_downloading
-                                                )
-                                            }
-                                        }
-                                    },
-                                    containerColor = colors.block,
-                                    contentColor = colors.onSurfaceSecondary
-                                )
-                            }
-                            else -> {
-                                OnboardingActionPill(
-                                    text = stringResource(R.string.onboarding_v2_icon_pack_download),
-                                    iconRes = R.drawable.ic_download,
-                                    enabled = activeDownloadId == null,
-                                    onClick = { startPackDownload(source) }
-                                )
-                            }
-                        }
-                    }
-                    if (isDownloading) {
-                        Spacer(Modifier.height(10.dp))
-                        OnboardingDownloadProgressBar(progress = downloadProgress)
+                    BasicText(
+                        text = stringResource(R.string.icon_pack_installed_empty),
+                        style = TextStyle(
+                            color = colors.onSurface,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    BasicText(
+                        text = stringResource(R.string.onboarding_v2_icon_pack_empty_hint),
+                        style = TextStyle(
+                            color = colors.onSurfaceSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        )
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OnboardingActionPill(
+                        text = stringResource(R.string.onboarding_v2_icon_pack_add_action),
+                        iconRes = R.drawable.ic_add,
+                        enabled = true,
+                        onClick = { iconPackState.openAddSheet() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        footerContent = {
+            if (installedPacks.isNotEmpty()) {
+                item(key = "__onboarding_step4_add_more__") {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.height(8.dp))
+                        OnboardingActionPill(
+                            text = stringResource(R.string.onboarding_v2_icon_pack_add_action),
+                            iconRes = R.drawable.ic_add,
+                            enabled = true,
+                            onClick = { iconPackState.openAddSheet() },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun OnboardingDownloadProgressBar(progress: DownloadProgress) {
-    val colors = FlTheme.colors
-    val fraction = progress.fraction
-    if (progress.stage == DownloadStage.EXTRACTING) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(FlCorners.Pill))
-                .background(colors.primary)
-        )
-    } else if (fraction != null) {
-        val animated by animateFloatAsState(
-            targetValue = fraction.coerceIn(0.03f, 1f),
-            animationSpec = tween(140),
-            label = "packDownloadProgress"
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(FlCorners.Pill))
-                .background(colors.inset)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(animated)
-                    .clip(RoundedCornerShape(FlCorners.Pill))
-                    .background(colors.primary)
-            )
-        }
-    } else {
-        val infinite = rememberInfiniteTransition(label = "packIndeterminate")
-        val shift by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1100, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "packIndeterminateShift"
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(FlCorners.Pill))
-                .background(colors.inset)
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val barW = size.width * 0.35f
-                val startX = (size.width + barW) * shift - barW
-                drawRoundRect(
-                    color = colors.primary,
-                    topLeft = Offset(startX.coerceAtLeast(0f), 0f),
-                    size = Size(
-                        width = (startX + barW).coerceAtMost(size.width) - startX.coerceAtLeast(0f),
-                        height = size.height
-                    ),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(
-                        size.height / 2f,
-                        size.height / 2f
-                    )
-                )
-            }
-        }
-    }
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1853,9 +2024,9 @@ private fun OnboardingPageIndicators(
 
 @Composable
 private fun OnboardingPrimaryPill(
-    text: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
 ) {
     val colors = FlTheme.colors
     Box(
@@ -1869,17 +2040,11 @@ private fun OnboardingPrimaryPill(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick
-            ),
+            )
+            .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center
     ) {
-        BasicText(
-            text = text,
-            style = TextStyle(
-                color = colors.onPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        )
+        content()
     }
 }
 
